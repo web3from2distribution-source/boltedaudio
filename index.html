@@ -1,489 +1,355 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bolted Audio Value (BAV) — Mainnet Console</title>
-  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
-  <style>
-    :root { --bg:#0b0f17; --card:#131a26; --border:#243044; --text:#e6edf7; --muted:#8fa1bd; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
-    * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); padding:20px; line-height:1.45; }
-    .wrap { max-width:1100px; margin:0 auto; display:grid; gap:16px; }
-    .header, .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
-    .header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:16px; }
-    h1 { margin:0; font-size:1.2rem; }
-    h2 { margin:0 0 12px; font-size:1rem; color:var(--accent); border-bottom:1px solid var(--border); padding-bottom:6px; }
-    label { display:block; font-size:.8rem; color:var(--muted); margin:8px 0 4px; }
-    input, select, textarea { width:100%; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:#0d131d; color:var(--text); font-size:.9rem; }
-    button { margin-top:10px; padding:9px 14px; border-radius:8px; border:none; background:var(--accent); color:#06101d; font-weight:700; cursor:pointer; }
-    button.secondary { background:#1e293b; color:var(--text); border:1px solid var(--border); }
-    button.danger { background:var(--err); color:#fff; }
-    button:disabled { opacity:.5; cursor:not-allowed; }
-    .pill { display:inline-block; padding:3px 8px; border-radius:999px; font-size:.75rem; background:#1e293b; color:var(--muted); }
-    .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.82rem; word-break:break-all; }
-    .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-top:10px; }
-    .stat { background:#0d131d; padding:10px; border-radius:8px; border:1px solid var(--border); }
-    .stat b { display:block; font-size:.95rem; margin-top:2px; }
-    #log { background:#070a10; border:1px solid var(--border); border-radius:8px; padding:12px; max-height:240px; overflow:auto; font-size:.82rem; }
-    .ok { color:var(--ok); } .err { color:var(--err); } .warn { color:var(--warn); }
-    a { color:var(--accent); }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bolted Audio Value Player</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.1/ethers.umd.min.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#161616; --card:#f3f3f3; --line:#d4d4d4; --accent:#0a6cff; --bad:#c0262d; --ok:#177a3c; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#121212; --fg:#eee; --card:#1e1e1e; --line:#363636; --accent:#5aa2ff; --bad:#ff6b72; --ok:#4cd07d; } }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif; max-width:760px; margin-inline:auto; }
+  h1 { font-size:1.3rem; margin:0 0 4px; } h2 { font-size:1.05rem; margin:0 0 8px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin:12px 0; }
+  input, select, button { font:inherit; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); max-width:100%; }
+  input { width:100%; margin:4px 0; } button { cursor:pointer; background:var(--accent); color:#fff; border:0; margin:4px 4px 0 0; }
+  button.alt { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .small { font-size:.85rem; opacity:.8; }
+  .tok { border-top:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere; }
+  #status { min-height:1.4em; } .bad { color:var(--bad); } .ok { color:var(--ok); }
+</style>
 </head>
 <body>
-<div class="wrap">
-  <div class="header">
-    <div>
-      <h1>Bolted Audio Value Registry (BAV) — Polygon Mainnet</h1>
-      <div class="mono" style="color:var(--muted);margin-top:4px;">Contract: 0x82009e3574E1A4Be3280fce6f3AcB741BB02Ed19 | Native USDC: 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359</div>
-    </div>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <span id="netBadge" class="pill">Disconnected</span>
-      <button id="connectBtn" style="margin:0;">Connect MetaMask</button>
-    </div>
+<h1>Bolted Audio Value Player</h1>
+<p class="small">One NFT per copy. If you own the token and it was minted by the BAV contract, you can play it. Nothing else opens here.</p>
+
+<div class="card">
+  <h2>Setup</h2>
+  <label class="small">BAV contract (Polygon mainnet, fixed)</label>
+  <input id="addr" value="0x4E3e65f91988909A4b1AbCfeEaA61Ba6a6C55b89" readonly>
+  <button id="connect">Connect wallet</button>
+  <span id="who" class="small"></span>
+  <div id="status" class="small"></div>
+  <div id="chainInfo" class="small"></div>
+</div>
+
+<div class="card" id="adminCard" style="display:none">
+  <h2>Owner controls</h2>
+  <input id="adminTok" placeholder="Token ID" inputmode="numeric">
+  <button id="freeze" class="alt">Freeze</button><button id="unfreeze" class="alt">Unfreeze</button>
+  <input id="newTreasury" placeholder="New treasury address">
+  <button id="setTreasury" class="alt">Set treasury</button>
+  <input id="newOwner" placeholder="New owner address">
+  <button id="xferOwner" class="alt">Transfer ownership</button>
+  <button id="pauseBtn" style="background:var(--bad)">PAUSE FOREVER (cannot be undone)</button>
+</div>
+
+<div class="card">
+  <h2>My copies</h2>
+  <button id="refresh" class="alt">Refresh</button>
+  <div id="mine"></div>
+</div>
+
+<div class="card">
+  <h2>Buy</h2>
+  <div class="row">
+    <input id="buyTrack" placeholder="Track ID" inputmode="numeric" style="width:140px">
+    <button id="buyCopy">Buy 1 copy (price + $0.02)</button>
+    <button id="buyBatch" class="alt">Buy 100 (100x price + $1.00)</button>
+    <button id="sample" class="alt">Hear sample ($0.001)</button>
   </div>
-
-  <div class="card">
-    <h2>Wallet, USDC Allowance & Registry Status</h2>
-    <div class="stats">
-      <div class="stat"><span class="pill">Wallet</span><b id="wAddr" class="mono">—</b></div>
-      <div class="stat"><span class="pill">USDC Balance</span><b id="usdcBal">—</b></div>
-      <div class="stat"><span class="pill">Registry Allowance</span><b id="usdcAllow">—</b></div>
-      <div class="stat"><span class="pill">My Player Token ID</span><b id="myPlayer">—</b></div>
-      <div class="stat"><span class="pill">My BAV NFT Balance</span><b id="myNftBal">—</b></div>
-      <div class="stat"><span class="pill">Next Token / Track</span><b id="counters">—</b></div>
-      <div class="stat"><span class="pill">Contract Paused</span><b id="pausedState">—</b></div>
-      <div class="stat"><span class="pill">Treasury</span><b id="treasuryAddr" class="mono">—</b></div>
-    </div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-top:10px;">
-      <div style="flex:1;min-width:200px;">
-        <label>Approve Native USDC for Registry (in USD, e.g. 5.00)</label>
-        <input id="approveUsd" type="number" step="0.001" value="5.00" />
-      </div>
-      <button id="approveBtn">Approve USDC</button>
-      <button id="refreshBtn" class="secondary">Refresh State</button>
-    </div>
+  <div class="row">
+    <input id="buyListedId" placeholder="Listed token ID" inputmode="numeric" style="width:160px">
+    <button id="buyListed" class="alt">Buy listed (price + $0.02)</button>
   </div>
+  <div id="trackInfo" class="small"></div>
+</div>
 
-  <div class="grid">
-    <!-- Player & Golden Rule -->
-    <div class="card">
-      <h2>1. BAV Player & Golden Rule Check (canPlay)</h2>
-      <p style="font-size:.84rem;color:var(--muted);">One permanent non-transferable player per wallet ($0.10 USDC = 100,000 units).</p>
-      <button id="mintPlayerBtn">Mint BAV Player ($0.10 USDC)</button>
+<div class="card">
+  <h2>Send a batch ($0.02 flat, same track only)</h2>
+  <input id="batchIds" placeholder="Token IDs, comma separated (1 to 100)">
+  <input id="batchTo" placeholder="Recipient address 0x...">
+  <button id="sendBatch">Send batch</button>
+  <p class="small">Private deals and wholesale. Not for copies currently listed for sale.</p>
+</div>
 
-      <label>Player Token ID</label>
-      <input id="cpPlayerId" type="number" placeholder="e.g. 1" />
-      <label>File Token ID</label>
-      <input id="cpFileId" type="number" placeholder="e.g. 2" />
-      <label>Wallet Address (defaults to connected)</label>
-      <input id="cpWallet" type="text" placeholder="0x..." />
-      <button id="canPlayBtn" class="secondary">Verify canPlay()</button>
-      <div id="canPlayOut" style="margin-top:8px;font-weight:700;"></div>
-    </div>
+<div class="card">
+  <h2>Create a track (free, lazy mint)</h2>
+  <select id="mediaType"><option value="0">mp3</option><option value="1">mp4</option><option value="2">wav</option></select>
+  <input id="fileIn" type="file" accept=".mp3,.mp4,.wav,audio/mpeg,audio/wav,video/mp4">
+  <input id="desc" maxlength="200" placeholder="Description (200 characters max)">
+  <input id="price" placeholder="Your per-copy price in USD (e.g. 0.25)" inputmode="decimal">
+  <button id="create">Create track</button>
+  <p class="small">The file is encrypted in your browser (AES-GCM) and the hash of the encrypted .bolt is what the contract stores.</p>
+</div>
 
-    <!-- Artist: Create Track -->
-    <div class="card">
-      <h2>2. Creator Studio — createTrack()</h2>
-      <label>Media Type (0=MP3, 1=MP4, 2=WAV)</label>
-      <select id="mediaType">
-        <option value="0">0 — MP3</option>
-        <option value="1">1 — MP4</option>
-        <option value="2">2 — WAV</option>
-      </select>
-      <label>Hash Local Audio File (auto-fills SHA-256 bytes32)</label>
-      <input id="audioFileInput" type="file" accept=".mp3,.mp4,.wav" />
-      <label>Content Hash (bytes32)</label>
-      <input id="contentHash" type="text" placeholder="0x..." />
-      <label>Description (<span id="descBytes">0</span>/200 bytes)</label>
-      <input id="trackDesc" type="text" maxlength="200" placeholder="Artist - Track Title" />
-      <label>Per-Copy Price in USD (e.g. 0.25, 0 = free)</label>
-      <input id="trackPriceUsd" type="number" step="0.001" value="0.25" />
-      <button id="createTrackBtn">Register Track ($0 Upfront)</button>
-    </div>
-
-    <!-- Fan & Wholesale Minting -->
-    <div class="card">
-      <h2>3. Inspect Track, Sample & Mint Copies</h2>
-      <label>Track ID</label>
-      <input id="targetTrackId" type="number" value="1" />
-      <button id="readTrackBtn" class="secondary">Read Track Info</button>
-      <div id="trackInfoOut" class="mono" style="margin-top:8px;color:var(--muted);"></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button id="hearSampleBtn" class="secondary">Hear Sample ($0.001)</button>
-        <button id="buyCopyBtn">Buy 1 Copy (Price + $0.02)</button>
-        <button id="buyBatchBtn">Buy 100 Batch (100x + $1.00)</button>
-      </div>
-    </div>
-
-    <!-- Transfers -->
-    <div class="card">
-      <h2>4. Transfer Single File or Same-Track Batch</h2>
-      <label>Single File Token ID (transferFile — $0.02 split)</label>
-      <input id="txTokenId" type="number" placeholder="Token ID" />
-      <label>Recipient Address (to)</label>
-      <input id="txTo" type="text" placeholder="0x..." />
-      <button id="transferFileBtn">Send 1 File ($0.02 Split)</button>
-
-      <label>Batch Token IDs (comma-separated, 1–100 same track, $0.02 flat)</label>
-      <input id="batchIds" type="text" placeholder="e.g. 2,3,4,5" />
-      <button id="transferBatchBtn" class="secondary">Send Batch ($0.02 Flat)</button>
-    </div>
-
-    <!-- Marketplace -->
-    <div class="card">
-      <h2>5. Secondary Market (list / delist / buyListed)</h2>
-      <label>File Token ID</label>
-      <input id="mktTokenId" type="number" placeholder="Token ID" />
-      <label>Listing Price in USD (for listForSale)</label>
-      <input id="mktPriceUsd" type="number" step="0.001" value="0.50" />
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button id="readListingBtn" class="secondary">Check Listing</button>
-        <button id="listBtn">List ($0.01 Fee)</button>
-        <button id="delistBtn" class="secondary">Delist</button>
-        <button id="buyListedBtn">Buy Listed (+$0.02 Fee)</button>
-      </div>
-      <div id="listingOut" class="mono" style="margin-top:8px;color:var(--muted);"></div>
-    </div>
-
-    <!-- Token Inspector & Owner Admin -->
-    <div class="card">
-      <h2>6. Token Inspector & Owner Controls</h2>
-      <label>Inspect Token ID (ownerOf / isPlayer / fileTrack / frozen)</label>
-      <input id="inspectTokenId" type="number" placeholder="Token ID" />
-      <button id="inspectTokenBtn" class="secondary">Inspect Token</button>
-      <div id="tokenOut" class="mono" style="margin-top:8px;color:var(--muted);"></div>
-
-      <label>Admin: Freeze / Unfreeze File Token ID</label>
-      <input id="adminFileId" type="number" placeholder="File Token ID" />
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button id="freezeBtn" class="secondary">Freeze File</button>
-        <button id="unfreezeBtn" class="secondary">Unfreeze File</button>
-      </div>
-
-      <label>Admin: New Treasury / New Owner Address</label>
-      <input id="adminAddr" type="text" placeholder="0x..." />
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button id="setTreasuryBtn" class="secondary">Set Treasury</button>
-        <button id="transferOwnerBtn" class="secondary">Transfer Ownership</button>
-        <button id="pauseBtn" class="danger">One-Way Pause()</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>Live Execution & PolygonScan Log</h2>
-    <div id="log" class="mono">Ready. Connect MetaMask on Polygon Mainnet (Chain ID 137).</div>
-  </div>
+<div class="card">
+  <h2>Player</h2>
+  <div id="now" class="small">Pick one of your copies and press Play.</div>
+  <audio id="audio" controls style="width:100%;display:none"></audio>
+  <video id="video" controls style="width:100%;display:none"></video>
 </div>
 
 <script>
-const REGISTRY_ADDR = "0x82009e3574E1A4Be3280fce6f3AcB741BB02Ed19";
-const USDC_ADDR = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359";
-const POLYGON_CHAIN_ID = 137n;
+"use strict";
+// Off-chain endpoints (your key server). Empty = feature shows what it would do and stops.
+//   KEY_SERVER_URL  POST {tokenId,wallet,message,signature} -> {key:<base64 AES key>, url:<ciphertext url>}
+//   SAMPLE_URL      POST {trackId,wallet,message,signature} -> short sample clip (audio bytes)
+//   UPLOAD_URL      POST {trackId,wallet,message,signature,key,ciphertext(base64)} -> 200 OK
+// Every endpoint re-checks the chain itself (canPlay / SampleHeard / tracks().artist). Never trust this page.
+const KEY_SERVER_URL = "", SAMPLE_URL = "", UPLOAD_URL = "";
 
-const REGISTRY_ABI = [
-  "function USDC() view returns (address)",
-  "function PLAYER_PRICE() view returns (uint256)",
-  "function SINGLE_MINT_FEE() view returns (uint256)",
-  "function BATCH_SIZE() view returns (uint256)",
-  "function BATCH_FEE() view returns (uint256)",
-  "function LISTING_FEE() view returns (uint256)",
-  "function SAMPLE_FEE() view returns (uint256)",
-  "function TRANSFER_FEE() view returns (uint256)",
-  "function ARTIST_SHARE() view returns (uint256)",
-  "function TREASURY_SHARE() view returns (uint256)",
-  "function MAX_DESCRIPTION_BYTES() view returns (uint256)",
+const USDC = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359";
+const POLYGON = 137n;
+const ABI = [
+  "function nextTokenId() view returns (uint256)",
+  "function name() view returns (string)",
+  "function symbol() view returns (string)",
   "function owner() view returns (address)",
   "function treasury() view returns (address)",
   "function paused() view returns (bool)",
-  "function nextTokenId() view returns (uint256)",
-  "function nextTrackId() view returns (uint256)",
-  "function tracks(uint256) view returns (address artist, uint8 mediaType, bytes32 contentHash, string description, uint256 price, bool exists)",
-  "function listings(uint256) view returns (address seller, uint256 price, bool active)",
-  "function isPlayer(uint256) view returns (bool)",
+  "function USDC() view returns (address)",
+  "function SINGLE_MINT_FEE() view returns (uint256)",
+  "function BATCH_FEE() view returns (uint256)",
+  "function BATCH_SIZE() view returns (uint256)",
+  "function LISTING_FEE() view returns (uint256)",
+  "function SAMPLE_FEE() view returns (uint256)",
+  "function TRANSFER_FEE() view returns (uint256)",
+  "function MAX_DESCRIPTION_BYTES() view returns (uint256)",
+  "function freezeFile(uint256)",
+  "function unfreezeFile(uint256)",
+  "function pause()",
+  "function setTreasury(address)",
+  "function transferOwnership(address)",
+  "function tracks(uint256) view returns (address artist,uint8 mediaType,bytes32 contentHash,string description,uint256 price,bool exists)",
+  "function listings(uint256) view returns (address seller,uint256 price,bool active)",
   "function fileTrack(uint256) view returns (uint256)",
   "function frozen(uint256) view returns (bool)",
-  "function playerOf(address) view returns (uint256)",
-  "function balanceOf(address) view returns (uint256)",
   "function ownerOf(uint256) view returns (address)",
-  "function tokenURI(uint256) view returns (string)",
-  "function canPlay(uint256 playerId, uint256 fileId, address wallet) view returns (bool)",
-  "function mintPlayer() returns (uint256)",
-  "function createTrack(uint8 mediaType, bytes32 contentHash, string description, uint256 price) returns (uint256)",
-  "function buyCopy(uint256 trackId) returns (uint256)",
-  "function buyBatch(uint256 trackId) returns (uint256)",
-  "function transferFile(uint256 tokenId, address to)",
-  "function transferBatch(uint256[] tokenIds, address to)",
-  "function listForSale(uint256 tokenId, uint256 price)",
-  "function delist(uint256 tokenId)",
-  "function buyListed(uint256 tokenId)",
-  "function hearSample(uint256 trackId)",
-  "function transferOwnership(address newOwner)",
-  "function setTreasury(address newTreasury)",
-  "function pause()",
-  "function freezeFile(uint256 tokenId)",
-  "function unfreezeFile(uint256 tokenId)"
+  "function canPlay(uint256,address) view returns (bool)",
+  "function getPlaybackData(uint256,address) view returns (uint256 trackId,uint8 mediaType,bytes32 contentHash,address artist)",
+  "function createTrack(uint8,bytes32,string,uint256) returns (uint256)",
+  "function buyCopy(uint256) returns (uint256)",
+  "function buyBatch(uint256) returns (uint256)",
+  "function transferFile(uint256,address)",
+  "function transferBatch(uint256[],address)",
+  "function listForSale(uint256,uint256)",
+  "function delist(uint256)",
+  "function buyListed(uint256)",
+  "function hearSample(uint256)",
+  "event Transfer(address indexed from,address indexed to,uint256 indexed tokenId)",
+  "event TrackCreated(uint256 indexed trackId,address indexed artist,uint8 mediaType,uint256 price)"
 ];
-
-const ERC20_ABI = [
-  "function balanceOf(address) view returns (uint256)",
-  "function allowance(address owner, address spender) view returns (uint256)",
-  "function approve(address spender, uint256 amount) returns (bool)"
+const ERC20 = [
+  "function allowance(address,address) view returns (uint256)",
+  "function approve(address,uint256) returns (bool)"
 ];
+const MEDIA = ["mp3", "mp4", "wav"];
+const $ = id => document.getElementById(id);
+let provider, signer, me, bav, usdc, C = {};
 
-let provider, signer, userAddr, registry, usdc;
-const $ = (id) => document.getElementById(id);
+function say(msg, cls) { const s = $("status"); s.textContent = msg; s.className = "small " + (cls || ""); }
+const usd = n => "$" + ethers.formatUnits(n, 6);
+const toUnits = v => ethers.parseUnits(String(v || "0").trim() || "0", 6);
 
-function log(msg, cls = "") {
-  const line = document.createElement("div");
-  if (cls) line.className = cls;
-  line.innerHTML = `[${new Date().toLocaleTimeString()}] ${msg}`;
-  $("log").prepend(line);
-}
-
-function fmtUsd(units) {
-  return `$${Number(ethers.formatUnits(units, 6)).toFixed(3)}`;
-}
-
-function parseUsd(val) {
-  return ethers.parseUnits(String(val || "0"), 6);
-}
-
-async function ensurePolygon() {
-  const net = await provider.getNetwork();
-  if (net.chainId !== POLYGON_CHAIN_ID) {
-    await window.ethereum.request({
-      method: "wallet_switchEthereumChain",
-      params: [{ chainId: "0x89" }]
-    });
-  }
+async function run(label, fn) {
+  try { say(label + "..."); await fn(); say(label + " done.", "ok"); }
+  catch (e) { say((e.reason || e.shortMessage || e.message || String(e)), "bad"); }
 }
 
 async function connect() {
-  if (!window.ethereum) return log("MetaMask / Web3 wallet not detected in browser.", "err");
-  try {
+  if (!window.ethereum) throw new Error("No wallet found. Install MetaMask or similar.");
+  if (!ethers.isAddress($("addr").value.trim())) throw new Error("Enter a valid BAV contract address first.");
+  provider = new ethers.BrowserProvider(window.ethereum);
+  await provider.send("eth_requestAccounts", []);
+  if ((await provider.getNetwork()).chainId !== POLYGON) {
+    await provider.send("wallet_switchEthereumChain", [{ chainId: "0x89" }]);
     provider = new ethers.BrowserProvider(window.ethereum);
-    await provider.send("eth_requestAccounts", []);
-    await ensurePolygon();
-    provider = new ethers.BrowserProvider(window.ethereum);
-    signer = await provider.getSigner();
-    userAddr = await signer.getAddress();
-    registry = new ethers.Contract(REGISTRY_ADDR, REGISTRY_ABI, signer);
-    usdc = new ethers.Contract(USDC_ADDR, ERC20_ABI, signer);
-
-    $("netBadge").textContent = "Polygon Mainnet (137)";
-    $("netBadge").style.color = "#22c55e";
-    $("wAddr").textContent = userAddr;
-    $("cpWallet").value = userAddr;
-    log(`Connected wallet ${userAddr}`, "ok");
-    await refreshState();
-  } catch (e) {
-    log(`Connection error: ${e.shortMessage || e.message}`, "err");
   }
+  signer = await provider.getSigner();
+  me = await signer.getAddress();
+  bav = new ethers.Contract($("addr").value.trim(), ABI, signer);
+  const onChainUsdc = await bav.USDC();
+  if (onChainUsdc.toLowerCase() !== USDC.toLowerCase()) throw new Error("Contract USDC does not match the expected Polygon USDC.");
+  usdc = new ethers.Contract(USDC, ERC20, signer);
+  // Every fee and limit is read from the deployed contract, never hardcoded here.
+  const names = ["SINGLE_MINT_FEE", "BATCH_FEE", "BATCH_SIZE", "LISTING_FEE", "SAMPLE_FEE", "TRANSFER_FEE", "MAX_DESCRIPTION_BYTES"];
+  const vals = await Promise.all(names.map(n => bav[n]()));
+  names.forEach((n, i) => C[n] = vals[i]);
+  const [nm, sym, own, tre, pz] = await Promise.all([bav.name(), bav.symbol(), bav.owner(), bav.treasury(), bav.paused()]);
+  $("chainInfo").innerHTML = `${nm} (${sym}) · mint fee ${usd(C.SINGLE_MINT_FEE)} · batch ${usd(C.BATCH_FEE)} per ${C.BATCH_SIZE} · listing ${usd(C.LISTING_FEE)} · send ${usd(C.TRANSFER_FEE)} · sample ${usd(C.SAMPLE_FEE)}` + (pz ? ' · <b class="bad">PAUSED</b>' : "");
+  $("adminCard").style.display = own.toLowerCase() === me.toLowerCase() ? "block" : "none";
+  $("who").textContent = me.slice(0, 6) + "…" + me.slice(-4);
+  await refresh();
 }
 
-async function refreshState() {
-  if (!registry) return;
-  try {
-    const [bal, allow, pId, nftBal, nextTok, nextTrk, isP, treas, own] = await Promise.all([
-      usdc.balanceOf(userAddr),
-      usdc.allowance(userAddr, REGISTRY_ADDR),
-      registry.playerOf(userAddr),
-      registry.balanceOf(userAddr),
-      registry.nextTokenId(),
-      registry.nextTrackId(),
-      registry.paused(),
-      registry.treasury(),
-      registry.owner()
-    ]);
-    $("usdcBal").textContent = fmtUsd(bal);
-    $("usdcAllow").textContent = fmtUsd(allow);
-    $("myPlayer").textContent = pId.toString();
-    if (pId > 0n && !$("cpPlayerId").value) $("cpPlayerId").value = pId.toString();
-    $("myNftBal").textContent = nftBal.toString();
-    $("counters").textContent = `Token #${nextTok} / Track #${nextTrk}`;
-    $("pausedState").textContent = isP ? "PAUSED (LOCKED)" : `Active (Owner: ${own.slice(0,6)}...)`;
-    $("treasuryAddr").textContent = treas;
-  } catch (e) {
-    log(`Refresh error: ${e.shortMessage || e.message}`, "err");
-  }
+// The contract pulls USDC with transferFrom, so approve exactly what is needed first.
+async function ensureAllowance(amount) {
+  if (amount === 0n) return;
+  const have = await usdc.allowance(me, await bav.getAddress());
+  if (have < amount) await (await usdc.approve(await bav.getAddress(), amount)).wait();
 }
 
-async function ensureAllowance(neededUnits) {
-  const current = await usdc.allowance(userAddr, REGISTRY_ADDR);
-  if (current < neededUnits) {
-    log(`Approving ${fmtUsd(neededUnits)} USDC...`, "warn");
-    const tx = await usdc.approve(REGISTRY_ADDR, neededUnits);
-    log(`Approval tx sent: <a target="_blank" href="https://polygonscan.com/tx/${tx.hash}">${tx.hash}</a>`);
-    await tx.wait();
-    log("USDC approval confirmed.", "ok");
-  }
+async function trackOf(id) {
+  const t = await bav.tracks(id);
+  if (!t.exists) throw new Error("No such track.");
+  return t;
 }
 
-async function sendTx(label, fn) {
-  if (!registry) return log("Connect MetaMask first.", "err");
-  try {
-    log(`Submitting ${label}...`, "warn");
-    const tx = await fn();
-    log(`${label} sent: <a target="_blank" href="https://polygonscan.com/tx/${tx.hash}">${tx.hash}</a>`);
-    const rc = await tx.wait();
-    log(`${label} confirmed in block ${rc.blockNumber}.`, "ok");
-    await refreshState();
-  } catch (e) {
-    log(`${label} failed: ${e.reason || e.shortMessage || e.message}`, "err");
+async function refresh() {
+  const box = $("mine"); box.textContent = "Looking…";
+  // Walk token IDs 1..nextTokenId-1 and keep the ones this wallet owns (no log scan, no deploy block needed).
+  const last = Number(await bav.nextTokenId()) - 1;
+  const ids = [];
+  for (let i = 1; i <= last; i += 40) {
+    const chunk = Array.from({ length: Math.min(40, last - i + 1) }, (_, k) => i + k);
+    const owners = await Promise.all(chunk.map(id => bav.ownerOf(id)));
+    chunk.forEach((id, k) => { if (owners[k].toLowerCase() === me.toLowerCase()) ids.push(String(id)); });
   }
+  box.textContent = "";
+  let n = 0;
+  for (const id of ids) {
+    n++;
+    const trackId = await bav.fileTrack(id);
+    const t = await bav.tracks(trackId);
+    const ok = await bav.canPlay(id, me);
+    const lst = await bav.listings(id);
+    const div = document.createElement("div"); div.className = "tok";
+    div.innerHTML = `<b>Token #${id}</b> · track #${trackId} · ${MEDIA[t.mediaType]} · ${ok ? '<span class="ok">playable</span>' : '<span class="bad">locked (frozen or paused)</span>'}
+      <div class="small"></div><div class="row"></div>`;
+    div.querySelector(".small").textContent = t.description + (lst.active ? ` · listed at ${usd(lst.price)}` : "");
+    const row = div.querySelector(".row");
+    const btn = (txt, alt, fn) => { const b = document.createElement("button"); b.textContent = txt; if (alt) b.className = "alt"; b.onclick = fn; row.appendChild(b); };
+    btn("Play", false, () => run("Checking access", () => playToken(id)));
+    btn("Send ($0.02)", true, () => {
+      const to = prompt("Send token #" + id + " to which address?");
+      if (to) run("Sending", async () => { await ensureAllowance(C.TRANSFER_FEE); await (await bav.transferFile(id, to.trim())).wait(); await refresh(); });
+    });
+    if (lst.active) btn("Delist", true, () => run("Delisting", async () => { await (await bav.delist(id)).wait(); await refresh(); }));
+    else btn("List for sale ($0.01)", true, () => {
+      const p = prompt("Sale price in USD for token #" + id + "?");
+      if (p !== null) run("Listing", async () => { await ensureAllowance(C.LISTING_FEE); await (await bav.listForSale(id, toUnits(p))).wait(); await refresh(); });
+    });
+    box.appendChild(div);
+  }
+  if (!n) box.textContent = "You hold no copies yet.";
 }
 
-$("connectBtn").onclick = connect;
-$("refreshBtn").onclick = refreshState;
+const b64 = u8 => { let t = ""; for (const c of u8) t += String.fromCharCode(c); return btoa(t); };
+const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+const sha256hex = async buf => ethers.hexlify(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
+async function signedRequest(extra) {
+  const message = `BAV request ${Date.now()} ${Math.random().toString(36).slice(2)}`;
+  return { ...extra, wallet: me, message, signature: await signer.signMessage(message) };
+}
+function show(blob, type) {
+  const el = type === "mp4" ? $("video") : $("audio");
+  const other = type === "mp4" ? $("audio") : $("video");
+  other.pause(); other.style.display = "none";
+  el.src = URL.createObjectURL(blob); el.style.display = "block"; el.play();
+}
 
-$("approveBtn").onclick = () => sendTx("USDC Approve", () =>
-  usdc.approve(REGISTRY_ADDR, parseUsd($("approveUsd").value))
-);
+// THE golden rule, enforced on-chain: getPlaybackData reverts unless this wallet owns the token.
+// Then: key server re-checks -> player fetches ciphertext -> hash must equal the on-chain contentHash
+// (proves the file is the one registered HERE) -> decrypt in memory -> play. Nothing is saved.
+async function playToken(id) {
+  const d = await bav.getPlaybackData(id, me);
+  const type = MEDIA[d.mediaType];
+  $("now").textContent = `Token #${id} · track #${d.trackId} · ${type} · hash ${d.contentHash.slice(0, 12)}…`;
+  $("audio").pause(); $("video").pause();
+  if (!KEY_SERVER_URL) { $("now").textContent += " — access confirmed on-chain. Set KEY_SERVER_URL to deliver audio."; return; }
+  const res = await fetch(KEY_SERVER_URL, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(await signedRequest({ tokenId: id.toString() })) });
+  if (!res.ok) throw new Error("Key server refused.");
+  const { key, url } = await res.json();
+  const cipher = await (await fetch(url)).arrayBuffer();
+  if (await sha256hex(cipher) !== d.contentHash) throw new Error("File does not match the on-chain record. Not playing.");
+  const iv = new Uint8Array(cipher.slice(0, 12));
+  const aes = await crypto.subtle.importKey("raw", unb64(key), "AES-GCM", false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aes, cipher.slice(12));
+  show(new Blob([plain], { type: type === 2 ? "audio/wav" : type === 1 ? "video/mp4" : "audio/mpeg" }), type);
+}
 
-$("mintPlayerBtn").onclick = () => sendTx("mintPlayer()", async () => {
-  await ensureAllowance(100_000n);
-  return registry.mintPlayer();
-});
-
-$("canPlayBtn").onclick = async () => {
-  if (!registry) return log("Connect MetaMask first.", "err");
-  try {
-    const ok = await registry.canPlay(
-      BigInt($("cpPlayerId").value || 0),
-      BigInt($("cpFileId").value || 0),
-      $("cpWallet").value.trim() || userAddr
-    );
-    $("canPlayOut").innerHTML = ok
-      ? `<span class="ok">TRUE — Authorized to decrypt & play</span>`
-      : `<span class="err">FALSE — Playback blocked</span>`;
-  } catch (e) {
-    log(`canPlay error: ${e.shortMessage || e.message}`, "err");
-  }
+$("freeze").onclick = () => run("Freezing", async () => { await (await bav.freezeFile($("adminTok").value)).wait(); await refresh(); });
+$("unfreeze").onclick = () => run("Unfreezing", async () => { await (await bav.unfreezeFile($("adminTok").value)).wait(); await refresh(); });
+$("setTreasury").onclick = () => run("Setting treasury", async () => { await (await bav.setTreasury($("newTreasury").value.trim())).wait(); });
+$("xferOwner").onclick = () => {
+  if (confirm("Transfer ownership? Check the address twice.")) run("Transferring ownership", async () => { await (await bav.transferOwnership($("newOwner").value.trim())).wait(); });
 };
-
-$("audioFileInput").onchange = async (ev) => {
-  const file = ev.target.files[0];
-  if (!file) return;
-  const buf = await file.arrayBuffer();
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  const hex = "0x" + Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
-  $("contentHash").value = hex;
-  log(`Hashed ${file.name} -> ${hex}`, "ok");
-};
-
-$("trackDesc").oninput = () => {
-  const bytes = new TextEncoder().encode($("trackDesc").value).length;
-  $("descBytes").textContent = bytes;
-};
-
-$("createTrackBtn").onclick = () => sendTx("createTrack()", () =>
-  registry.createTrack(
-    Number($("mediaType").value),
-    $("contentHash").value.trim(),
-    $("trackDesc").value,
-    parseUsd($("trackPriceUsd").value)
-  )
-);
-
-$("readTrackBtn").onclick = async () => {
-  if (!registry) return log("Connect MetaMask first.", "err");
-  try {
-    const id = BigInt($("targetTrackId").value);
-    const t = await registry.tracks(id);
-    const types = ["MP3", "MP4", "WAV"];
-    $("trackInfoOut").textContent = t.exists
-      ? `Artist: ${t.artist} | Type: ${types[Number(t.mediaType)]} | Price: ${fmtUsd(t.price)} | Desc: "${t.description}" | Hash: ${t.contentHash}`
-      : "Track does not exist.";
-  } catch (e) {
-    log(`Read track error: ${e.shortMessage || e.message}`, "err");
-  }
-};
-
-$("hearSampleBtn").onclick = () => sendTx("hearSample()", async () => {
-  await ensureAllowance(1_000n);
-  return registry.hearSample(BigInt($("targetTrackId").value));
-});
-
-$("buyCopyBtn").onclick = () => sendTx("buyCopy()", async () => {
-  const id = BigInt($("targetTrackId").value);
-  const t = await registry.tracks(id);
-  await ensureAllowance(t.price + 20_000n);
-  return registry.buyCopy(id);
-});
-
-$("buyBatchBtn").onclick = () => sendTx("buyBatch()", async () => {
-  const id = BigInt($("targetTrackId").value);
-  const t = await registry.tracks(id);
-  await ensureAllowance(t.price * 100n + 1_000_000n);
-  return registry.buyBatch(id);
-});
-
-$("transferFileBtn").onclick = () => sendTx("transferFile()", async () => {
-  await ensureAllowance(20_000n);
-  return registry.transferFile(BigInt($("txTokenId").value), $("txTo").value.trim());
-});
-
-$("transferBatchBtn").onclick = () => sendTx("transferBatch()", async () => {
-  const ids = $("batchIds").value.split(",").map(s => BigInt(s.trim())).filter(Boolean);
-  await ensureAllowance(20_000n);
-  return registry.transferBatch(ids, $("txTo").value.trim());
-});
-
-$("readListingBtn").onclick = async () => {
-  if (!registry) return log("Connect MetaMask first.", "err");
-  try {
-    const l = await registry.listings(BigInt($("mktTokenId").value));
-    $("listingOut").textContent = l.active
-      ? `ACTIVE — Seller: ${l.seller} | Price: ${fmtUsd(l.price)}`
-      : "Not currently listed.";
-  } catch (e) {
-    log(`Listing read error: ${e.shortMessage || e.message}`, "err");
-  }
-};
-
-$("listBtn").onclick = () => sendTx("listForSale()", async () => {
-  await ensureAllowance(10_000n);
-  return registry.listForSale(BigInt($("mktTokenId").value), parseUsd($("mktPriceUsd").value));
-});
-
-$("delistBtn").onclick = () => sendTx("delist()", () =>
-  registry.delist(BigInt($("mktTokenId").value))
-);
-
-$("buyListedBtn").onclick = () => sendTx("buyListed()", async () => {
-  const id = BigInt($("mktTokenId").value);
-  const l = await registry.listings(id);
-  await ensureAllowance(l.price + 20_000n);
-  return registry.buyListed(id);
-});
-
-$("inspectTokenBtn").onclick = async () => {
-  if (!registry) return log("Connect MetaMask first.", "err");
-  try {
-    const id = BigInt($("inspectTokenId").value);
-    const [own, ply, trk, frz] = await Promise.all([
-      registry.ownerOf(id),
-      registry.isPlayer(id),
-      registry.fileTrack(id),
-      registry.frozen(id)
-    ]);
-    $("tokenOut").textContent = `Owner: ${own} | isPlayer: ${ply} | fileTrack: ${trk} | frozen: ${frz}`;
-  } catch (e) {
-    log(`Token inspect error: ${e.shortMessage || e.message}`, "err");
-  }
-};
-
-$("freezeBtn").onclick = () => sendTx("freezeFile()", () => registry.freezeFile(BigInt($("adminFileId").value)));
-$("unfreezeBtn").onclick = () => sendTx("unfreezeFile()", () => registry.unfreezeFile(BigInt($("adminFileId").value)));
-$("setTreasuryBtn").onclick = () => sendTx("setTreasury()", () => registry.setTreasury($("adminAddr").value.trim()));
-$("transferOwnerBtn").onclick = () => sendTx("transferOwnership()", () => registry.transferOwnership($("adminAddr").value.trim()));
 $("pauseBtn").onclick = () => {
-  if (!confirm("WARNING: pause() is a permanent, one-way kill switch. Continue?")) return;
-  return sendTx("pause()", () => registry.pause());
+  if (confirm("Pause is PERMANENT. Nothing will mint, move, list, or play ever again. Continue?") && confirm("Last chance. Pause forever?"))
+    run("Pausing", async () => { await (await bav.pause()).wait(); });
 };
+$("connect").onclick = () => run("Connecting", connect);
+$("refresh").onclick = () => run("Refreshing", refresh);
+
+$("buyCopy").onclick = () => run("Buying copy", async () => {
+  const id = $("buyTrack").value; const t = await trackOf(id);
+  await ensureAllowance(t.price + C.SINGLE_MINT_FEE);
+  await (await bav.buyCopy(id)).wait(); await refresh();
+});
+$("buyBatch").onclick = () => run("Buying 100 copies", async () => {
+  const id = $("buyTrack").value; const t = await trackOf(id);
+  await ensureAllowance(t.price * C.BATCH_SIZE + C.BATCH_FEE);
+  await (await bav.buyBatch(id)).wait(); await refresh();
+});
+$("sample").onclick = () => run("Paying for sample", async () => {
+  await trackOf($("buyTrack").value); await ensureAllowance(C.SAMPLE_FEE);
+  await (await bav.hearSample($("buyTrack").value)).wait();
+  if (!SAMPLE_URL) { $("trackInfo").textContent = "Sample fee paid. Set SAMPLE_URL to stream the clip."; return; }
+  const t = await bav.tracks($("buyTrack").value);
+  const res = await fetch(SAMPLE_URL, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(await signedRequest({ trackId: $("buyTrack").value })) });
+  if (!res.ok) throw new Error("Sample server refused (no SampleHeard payment found yet?).");
+  $("now").textContent = "Sample of track #" + $("buyTrack").value;
+  show(await res.blob(), Number(t.mediaType));
+});
+$("buyListed").onclick = () => run("Buying listed copy", async () => {
+  const id = $("buyListedId").value; const l = await bav.listings(id);
+  if (!l.active) throw new Error("That token is not listed.");
+  await ensureAllowance(l.price + C.TRANSFER_FEE);
+  await (await bav.buyListed(id)).wait(); await refresh();
+});
+$("buyTrack").onchange = () => run("Loading track", async () => {
+  const t = await trackOf($("buyTrack").value);
+  $("trackInfo").textContent = `${MEDIA[t.mediaType]} · ${usd(t.price)} per copy · ${t.description}`;
+});
+
+$("sendBatch").onclick = () => run("Sending batch", async () => {
+  const ids = $("batchIds").value.split(",").map(x => x.trim()).filter(Boolean).map(BigInt);
+  if (!ids.length || ids.length > Number(C.BATCH_SIZE)) throw new Error("Enter 1 to " + C.BATCH_SIZE + " token IDs.");
+  await ensureAllowance(C.TRANSFER_FEE);
+  await (await bav.transferBatch(ids, $("batchTo").value.trim())).wait(); await refresh();
+});
+
+// Artist side: encrypt in the browser (AES-GCM), hash the CIPHERTEXT, register that hash on-chain,
+// then hand the ciphertext + key to the key server. The server confirms you are the artist on-chain.
+$("create").onclick = () => run("Creating track", async () => {
+  const f = $("fileIn").files[0];
+  if (!f) throw new Error("Choose an mp3, mp4, or wav file.");
+  const type = MEDIA.indexOf(f.name.split(".").pop().toLowerCase());
+  if (type < 0) throw new Error("Only mp3, mp4, or wav files are allowed.");
+  const desc = $("desc").value;
+  if (new TextEncoder().encode(desc).length > Number(C.MAX_DESCRIPTION_BYTES)) throw new Error("Description is over " + C.MAX_DESCRIPTION_BYTES + " characters.");
+  const rawKey = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const aes = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", false, ["encrypt"]);
+  const enc = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, await f.arrayBuffer()));
+  const cipher = new Uint8Array(12 + enc.length); cipher.set(iv); cipher.set(enc, 12);
+  const hash = await sha256hex(cipher);
+  const rc = await (await bav.createTrack(type, hash, desc, toUnits($("price").value))).wait();
+  const ev = rc.logs.map(l => { try { return bav.interface.parseLog(l); } catch { return null; } }).find(e => e && e.name === "TrackCreated");
+  const trackId = ev.args.trackId.toString();
+  if (UPLOAD_URL) {
+    const res = await fetch(UPLOAD_URL, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(await signedRequest({ trackId, key: b64(rawKey), ciphertext: b64(cipher) })) });
+    if (!res.ok) throw new Error("Track is registered (#" + trackId + ") but the upload was refused. Retry the upload.");
+    $("trackInfo").textContent = `Track #${trackId} created and uploaded.`;
+  } else {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([cipher])); a.download = `track-${trackId}.bolt`; a.click();
+    $("trackInfo").textContent = `Track #${trackId} created. Encrypted .bolt downloaded. Key (keep safe, give only to your key server): ${b64(rawKey)}`;
+  }
+});
 </script>
 </body>
 </html>
