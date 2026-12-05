@@ -1,200 +1,322 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bolted Audio Value Player</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.7.1/ethers.umd.min.js"></script>
-<style>
-  :root { --bg:#fff; --fg:#161616; --card:#f3f3f3; --line:#d4d4d4; --accent:#0a6cff; --bad:#c0262d; --ok:#177a3c; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#121212; --fg:#eee; --card:#1e1e1e; --line:#363636; --accent:#5aa2ff; --bad:#ff6b72; --ok:#4cd07d; } }
-  * { box-sizing:border-box; }
-  body { margin:0 auto; padding:16px; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,sans-serif; max-width:760px; }
-  h1 { font-size:1.3rem; margin:0 0 4px; } h2 { font-size:1.05rem; margin:0 0 8px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin:12px 0; }
-  input, select, button { font:inherit; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); max-width:100%; }
-  input { width:100%; margin:4px 0; } button { cursor:pointer; background:var(--accent); color:#fff; border:0; margin:4px 4px 0 0; }
-  button.alt { background:transparent; color:var(--fg); border:1px solid var(--line); }
-  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .small { font-size:.85rem; opacity:.85; }
-  .tok { border-top:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere; } .bad { color:var(--bad); } .ok { color:var(--ok); }
-</style>
-</head>
-<body>
-<h1>Bolted Audio Value Player</h1>
-<p class="small">Everything here starts from a BAV token in your wallet. If it was not created by the BAV contract, it cannot open here.</p>
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
 
-<div class="card">
-  <h2>Setup</h2>
-  <input id="addr" value="0x4E3e65f91988909A4b1AbCfeEaA61Ba6a6C55b89" aria-label="BAV contract">
-  <input id="server" placeholder="Key server URL, e.g. https://keys.example.com" aria-label="Key server">
-  <button id="connect">Connect wallet</button> <span id="who" class="small"></span>
-  <div id="status" class="small"></div><div id="info" class="small"></div>
-</div>
-
-<div class="card"><h2>My copies</h2><button id="refresh" class="alt">Refresh</button><div id="mine"></div></div>
-
-<div class="card">
-  <h2>Buy</h2>
-  <div class="row">
-    <input id="tid" placeholder="Track ID" inputmode="numeric" style="width:130px">
-    <button id="buy1">Buy 1 (price + fee)</button><button id="buy100" class="alt">Buy 100</button><button id="sample" class="alt">Sample</button>
-  </div>
-  <div class="row"><input id="lid" placeholder="Listed token ID" inputmode="numeric" style="width:150px"><button id="buyL" class="alt">Buy listed</button></div>
-  <div id="tinfo" class="small"></div>
-</div>
-
-<div class="card">
-  <h2>Send a batch (flat fee, same track)</h2>
-  <input id="bids" placeholder="Token IDs, comma separated"><input id="bto" placeholder="Recipient 0x...">
-  <button id="sendB">Send batch</button>
-</div>
-
-<div class="card">
-  <h2>Create a track (free)</h2>
-  <input id="file" type="file" accept=".mp3,.mp4,.wav">
-  <label class="small">Optional sample clip (short, same type)</label><input id="clip" type="file" accept=".mp3,.mp4,.wav">
-  <input id="desc" placeholder="Description (200 characters max)"><input id="price" placeholder="Price per copy in USD, e.g. 0.25" inputmode="decimal">
-  <button id="create">Create track</button>
-</div>
-
-<div class="card">
-  <h2>Player</h2><div id="now" class="small">Pick one of your copies and press Play.</div>
-  <audio id="audio" controls style="width:100%;display:none"></audio><video id="video" controls style="width:100%;display:none"></video>
-</div>
-
-<script>
-"use strict";
-const USDC = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359";
-const MEDIA = ["mp3", "mp4", "wav"], MIME = ["audio/mpeg", "video/mp4", "audio/wav"];
-const FEES = ["SINGLE_MINT_FEE", "BATCH_FEE", "BATCH_SIZE", "LISTING_FEE", "SAMPLE_FEE", "TRANSFER_FEE", "MAX_DESCRIPTION_BYTES"];
-const ABI = [
-  "function nextTokenId() view returns (uint256)", "function paused() view returns (bool)", "function USDC() view returns (address)",
-  ...FEES.map(f => `function ${f}() view returns (uint256)`),
-  "function tracks(uint256) view returns (address artist,uint8 mediaType,bytes32 contentHash,string description,uint256 price,bool exists)",
-  "function listings(uint256) view returns (address seller,uint256 price,bool active)",
-  "function fileTrack(uint256) view returns (uint256)", "function ownerOf(uint256) view returns (address)",
-  "function canPlay(uint256,address) view returns (bool)",
-  "function getPlaybackData(uint256,address) view returns (uint256 trackId,uint8 mediaType,bytes32 contentHash,address artist)",
-  "function createTrack(uint8,bytes32,string,uint256) returns (uint256)", "function buyCopy(uint256) returns (uint256)",
-  "function buyBatch(uint256) returns (uint256)", "function transferFile(uint256,address)", "function transferBatch(uint256[],address)",
-  "function listForSale(uint256,uint256)", "function delist(uint256)", "function buyListed(uint256)", "function hearSample(uint256)",
-  "event TrackCreated(uint256 indexed trackId,address indexed artist,uint8 mediaType,uint256 price)"
-];
-const $ = id => document.getElementById(id);
-let signer, me, bav, usdc, C = {};
-const usd = n => "$" + ethers.formatUnits(n, 6), units = v => ethers.parseUnits(String(v || "0").trim() || "0", 6);
-const say = (m, c) => { $("status").textContent = m; $("status").className = "small " + (c || ""); };
-const run = async (label, fn) => { try { say(label + "..."); await fn(); say(label + " done.", "ok"); } catch (e) { say(e.reason || e.shortMessage || e.message, "bad"); } };
-const b64 = u8 => { let t = ""; for (const c of u8) t += String.fromCharCode(c); return btoa(t); };
-const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
-const sha = async buf => ethers.hexlify(new Uint8Array(await crypto.subtle.digest("SHA-256", buf)));
-const server = () => { const s = $("server").value.trim().replace(/\/$/, ""); if (!s) throw new Error("Enter the key server URL."); return s; };
-
-async function connect() {
-  if (!window.ethereum) throw new Error("No wallet found.");
-  if (!ethers.isAddress($("addr").value.trim())) throw new Error("Invalid contract address.");
-  let p = new ethers.BrowserProvider(window.ethereum); await p.send("eth_requestAccounts", []);
-  if ((await p.getNetwork()).chainId !== 137n) { await p.send("wallet_switchEthereumChain", [{ chainId: "0x89" }]); p = new ethers.BrowserProvider(window.ethereum); }
-  signer = await p.getSigner(); me = await signer.getAddress();
-  bav = new ethers.Contract($("addr").value.trim(), ABI, signer);
-  if ((await bav.USDC()).toLowerCase() !== USDC.toLowerCase()) throw new Error("Contract USDC is not Polygon USDC.");
-  usdc = new ethers.Contract(USDC, ["function allowance(address,address) view returns (uint256)", "function approve(address,uint256) returns (bool)"], signer);
-  (await Promise.all(FEES.map(f => bav[f]()))).forEach((v, i) => C[FEES[i]] = v);
-  $("info").innerHTML = `mint ${usd(C.SINGLE_MINT_FEE)} · ${C.BATCH_SIZE} copies ${usd(C.BATCH_FEE)} · list ${usd(C.LISTING_FEE)} · send ${usd(C.TRANSFER_FEE)} · sample ${usd(C.SAMPLE_FEE)}` + (await bav.paused() ? ' · <b class="bad">PAUSED</b>' : "");
-  $("who").textContent = me.slice(0, 6) + "…" + me.slice(-4);
-  await refresh();
-}
-async function allow(amount) {
-  if (amount === 0n) return;
-  const to = await bav.getAddress();
-  if ((await usdc.allowance(me, to)) < amount) await (await usdc.approve(to, amount)).wait();
-}
-async function track(id) { const t = await bav.tracks(id); if (!t.exists) throw new Error("No such track."); return t; }
-async function signed(action, id, extra) {
-  const message = ["BAV", action, id, Date.now(), crypto.randomUUID()].join("|");
-  return { ...extra, wallet: me, message, signature: await signer.signMessage(message) };
-}
-const post = (path, body) => fetch(server() + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-function show(blob, type) {
-  const el = $(type === 1 ? "video" : "audio"), other = $(type === 1 ? "audio" : "video");
-  other.pause(); other.style.display = "none"; el.src = URL.createObjectURL(blob); el.style.display = "block"; el.play();
+/// @title Bolted Audio Value Registry (BAV)
+/// @notice ONE contract, ONE kind of NFT. A BAV NFT is a simple KEY to content
+///         stored elsewhere. The content is uploaded ONCE per track (encrypted,
+///         to IPFS); the track records, on-chain, the file's hash and its IPFS
+///         CID. Any number of NFT copies can then point at that one track, so
+///         one upload serves endless copies.
+///
+///         Playing is decided by the token: canPlay(tokenId, wallet) is true
+///         only if the wallet owns the token, the token was minted here, it is
+///         not frozen, and the contract is not paused. The key server releases
+///         the decryption key only when that check passes, and the player
+///         refuses any file whose hash is not the one registered here.
+///         If the NFT was not created here, it cannot be opened or played here.
+/// @dev Polygon (chain 137). All money is native USDC (6 decimals):
+///      $0.02 = 20,000; $0.01 = 10,000; $0.001 = 1,000; $1.00 = 1,000,000.
+///      No public ERC-721 transferFrom: every move is a paid function, so the
+///      sender's fee cannot be bypassed. No imports, no upgrades, no delegatecall.
+///      Fees: one copy = artist price + $0.02 (treasury); 100 copies = 100x price
+///      + $1.00; send one copy = $0.02 ($0.01 artist / $0.01 treasury); send a
+///      same-track batch (not for sale) = $0.02 flat; list = $0.01; sample =
+///      $0.001 straight to the artist. There is NO cap on copies per track.
+interface IERC20 {
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
 }
 
-async function refresh() {
-  const box = $("mine"); box.textContent = "Looking…";
-  const last = Number(await bav.nextTokenId()) - 1, ids = [];
-  for (let i = 1; i <= last; i += 40) {
-    const chunk = Array.from({ length: Math.min(40, last - i + 1) }, (_, k) => i + k);
-    const owners = await Promise.all(chunk.map(id => bav.ownerOf(id)));
-    chunk.forEach((id, k) => { if (owners[k].toLowerCase() === me.toLowerCase()) ids.push(id); });
-  }
-  box.textContent = ids.length ? "" : "You hold no copies yet.";
-  for (const id of ids) {
-    const tr = await bav.fileTrack(id), t = await bav.tracks(tr), ok = await bav.canPlay(id, me), l = await bav.listings(id);
-    const div = document.createElement("div"); div.className = "tok";
-    div.innerHTML = `<b>Token #${id}</b> · track #${tr} · ${MEDIA[t.mediaType]} · ${ok ? '<span class="ok">playable</span>' : '<span class="bad">locked</span>'}<div class="small"></div><div class="row"></div>`;
-    div.querySelector(".small").textContent = t.description + (l.active ? ` · listed at ${usd(l.price)}` : "");
-    const row = div.querySelector(".row");
-    const btn = (txt, alt, fn) => { const b = document.createElement("button"); b.textContent = txt; if (alt) b.className = "alt"; b.onclick = fn; row.appendChild(b); };
-    btn("Play", false, () => run("Playing", () => play(id)));
-    btn("Send", true, () => { const to = prompt("Send token #" + id + " to:"); if (to) run("Sending", async () => { await allow(C.TRANSFER_FEE); await (await bav.transferFile(id, to.trim())).wait(); await refresh(); }); });
-    btn(l.active ? "Delist" : "List for sale", true, () => {
-      if (l.active) return run("Delisting", async () => { await (await bav.delist(id)).wait(); await refresh(); });
-      const p = prompt("Sale price in USD:"); if (p !== null) run("Listing", async () => { await allow(C.LISTING_FEE); await (await bav.listForSale(id, units(p))).wait(); await refresh(); });
-    });
-    box.appendChild(div);
-  }
+contract BoltedAudioValueRegistry {
+    address public constant USDC = 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359;
+    uint256 public constant SINGLE_MINT_FEE = 20_000;
+    uint256 public constant BATCH_SIZE = 100;
+    uint256 public constant BATCH_FEE = 1_000_000;
+    uint256 public constant LISTING_FEE = 10_000;
+    uint256 public constant SAMPLE_FEE = 1_000;
+    uint256 public constant TRANSFER_FEE = 20_000;
+    uint256 public constant ARTIST_SHARE = 10_000;
+    uint256 public constant TREASURY_SHARE = 10_000;
+    uint256 public constant MAX_DESCRIPTION_BYTES = 200;
+    uint256 public constant MAX_CID_BYTES = 100;
+
+    uint8 public constant MEDIA_MP3 = 0;
+    uint8 public constant MEDIA_MP4 = 1;
+    uint8 public constant MEDIA_WAV = 2;
+
+    string public constant name = "Bolted Audio Value";
+    string public constant symbol = "BAV";
+
+    address public owner;
+    address public treasury;
+    bool public paused; // one-way kill switch
+    uint256 public nextTokenId = 1;
+    uint256 public nextTrackId = 1;
+
+    struct Track {
+        address artist;
+        uint8 mediaType;
+        bytes32 contentHash; // sha256 of the ENCRYPTED file, non-zero
+        string cid;          // IPFS CID of that same encrypted file; set once by the artist
+        string description;
+        uint256 price;       // artist's per-copy price in USDC units (0 = free)
+        bool exists;
+    }
+    struct Listing {
+        address seller;
+        uint256 price;
+        bool active;
+    }
+
+    mapping(uint256 => Track) public tracks;
+    mapping(uint256 => Listing) public listings;
+    mapping(uint256 => uint256) public fileTrack; // tokenId -> trackId
+    mapping(uint256 => bool) public frozen;
+    mapping(uint256 => address) private _owners;
+    mapping(address => uint256) private _balances;
+    uint256 private _locked = 1;
+
+    event TrackCreated(uint256 indexed trackId, address indexed artist, uint8 mediaType, uint256 price);
+    event ContentCidSet(uint256 indexed trackId, string cid);
+    event FileMinted(uint256 indexed trackId, uint256 indexed tokenId, address indexed buyer, uint256 price);
+    event BatchMinted(uint256 indexed trackId, address indexed buyer, uint256 firstTokenId, uint256 count);
+    event FileTransferred(uint256 indexed tokenId, address indexed from, address indexed to);
+    event BatchTransferred(address indexed from, address indexed to, uint256 count);
+    event Listed(uint256 indexed tokenId, address indexed seller, uint256 price);
+    event Delisted(uint256 indexed tokenId, address indexed seller);
+    event Sold(uint256 indexed tokenId, address indexed seller, address indexed buyer, uint256 price);
+    event SampleHeard(uint256 indexed trackId, address indexed listener, address indexed artist);
+    event FileFrozen(uint256 indexed tokenId);
+    event FileUnfrozen(uint256 indexed tokenId);
+    event Paused();
+    event TreasuryUpdated(address indexed oldTreasury, address indexed newTreasury);
+    event OwnershipTransferred(address indexed oldOwner, address indexed newOwner);
+    event Transfer(address indexed from, address indexed to, uint256 indexed tokenId);
+
+    modifier onlyOwner() { require(msg.sender == owner, "only owner"); _; }
+    modifier whenNotPaused() { require(!paused, "paused"); _; }
+    modifier nonReentrant() { require(_locked == 1, "reentrant"); _locked = 2; _; _locked = 1; }
+
+    constructor(address treasury_) {
+        require(treasury_ != address(0), "treasury is zero");
+        owner = msg.sender;
+        treasury = treasury_;
+    }
+
+    // --- Admin ----------------------------------------------------------
+    function transferOwnership(address newOwner) external onlyOwner {
+        require(newOwner != address(0), "owner is zero");
+        emit OwnershipTransferred(owner, newOwner);
+        owner = newOwner;
+    }
+
+    function setTreasury(address newTreasury) external onlyOwner {
+        require(newTreasury != address(0), "treasury is zero");
+        emit TreasuryUpdated(treasury, newTreasury);
+        treasury = newTreasury;
+    }
+
+    /// @notice One-way kill switch. No unpause.
+    function pause() external onlyOwner {
+        require(!paused, "already paused");
+        paused = true;
+        emit Paused();
+    }
+
+    function freezeFile(uint256 tokenId) external onlyOwner {
+        require(_exists(tokenId), "no such token");
+        frozen[tokenId] = true;
+        emit FileFrozen(tokenId);
+    }
+
+    function unfreezeFile(uint256 tokenId) external onlyOwner {
+        require(_exists(tokenId), "no such token");
+        frozen[tokenId] = false;
+        emit FileUnfrozen(tokenId);
+    }
+
+    // --- ERC-721 reads --------------------------------------------------
+    function supportsInterface(bytes4 id) external pure returns (bool) {
+        return id == 0x01ffc9a7 || id == 0x80ac58cd; // ERC-165, ERC-721
+    }
+
+    function balanceOf(address wallet) external view returns (uint256) {
+        require(wallet != address(0), "zero wallet");
+        return _balances[wallet];
+    }
+
+    function ownerOf(uint256 tokenId) public view returns (address) {
+        require(_exists(tokenId), "no such token");
+        return _owners[tokenId];
+    }
+
+    function tokenURI(uint256 tokenId) external view returns (string memory) {
+        require(_exists(tokenId), "no such token");
+        return ""; // the player resolves everything from tracks()
+    }
+
+    // --- Tracks (artist side): ONE upload per track ---------------------
+    /// @notice Step 1. Register a track and the hash of its encrypted file.
+    ///         Free (lazy minting). mp3, mp4, or wav only. Fans cannot buy
+    ///         until step 2 (setContentCid) is done.
+    function createTrack(uint8 mediaType, bytes32 contentHash, string calldata description, uint256 price)
+        external whenNotPaused returns (uint256 trackId)
+    {
+        require(mediaType <= MEDIA_WAV, "media must be mp3, mp4, or wav");
+        require(contentHash != bytes32(0), "content hash is zero");
+        require(bytes(description).length <= MAX_DESCRIPTION_BYTES, "description over 200 chars");
+        trackId = nextTrackId++;
+        tracks[trackId] = Track(msg.sender, mediaType, contentHash, "", description, price, true);
+        emit TrackCreated(trackId, msg.sender, mediaType, price);
+    }
+
+    /// @notice Step 2. After the encrypted file is pinned to IPFS, the artist
+    ///         records its CID here, ONCE. It can never be changed, so the
+    ///         content location is permanent and public. A wrong CID cannot
+    ///         serve wrong content: the player rejects any file whose hash is
+    ///         not contentHash.
+    function setContentCid(uint256 trackId, string calldata cid) external whenNotPaused {
+        Track storage t = tracks[trackId];
+        require(t.exists, "no such track");
+        require(msg.sender == t.artist, "not the artist");
+        require(bytes(t.cid).length == 0, "cid already set");
+        require(bytes(cid).length > 0 && bytes(cid).length <= MAX_CID_BYTES, "bad cid");
+        t.cid = cid;
+        emit ContentCidSet(trackId, cid);
+    }
+
+    // --- Buying copies (fan side): endless copies, no cap ---------------
+    function buyCopy(uint256 trackId) external nonReentrant whenNotPaused returns (uint256 tokenId) {
+        Track memory t = _track(trackId);
+        tokenId = _mint(msg.sender);
+        fileTrack[tokenId] = trackId;
+        if (t.price > 0) _pull(msg.sender, t.price, t.artist);
+        _pull(msg.sender, SINGLE_MINT_FEE, treasury);
+        emit FileMinted(trackId, tokenId, msg.sender, t.price);
+    }
+
+    /// @notice EXACTLY 100 copies: 100x price + $1.00.
+    function buyBatch(uint256 trackId) external nonReentrant whenNotPaused returns (uint256 firstTokenId) {
+        Track memory t = _track(trackId);
+        firstTokenId = nextTokenId;
+        for (uint256 i = 0; i < BATCH_SIZE; i++) fileTrack[_mint(msg.sender)] = trackId;
+        if (t.price > 0) _pull(msg.sender, t.price * BATCH_SIZE, t.artist);
+        _pull(msg.sender, BATCH_FEE, treasury);
+        emit BatchMinted(trackId, msg.sender, firstTokenId, BATCH_SIZE);
+    }
+
+    // --- Moving copies --------------------------------------------------
+    function transferFile(uint256 tokenId, address to) external nonReentrant whenNotPaused {
+        require(_owners[tokenId] == msg.sender, "not the owner");
+        require(!frozen[tokenId], "file is frozen");
+        require(to != address(0), "to is zero");
+        _transfer(msg.sender, to, tokenId);
+        _splitTransferFee(msg.sender, tracks[fileTrack[tokenId]].artist);
+        emit FileTransferred(tokenId, msg.sender, to);
+    }
+
+    /// @notice 1-100 files, same track, ONE flat $0.02.
+    function transferBatch(uint256[] calldata tokenIds, address to) external nonReentrant whenNotPaused {
+        require(tokenIds.length > 0 && tokenIds.length <= BATCH_SIZE, "batch must be 1-100 files");
+        require(to != address(0), "to is zero");
+        uint256 trackId = fileTrack[tokenIds[0]];
+        for (uint256 i = 0; i < tokenIds.length; i++) {
+            require(_owners[tokenIds[i]] == msg.sender, "not the owner");
+            require(!frozen[tokenIds[i]], "file cannot move");
+            require(fileTrack[tokenIds[i]] == trackId, "all files must be one track");
+        }
+        for (uint256 i = 0; i < tokenIds.length; i++) _transfer(msg.sender, to, tokenIds[i]);
+        _splitTransferFee(msg.sender, tracks[trackId].artist);
+        emit BatchTransferred(msg.sender, to, tokenIds.length);
+    }
+
+    // --- Market ---------------------------------------------------------
+    function listForSale(uint256 tokenId, uint256 price) external nonReentrant whenNotPaused {
+        require(_owners[tokenId] == msg.sender, "not the owner");
+        require(!frozen[tokenId], "file is frozen");
+        require(!listings[tokenId].active, "already listed");
+        listings[tokenId] = Listing(msg.sender, price, true);
+        _pull(msg.sender, LISTING_FEE, treasury);
+        emit Listed(tokenId, msg.sender, price);
+    }
+
+    function delist(uint256 tokenId) external {
+        require(listings[tokenId].active, "not listed");
+        require(listings[tokenId].seller == msg.sender, "not the seller");
+        listings[tokenId].active = false;
+        emit Delisted(tokenId, msg.sender);
+    }
+
+    /// @notice Buyer pays the price (to seller) + $0.02 ($0.01 artist / $0.01 treasury).
+    function buyListed(uint256 tokenId) external nonReentrant whenNotPaused {
+        Listing memory l = listings[tokenId];
+        require(l.active, "not listed");
+        require(msg.sender != l.seller, "seller cannot buy");
+        require(!frozen[tokenId], "file is frozen");
+        address artist = tracks[fileTrack[tokenId]].artist;
+        _transfer(l.seller, msg.sender, tokenId); // also clears the listing
+        if (l.price > 0) _pull(msg.sender, l.price, l.seller);
+        _splitTransferFee(msg.sender, artist);
+        emit Sold(tokenId, l.seller, msg.sender, l.price);
+    }
+
+    // --- Samples --------------------------------------------------------
+    /// @notice $0.001 straight to the artist. The key server serves the sample
+    ///         clip only after it finds this event for the wallet.
+    function hearSample(uint256 trackId) external nonReentrant whenNotPaused {
+        Track memory t = _track(trackId);
+        _pull(msg.sender, SAMPLE_FEE, t.artist);
+        emit SampleHeard(trackId, msg.sender, t.artist);
+    }
+
+    // --- The golden rule ------------------------------------------------
+    function canPlay(uint256 tokenId, address wallet) public view returns (bool) {
+        if (paused || wallet == address(0) || !_exists(tokenId) || frozen[tokenId]) return false;
+        return _owners[tokenId] == wallet;
+    }
+
+    /// @notice Reverts unless canPlay. Returns where the content lives (cid) and
+    ///         what it must hash to (contentHash), straight from the track.
+    function getPlaybackData(uint256 tokenId, address wallet)
+        external view returns (uint256 trackId, uint8 mediaType, bytes32 contentHash, string memory cid, address artist)
+    {
+        require(canPlay(tokenId, wallet), "cannot play");
+        trackId = fileTrack[tokenId];
+        Track storage t = tracks[trackId];
+        return (trackId, t.mediaType, t.contentHash, t.cid, t.artist);
+    }
+
+    // --- Internals ------------------------------------------------------
+    function _exists(uint256 tokenId) internal view returns (bool) { return _owners[tokenId] != address(0); }
+
+    /// @dev A track can be bought or sampled only once its content is pinned.
+    function _track(uint256 trackId) internal view returns (Track memory) {
+        require(tracks[trackId].exists, "no such track");
+        require(bytes(tracks[trackId].cid).length > 0, "content not uploaded yet");
+        return tracks[trackId];
+    }
+
+    function _mint(address to) internal returns (uint256 tokenId) {
+        tokenId = nextTokenId++;
+        _owners[tokenId] = to;
+        _balances[to] += 1;
+        emit Transfer(address(0), to, tokenId);
+    }
+
+    function _transfer(address from, address to, uint256 tokenId) internal {
+        require(_owners[tokenId] == from, "not the owner");
+        listings[tokenId].active = false;
+        _owners[tokenId] = to;
+        _balances[from] -= 1;
+        _balances[to] += 1;
+        emit Transfer(from, to, tokenId);
+    }
+
+    function _pull(address from, uint256 amount, address to) internal {
+        require(IERC20(USDC).transferFrom(from, to, amount), "usdc pull failed");
+    }
+
+    function _splitTransferFee(address payer, address artist) internal {
+        _pull(payer, ARTIST_SHARE, artist);
+        _pull(payer, TREASURY_SHARE, treasury);
+    }
 }
-
-// The token decides everything: the chain returns the contentHash, the server finds the file by that hash alone,
-// and the player refuses to play bytes whose hash is not the one registered on-chain.
-async function play(id) {
-  const d = await bav.getPlaybackData(id, me); // reverts unless this wallet owns the token
-  $("now").textContent = `Token #${id} · track #${d.trackId} · ${MEDIA[d.mediaType]}`;
-  const res = await post("/play", await signed("play", id, { tokenId: String(id) }));
-  if (!res.ok) throw new Error("Key server: " + await res.text());
-  const { key, url } = await res.json();
-  const cipher = await (await fetch(server() + url)).arrayBuffer();
-  if (await sha(cipher) !== d.contentHash) throw new Error("File does not match the on-chain record. Not playing.");
-  const aes = await crypto.subtle.importKey("raw", unb64(key), "AES-GCM", false, ["decrypt"]);
-  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(cipher.slice(0, 12)) }, aes, cipher.slice(12));
-  show(new Blob([plain], { type: MIME[d.mediaType] }), Number(d.mediaType));
-}
-
-$("connect").onclick = () => run("Connecting", connect);
-$("refresh").onclick = () => run("Refreshing", refresh);
-$("tid").onchange = () => run("Loading track", async () => { const t = await track($("tid").value); $("tinfo").textContent = `${MEDIA[t.mediaType]} · ${usd(t.price)} per copy · ${t.description}`; });
-$("buy1").onclick = () => run("Buying", async () => { const id = $("tid").value, t = await track(id); await allow(t.price + C.SINGLE_MINT_FEE); await (await bav.buyCopy(id)).wait(); await refresh(); });
-$("buy100").onclick = () => run("Buying batch", async () => { const id = $("tid").value, t = await track(id); await allow(t.price * C.BATCH_SIZE + C.BATCH_FEE); await (await bav.buyBatch(id)).wait(); await refresh(); });
-$("buyL").onclick = () => run("Buying listed", async () => { const id = $("lid").value, l = await bav.listings(id); if (!l.active) throw new Error("Not listed."); await allow(l.price + C.TRANSFER_FEE); await (await bav.buyListed(id)).wait(); await refresh(); });
-$("sample").onclick = () => run("Sample", async () => {
-  const id = $("tid").value, t = await track(id); await allow(C.SAMPLE_FEE); await (await bav.hearSample(id)).wait();
-  const res = await post("/sample", await signed("sample", id, { trackId: String(id) }));
-  if (!res.ok) throw new Error("Sample server: " + await res.text());
-  $("now").textContent = "Sample of track #" + id; show(await res.blob(), Number(t.mediaType));
-});
-$("sendB").onclick = () => run("Sending batch", async () => {
-  const ids = $("bids").value.split(",").map(x => x.trim()).filter(Boolean).map(BigInt);
-  if (!ids.length || ids.length > Number(C.BATCH_SIZE)) throw new Error("Enter 1 to " + C.BATCH_SIZE + " token IDs.");
-  await allow(C.TRANSFER_FEE); await (await bav.transferBatch(ids, $("bto").value.trim())).wait(); await refresh();
-});
-
-// Artist: encrypt in the browser, register the hash of the ENCRYPTED file, then upload it to the key server.
-$("create").onclick = () => run("Creating track", async () => {
-  const f = $("file").files[0]; if (!f) throw new Error("Choose an mp3, mp4, or wav file.");
-  const type = MEDIA.indexOf(f.name.split(".").pop().toLowerCase()); if (type < 0) throw new Error("Only mp3, mp4, or wav.");
-  const desc = $("desc").value; if (new TextEncoder().encode(desc).length > Number(C.MAX_DESCRIPTION_BYTES)) throw new Error("Description too long.");
-  const raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
-  const aes = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
-  const enc = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, await f.arrayBuffer()));
-  const cipher = new Uint8Array(12 + enc.length); cipher.set(iv); cipher.set(enc, 12);
-  const rc = await (await bav.createTrack(type, await sha(cipher), desc, units($("price").value))).wait();
-  const ev = rc.logs.map(l => { try { return bav.interface.parseLog(l); } catch { return null; } }).find(e => e && e.name === "TrackCreated");
-  const trackId = String(ev.args.trackId), clip = $("clip").files[0];
-  const res = await post("/upload", await signed("upload", trackId, { trackId, key: b64(raw), ciphertext: b64(cipher), sample: clip ? b64(new Uint8Array(await clip.arrayBuffer())) : "" }));
-  if (!res.ok) throw new Error(`Track #${trackId} is registered but upload failed: ` + await res.text());
-  $("tinfo").textContent = `Track #${trackId} created and uploaded. Share this ID so fans can buy.`;
-});
-</script>
-</body>
-</html>
