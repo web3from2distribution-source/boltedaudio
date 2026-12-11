@@ -1,0 +1,1710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bolted Audio — Music NFT Marketplace</title>
+<meta name="description" content="Gumroad, but with music distribution via locked NFT content inside the platform. Artists sell directly; buyers own .bolt file NFTs that play inside Bolted Audio.">
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<style>
+  :root{
+    --ink:#17130e; --paper:#fffaf0; --card:#ffffff; --accent:#ff5c39; --accent2:#ffb03a;
+    --teal:#0e7c66; --muted:#6f675c; --line:#eadfce; --bad:#b3261e; --ok:#0e7c66;
+    --radius:18px; --shadow:0 10px 30px rgba(23,19,14,.10);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--paper);color:var(--ink)}
+  header{position:sticky;top:0;z-index:20;background:rgba(255,250,240,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+  .bar{max-width:1180px;margin:auto;padding:14px 18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  .logo{font-weight:900;font-size:26px;letter-spacing:-.5px}
+  .logo span{color:var(--accent)}
+  .tag{color:var(--muted);font-size:13px;max-width:430px}
+  .spacer{flex:1}
+  button{font:inherit;font-weight:700;border:1px solid var(--ink);background:var(--ink);color:#fff;border-radius:999px;padding:10px 16px;cursor:pointer}
+  button:hover{opacity:.88} button:disabled{opacity:.4;cursor:not-allowed}
+  button.ghost{background:#fff;color:var(--ink)} button.accent{background:var(--accent);border-color:var(--accent)}
+  button.small{padding:7px 12px;font-size:13px}
+  main{max-width:1180px;margin:auto;padding:22px 18px 70px}
+  .banner{background:#fff3d6;border:1px solid #f0cf8a;border-radius:var(--radius);padding:14px 16px;margin-bottom:16px}
+  .banner b{color:#7a5200}
+  .hero{background:linear-gradient(120deg,#17130e,#3a2415);color:#fff;border-radius:26px;padding:34px;box-shadow:var(--shadow);margin-bottom:18px}
+  .hero h1{margin:0 0 10px;font-size:clamp(30px,5vw,52px);line-height:1.02;letter-spacing:-1px}
+  .hero p{margin:0;color:#f3e4cf;max-width:760px;line-height:1.55}
+  .hero .rule{margin-top:16px;font-weight:800;color:var(--accent2)}
+  nav.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}
+  nav.tabs button{background:#fff;color:var(--ink)}
+  nav.tabs button.active{background:var(--accent);border-color:var(--accent);color:#fff}
+  section.panel{display:none} section.panel.active{display:block}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:10px}
+  .cover{height:170px;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:34px;overflow:hidden}
+  .cover img{width:100%;height:100%;object-fit:cover}
+  .card h3{margin:0;font-size:18px;line-height:1.25;overflow-wrap:anywhere}
+  .meta{color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+  .price{font-size:22px;font-weight:900}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row>*{flex:0 1 auto} .grow{flex:1 1 auto}
+  input,select,textarea{font:inherit;width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink)}
+  label{font-size:13px;font-weight:800;display:block;margin:12px 0 6px}
+  .form{background:#fff;border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:20px;max-width:760px}
+  .status{white-space:pre-wrap;background:#17130e;color:#ffe9c9;border-radius:14px;padding:14px;font-size:13px;line-height:1.55;margin-top:16px;display:none}
+  .status.show{display:block}
+  .pill{display:inline-block;padding:3px 9px;border-radius:999px;background:#e9f6f2;color:var(--teal);font-size:12px;font-weight:800}
+  .pill.warn{background:#fff3d6;color:#7a5200}
+  .empty{background:#fff;border:1px dashed var(--line);border-radius:var(--radius);padding:28px;text-align:center;color:var(--muted)}
+  audio,video{width:100%}
+  .modalWrap{position:fixed;inset:0;background:rgba(23,19,14,.55);display:none;align-items:center;justify-content:center;z-index:50;padding:16px}
+  .modalWrap.show{display:flex}
+  .modal{background:#fff;border-radius:22px;max-width:560px;width:100%;max-height:92vh;overflow:auto;padding:24px;box-shadow:var(--shadow)}
+  .modal h2{margin-top:0}
+  table.fees{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+  table.fees td{padding:8px 4px;border-bottom:1px solid var(--line)}
+  table.fees td:last-child{text-align:right;font-weight:800;white-space:nowrap}
+  .totalRow td{font-size:16px;border-top:2px solid var(--ink)}
+  .note{color:var(--muted);font-size:13px;line-height:1.5}
+  footer{max-width:1180px;margin:auto;padding:0 18px 36px;color:var(--muted);font-size:13px;line-height:1.6}
+  @media(max-width:640px){.hero{padding:24px}.bar{align-items:flex-start}.tag{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div>
+      <div class="logo">Bolted<span>Audio</span></div>
+      <div class="tag">Music you buy, own in your wallet, and play inside the platform.</div>
+    </div>
+    <div class="spacer"></div>
+    <div id="walletBox" class="meta">Not connected</div>
+    <button id="connectBtn" class="accent">Connect wallet</button>
+  </div>
+</header>
+
+<main>
+  <div id="deployBanner" class="banner" hidden>
+    <b>Test beta — not yet deployed.</b>
+    The Bolted Audio registry address has not been set in this app yet, so buying, minting, and selling are disabled.
+    Public release is planned for January 15, 2027. Nothing here is live until a deployed Polygon contract address is configured.
+  </div>
+
+  <div class="hero">
+    <h1>Gumroad, but the music is locked inside the platform.</h1>
+    <p>Artists sell directly. Buyers receive a <b>.bolt file NFT</b> in their own wallet — lose your phone, keep your music.
+       Samples cost 0.01 USDC once. Creating copies costs 0.01 USDC per copy. Sending costs 0.02 USDC split between treasury and artist
+       (0.01 if you are the artist), always on top of Polygon network gas, always shown exactly before you sign.</p>
+    <p class="rule">Golden rule: if it was not created here, it cannot be played here. Music made here cannot be played anywhere else.</p>
+  </div>
+
+  <div id="profileBox" class="banner" hidden></div>
+  <div id="affiliateBox" class="banner" hidden></div>
+
+  <nav class="tabs" aria-label="Marketplace sections">
+    <button data-tab="market" class="active">Marketplace</button>
+    <button data-tab="storefront">Artist storefront</button>
+    <button data-tab="library">My library &amp; player</button>
+    <button data-tab="create">Sell your music</button>
+    <button data-tab="campaigns">Commission campaigns</button>
+  </nav>
+
+  <section id="tab-market" class="panel active">
+    <div class="row">
+      <h2 class="grow">Pinned for sale</h2>
+      <button class="ghost small" id="refreshMarket">Refresh</button>
+    </div>
+    <p class="note">Pinned copies are locked onto the sales page by their owners. Copies of one track from one seller at one price group into a <b>product slot</b> — shown as "30x copies" — and you choose how many to buy. Fees apply <b>per copy</b> (listed price + send-fee split each), shown exactly before signing, with Polygon gas as a separate line. Slot counts update live as copies sell; a slot disappears at zero.</p>
+    <div id="marketGrid" class="grid"></div>
+    <h2 style="margin-top:34px">Tracks open for minting</h2>
+    <p class="note">Mint a fresh copy straight from the artist. Creation fee is 0.01 USDC per copy, on top of the artist's price and network gas.</p>
+    <div id="trackGrid" class="grid"></div>
+  </section>
+
+  <section id="tab-storefront" class="panel">
+    <div class="form">
+      <h2>Artist storefront</h2>
+      <label for="storefrontAddress">Artist wallet address</label>
+      <div class="row">
+        <input id="storefrontAddress" class="grow" placeholder="0x… (leave blank for your own storefront)">
+        <button id="loadStorefront">Load storefront</button>
+      </div>
+      <div id="storefrontProfile" class="meta" style="margin-top:14px"></div>
+    </div>
+    <h3>Tracks</h3>
+    <div id="storefrontTracks" class="grid"></div>
+    <h3>Pinned listings</h3>
+    <p class="note">Their own product slots, plus commission slots they have pinned to this
+    profile as an affiliate — badged, with the rate shown. Purchases from a pinned commission
+    slot pay the profile owner automatically, out of the seller's proceeds.</p>
+    <div id="storefrontListings" class="grid"></div>
+  </section>
+
+  <section id="tab-library" class="panel">
+    <div class="row">
+      <h2 class="grow">My library &amp; player</h2>
+      <button class="ghost small" id="refreshLibrary">Refresh</button>
+    </div>
+    <p class="note">Your library is the .bolt files your wallet owns. <b>The player does not start unless both are in alignment:</b> your .bolt key file uploaded <b>and</b> its WOTS lines matching the NFTs your wallet currently owns <b>and each NFT's own WOTS pattern anchored on-chain</b> (<b>ownerOf + canPlay + tokenWotsPkHash</b> checked fresh). Without both, the player stays locked. Sending a file is your decision alone — no permit — with the exact send fee shown before signing.</p>
+    <div id="playerBox" class="card" style="margin-bottom:16px">
+      <h3>Player</h3>
+      <div id="nowPlaying" class="meta">Player locked. Upload your .bolt key file below; it starts only when the file's lines align with the NFTs your wallet owns.</div>
+      <div id="alignmentStatus" class="meta">Alignment: no key file loaded — player locked.</div>
+      <audio id="audioPlayer" controls hidden></audio>
+      <video id="videoPlayer" controls hidden playsinline></video>
+    </div>
+    <div class="card" style="margin-bottom:16px">
+      <h3>.bolt key file — WOTS content unlock</h3>
+      <p class="note">One key file for your whole library: <b>one WOTS signature line per .bolt file you own</b>
+      (100 NFTs = 100 lines in 1 file). <b>Each NFT is programmed with its own independent WOTS pattern</b>,
+      anchored on-chain against its tokenId at mint — the pattern belongs to the NFT, not the app.
+      This file only prints and reads the signature line for each token's pattern. When an NFT moves,
+      its anchored pattern is cleared on-chain and the new owner anchors their own.
+      Upload it here, the same way a WOTS file is uploaded in Stork Wallet —
+      but this file <b>never rotates</b>: its identity and seed stay the same for the life of the library, and its
+      lines are standing unlock credentials that are <b>read</b> to permit plays, never consumed by playing.
+      The file has two uses: <b>(1) read to permit plays</b> (free, no transaction), and <b>(2) presented to permit
+      a buy, sell, or transfer</b> (which costs gas + platform fees, shown exactly before signing).
+      Any change in your music catalog is presented in a <b>newly printed</b> file download: signatures for NFTs
+      you still possess are kept exactly as they were, signatures for NFTs you no longer possess are edited out,
+      and newly acquired NFTs get fresh lines. Same file, newly printed, never rotating.
+      <b>The player will not start without both in alignment</b> — key file loaded and lines matching owned NFTs.
+      This file unlocks content only; it is separate from any vault spend keys and can never move your NFTs or
+      money. Guard it like a house key: it contains your content seed.</p>
+      <div id="keyFileStatus" class="meta">No key file loaded — player locked. Generate one, or upload your existing .bolt key file.</div>
+      <div class="row" style="margin-top:12px">
+        <button class="accent small" id="genKeyFileBtn">Generate key file</button>
+        <label class="ghost small" style="cursor:pointer">Upload key file
+          <input type="file" id="importKeyFile" accept=".json,application/json" hidden>
+        </label>
+        <button class="ghost small" id="downloadKeyFileBtn">Download current file</button>
+        <button class="ghost small" id="syncKeyFileBtn">Sync with library</button>
+        <button class="ghost small" id="anchorKeyFileBtn">Anchor token patterns (gas only)</button>
+      </div>
+    </div>
+    <div id="libraryGrid" class="grid"></div>
+  </section>
+
+  <section id="tab-create" class="panel">
+    <div class="form">
+      <h2>Sell your music</h2>
+      <p class="note">Registering a track is free. You set the per-copy price (zero allowed). Fans pay your price plus the 0.01 USDC-per-copy creation fee when they mint. Media must be MP3, MP4, or WAV hosted at an https:// or ipfs:// URI.</p>
+      <label for="trackDescription">Description (1–200 bytes)</label>
+      <textarea id="trackDescription" maxlength="200" rows="3" placeholder="Title — artist, and what this release is"></textarea>
+      <label for="trackPrice">Price per copy (USDC)</label>
+      <input id="trackPrice" type="number" min="0" step="0.01" value="0.25">
+      <label for="mediaType">Media type</label>
+      <select id="mediaType">
+        <option value="0">MP3</option><option value="1">MP4</option><option value="2">WAV</option>
+      </select>
+      <label for="imageURI">Cover art URI (optional, https:// or ipfs://)</label>
+      <input id="imageURI" placeholder="ipfs://… or https://…">
+      <label for="sampleURI">Sample URI (required)</label>
+      <input id="sampleURI" placeholder="ipfs://… or https://…">
+      <label for="mediaURI">Master media URI (required)</label>
+      <input id="mediaURI" placeholder="ipfs://… or https://…">
+      <label for="contentHash">Master content hash (SHA-256, 0x + 64 hex)</label>
+      <input id="contentHash" placeholder="0x…">
+      <label for="hashFile">…or pick the master file to compute its SHA-256 locally</label>
+      <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
+      <div class="row" style="margin-top:18px">
+        <button id="createTrackBtn" class="accent">Create track — free (+ gas)</button>
+      </div>
+      <p class="note">Chain state is public. For production releases, host the master encrypted (mediaURI = encrypted payload, contentHash = SHA-256 of the plaintext); each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay.</p>
+    </div>
+
+    <div class="form" style="margin-top:18px">
+      <h2>Your profile</h2>
+      <p class="note">Free, one per wallet, created automatically on first interaction. Set a display name so your storefront reads like a storefront.</p>
+      <label for="profileName">Display name</label>
+      <input id="profileName" placeholder="Artist / label name">
+      <label for="profileURI">Profile metadata URI (optional)</label>
+      <input id="profileURI" placeholder="https://… or ipfs://…">
+      <div class="row" style="margin-top:16px">
+        <button id="saveProfileBtn">Save profile — free (+ gas)</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-campaigns" class="panel">
+    <div class="form">
+      <h2>Commission campaigns</h2>
+      <p class="note">Like Gumroad affiliates, but attribution is deliberate and on-chain:
+      create a campaign for the copies <b>you</b> have for sale, set the commission rate, and
+      affiliates <b>pin your product slot onto their own profile</b> — displayed there badged as a
+      commission item — earning that rate on every copy sold from their profile, whole
+      <b>product slots</b> ("30x copies") included. The pin record plus the sale event is the
+      tracking; no link parameters decide who earns. Commission comes <b>out of the seller's
+      proceeds</b>: the buyer's price never changes, and the artist/treasury fee cents are never
+      touched. Campaigns settle atomically through the separate
+      <b>BoltedCommissionCampaigns</b> contract, which never holds funds or NFTs.</p>
+      <label for="campaignTrackId">Track ID (your pinned copies of this track)</label>
+      <input id="campaignTrackId" type="number" min="1" step="1" placeholder="e.g. 1">
+      <label for="campaignRate">Commission rate (% of listed price, max 50%)</label>
+      <input id="campaignRate" type="number" min="0.01" max="50" step="0.01" value="10">
+      <label for="campaignExpiryDays">Expiry (days from now, blank = no expiry)</label>
+      <input id="campaignExpiryDays" type="number" min="1" step="1" placeholder="No expiry">
+      <div class="row" style="margin-top:16px">
+        <button id="createCampaignBtn" class="accent">Create campaign — free (+ gas)</button>
+        <button id="refreshCampaigns" class="ghost">Refresh campaigns</button>
+      </div>
+      <div id="earningsBox" class="meta" style="margin-top:14px"></div>
+    </div>
+    <h3 style="margin-top:26px">Open campaigns — join as an affiliate</h3>
+    <p class="note">Joining is free (+ gas). Then <b>pin the campaign slot to your profile</b> —
+    it displays on your storefront as a commission item, and purchases from your profile pay
+    you automatically. Your share link is just a door to your profile. Unpin anytime; after
+    unpinning, later sales earn you nothing. You cannot earn on your own purchase, and a
+    seller cannot affiliate their own campaign.</p>
+    <div id="campaignGrid" class="grid"></div>
+  </section>
+
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+</main>
+
+<footer>
+  Bolted Audio is the first music industry release under the DBPrecept Standard. Test beta, unaudited — do not use with real funds until audited.
+  Payments are POL (Polygon gas) and USDC on Polygon only. Every fee is on top of the actual network transaction cost:
+  <b>total = price + platform fee + network gas</b>, shown as separate lines, never blended.
+</footer>
+
+<div id="modalWrap" class="modalWrap" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal">
+    <h2 id="modalTitle">Confirm</h2>
+    <div id="modalBody"></div>
+    <div class="row" style="margin-top:18px">
+      <button id="modalCancel" class="ghost grow">Cancel</button>
+      <button id="modalConfirm" class="accent grow">Confirm &amp; sign</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ================= Configuration =================
+   Set this to the deployed BoltedAudioValueRegistry address on Polygon.
+   Zero address = not yet deployed: the app shows the test-beta banner and
+   disables every transaction. Never point this at an unverified contract. */
+const CONTRACT_ADDRESS = "0x0000000000000000000000000000000000000000";
+/* BoltedCommissionCampaigns address (commission campaigns + product-slot
+   checkout). Zero = not deployed: campaign/slot-quantity checkout stays
+   disabled; single-copy buyPinned still works once the registry is set. */
+const CAMPAIGNS_ADDRESS = "0x0000000000000000000000000000000000000000";
+const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
+const POLYGON_CHAIN_ID = 137;
+const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
+const SCAN_LIMIT = 1000; // client-side scan cap until an indexer exists
+
+const REGISTRY_ABI = [
+  "function registerProfile(string displayName, string metadataURI)",
+  "function profiles(address wallet) view returns (string name, string metadataURI, uint256 createdAt, bool exists)",
+  "function PIN_FEE() view returns (uint256)",
+  "function profileCount() view returns (uint256)",
+  "function createTrack(uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price) returns (uint256 trackId)",
+  "function buyCopy(uint256 trackId) returns (uint256 tokenId)",
+  "function buyCopy(uint256 trackId, bytes32 wotsPkHash) returns (uint256 tokenId)",
+  "function buyBatch(uint256 trackId, uint256 quantity) returns (uint256 firstTokenId)",
+  "function buyBatch(uint256 trackId, uint256 quantity, bytes32[] wotsPkHashes) returns (uint256 firstTokenId)",
+  "function transferFile(uint256 tokenId, address to)",
+  "function transferBatch(uint256[] tokenIds, address to)",
+  "function pinForSale(uint256 tokenId, uint256 price)",
+  "function unpinFromSale(uint256 tokenId)",
+  "function buyPinned(uint256 tokenId)",
+  "function hearSample(uint256 trackId) returns (string sampleURI)",
+  "function getSamplePlayback(uint256 trackId, address listener) view returns (bool unlocked, uint8 mediaType, bytes32 contentHash, string imageURI, string sampleURI)",
+  "function canPlay(uint256 fileId, address wallet) view returns (bool)",
+  "function getPlaybackData(uint256 fileId, address wallet) view returns (bool allowed, uint256 trackId, uint8 mediaType, bytes32 contentHash, string imageURI, string mediaURI, string description)",
+  "function quoteMint(uint256 trackId) view returns (uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function quoteBatchMint(uint256 trackId, uint256 quantity) view returns (uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function quoteSample(uint256 trackId, address listener) view returns (uint256 artistAmount, uint256 total)",
+  "function quoteTransfer(uint256 tokenId, address sender) view returns (address artist, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function quoteBuyPinned(uint256 tokenId) view returns (address seller, uint256 sellerAmount, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function tracks(uint256) view returns (address artist, uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price, bool exists)",
+  "function listings(uint256) view returns (address seller, uint256 price, bool active)",
+  "function fileTrack(uint256) view returns (uint256)",
+  "function frozen(uint256) view returns (bool)",
+  "function nextTokenId() view returns (uint256)",
+  "function nextTrackId() view returns (uint256)",
+  "function balanceOf(address owner) view returns (uint256)",
+  "function ownerOf(uint256 tokenId) view returns (address)",
+  "function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)",
+  "function totalSupply() view returns (uint256)",
+  "function paused() view returns (bool)",
+  "function anchorTokenWots(uint256 tokenId, bytes32 wotsPkHash)",
+  "function anchorTokenWotsBatch(uint256[] tokenIds, bytes32[] wotsPkHashes)",
+  "function tokenWotsPkHash(uint256 tokenId) view returns (bytes32)",
+  "event Pinned(uint256 indexed tokenId, address indexed seller, uint256 price)",
+  "event Unpinned(uint256 indexed tokenId, address indexed seller)",
+  "event FileMinted(uint256 indexed trackId, uint256 indexed tokenId, address indexed buyer, uint256 price)",
+  "event BatchMinted(uint256 indexed trackId, address indexed buyer, uint256 firstTokenId, uint256 count)",
+  "event Sold(uint256 indexed tokenId, address indexed seller, address indexed buyer, uint256 price)",
+  "event FileTransferred(uint256 indexed tokenId, address indexed from, address indexed to)",
+  "event TokenWotsAnchored(uint256 indexed tokenId, address indexed owner, bytes32 wotsPkHash)",
+  "event TokenWotsCleared(uint256 indexed tokenId, address indexed from, address indexed to)",
+  "event FeeBreakdown(address indexed payer, bytes32 indexed action, uint256 indexed refId, uint256 artistAmount, uint256 sellerAmount, uint256 treasuryAmount, uint256 total)"
+];
+const CAMPAIGNS_ABI = [
+  "function createCampaign(uint256 trackId, uint16 bps, uint64 expiry) returns (uint256 campaignId)",
+  "function updateCampaignRate(uint256 campaignId, uint16 bps)",
+  "function setCampaignActive(uint256 campaignId, bool active)",
+  "function joinCampaign(uint256 campaignId)",
+  "function leaveCampaign(uint256 campaignId)",
+  "function pinCampaignToProfile(uint256 campaignId)",
+  "function unpinCampaignFromProfile(uint256 campaignId)",
+  "function buyViaAffiliateProfile(uint256 campaignId, uint256 tokenId, address affiliate)",
+  "function buySlotViaAffiliateProfile(uint256 campaignId, uint256[] tokenIds, address affiliate)",
+  "function affiliatePins(uint256 campaignId, address affiliate) view returns (bool active, uint64 pinnedAt)",
+  "function buyViaCampaign(uint256 campaignId, uint256 tokenId, address affiliate)",
+  "function buySlotCopies(uint256 campaignId, uint256[] tokenIds, address affiliate)",
+  "function quoteCampaignBuy(uint256 campaignId, uint256 tokenId, address affiliate) view returns (uint256 price, uint256 commission, uint256 sellerNet, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function quoteSlotBuy(uint256 campaignId, uint256[] tokenIds, address affiliate) view returns (uint256 quantity, uint256 unitPrice, uint256 priceTotal, uint256 commissionTotal, uint256 sellerNetTotal, uint256 artistFeeTotal, uint256 treasuryFeeTotal, uint256 total)",
+  "function campaigns(uint256) view returns (address seller, uint256 trackId, uint16 bps, bool active, uint64 expiry, uint256 sales, uint256 volume, uint256 commissionPaid)",
+  "function nextCampaignId() view returns (uint256)",
+  "function isAffiliate(uint256 campaignId, address affiliate) view returns (bool)",
+  "function affiliateEarnings(address affiliate) view returns (uint256)",
+  "function campaignAffiliateEarnings(uint256 campaignId, address affiliate) view returns (uint256)",
+  "event CampaignCreated(uint256 indexed campaignId, address indexed seller, uint256 indexed trackId, uint16 bps, uint64 expiry)",
+  "event AffiliateJoined(uint256 indexed campaignId, address indexed affiliate)",
+  "event CommissionBreakdown(uint256 indexed campaignId, uint256 indexed tokenId, address indexed affiliate, address buyer, address seller, uint256 price, uint256 commission, uint256 sellerNet, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "event AffiliatePinnedToProfile(uint256 indexed campaignId, address indexed affiliate, uint256 indexed trackId, address seller, uint16 bps)",
+  "event AffiliateUnpinnedFromProfile(uint256 indexed campaignId, address indexed affiliate)",
+  "event SlotPurchase(address indexed buyer, address indexed seller, uint256 indexed campaignId, address affiliate, uint256 trackId, uint256 quantity, uint256 unitPrice, uint256 priceTotal, uint256 commissionTotal, uint256 sellerNetTotal, uint256 artistFeeTotal, uint256 treasuryFeeTotal, uint256 totalPaid)"
+];
+const ERC20_ABI = [
+  "function balanceOf(address owner) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)"
+];
+
+const deployed = CONTRACT_ADDRESS !== "0x0000000000000000000000000000000000000000";
+const campaignsDeployed = deployed && CAMPAIGNS_ADDRESS !== "0x0000000000000000000000000000000000000000";
+let provider = null, signer = null, account = null, registry = null, usdc = null, campaigns = null;
+/* Share links are a door to the affiliate's PROFILE:
+   ?profile=<affiliate wallet>&campaign=<id>. Attribution itself is the
+   on-chain profile pin record — purchases from the affiliate's pinned
+   profile slot pay the affiliate automatically; link parameters never
+   decide who earns. (Legacy ?affiliate= links open the same door.) */
+const linkParams = new URLSearchParams(location.search);
+let affiliateLink = null;
+const linkProfile = linkParams.get("profile") || linkParams.get("affiliate") || "";
+if (linkParams.get("campaign") && ethers.isAddress(linkProfile))
+  affiliateLink = { campaignId: BigInt(linkParams.get("campaign")), affiliate: ethers.getAddress(linkProfile) };
+const trackCache = new Map(), profileCache = new Map();
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "";
+const usdcFmt = (v) => "$" + Number(ethers.formatUnits(v, 6)).toFixed(2) + " USDC";
+const polFmt = (v) => Number(ethers.formatEther(v)).toFixed(6) + " POL";
+const mediaUrl = (uri) => !uri ? "" : uri.startsWith("ipfs://") ? IPFS_GATEWAY + uri.slice(7) : uri;
+const mediaName = (t) => ["MP3", "MP4", "WAV"][Number(t)] || "Media";
+
+function setStatus(msg) {
+  const el = $("status");
+  el.textContent = msg;
+  el.classList.add("show");
+}
+function requireReady() {
+  if (!deployed) throw new Error("Registry not deployed yet — test beta. Transactions are disabled.");
+  if (!signer || !account) throw new Error("Connect your wallet first.");
+}
+
+/* ---------- Wallet / profile ---------- */
+async function connect() {
+  if (!window.ethereum) { setStatus("No injected wallet found. Install MetaMask (or another Polygon-capable wallet) and reload."); return; }
+  provider = new ethers.BrowserProvider(window.ethereum);
+  await provider.send("eth_requestAccounts", []);
+  const network = await provider.getNetwork();
+  if (Number(network.chainId) !== POLYGON_CHAIN_ID) {
+    try {
+      await provider.send("wallet_switchEthereumChain", [{ chainId: "0x89" }]); // 137
+    } catch (e) {
+      if (e && (e.code === 4902 || e?.info?.error?.code === 4902)) {
+        await provider.send("wallet_addEthereumChain", [{
+          chainId: "0x89", chainName: "Polygon",
+          nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
+          rpcUrls: ["https://polygon-rpc.com"], blockExplorerUrls: ["https://polygonscan.com"]
+        }]);
+      } else { throw e; }
+    }
+    provider = new ethers.BrowserProvider(window.ethereum);
+  }
+  signer = await provider.getSigner();
+  account = await signer.getAddress();
+  if (deployed) {
+    registry = new ethers.Contract(CONTRACT_ADDRESS, REGISTRY_ABI, signer);
+    usdc = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, signer);
+    if (campaignsDeployed) campaigns = new ethers.Contract(CAMPAIGNS_ADDRESS, CAMPAIGNS_ABI, signer);
+  }
+  await refreshWalletBox();
+  await refreshProfile();
+  await showAffiliateLink();
+  await loadMarketplace();
+  if (deployed) await loadLibrary();
+  if (campaigns) await loadCampaigns();
+}
+
+async function refreshWalletBox() {
+  if (!account) { $("walletBox").textContent = "Not connected"; return; }
+  let extra = "";
+  try {
+    const pol = await provider.getBalance(account);
+    extra = " · " + polFmt(pol);
+    if (usdc) extra += " · " + usdcFmt(await usdc.balanceOf(account));
+  } catch (_) { /* balances are display-only */ }
+  $("walletBox").textContent = short(account) + extra;
+  $("connectBtn").textContent = "Connected";
+}
+
+async function refreshProfile() {
+  const box = $("profileBox");
+  if (!deployed || !account) { box.hidden = true; return; }
+  box.hidden = false;
+  try {
+    const p = await registry.profiles(account);
+    if (p.exists) {
+      box.innerHTML = "<b>Profile active</b> — " + esc(p.name || short(account)) +
+        ". One free profile per wallet: library + player + storefront.";
+      if (p.name) $("profileName").value = p.name;
+      if (p.metadataURI) $("profileURI").value = p.metadataURI;
+    } else {
+      box.innerHTML = "<b>No profile yet.</b> Your free profile is created automatically on first interaction " +
+        "(mint, sample, or track creation), or create it now — gas only, no fee. " +
+        '<button class="small accent" id="autoProfileBtn">Create my free profile</button>';
+      $("autoProfileBtn").onclick = () => saveProfile().catch(reportErr);
+    }
+  } catch (e) { box.textContent = "Profile check failed: " + errText(e); }
+}
+
+async function saveProfile() {
+  requireReady();
+  const name = $("profileName").value.trim();
+  const uri = $("profileURI").value.trim();
+  await confirmAndSend({
+    title: "Save profile — free (+ gas)",
+    rows: [["Profile fee", "$0.00 USDC"]],
+    usdcTotal: 0n,
+    method: "registerProfile", args: [name, uri]
+  });
+  profileCache.delete(account.toLowerCase());
+  await refreshProfile();
+}
+
+/* ---------- Fee transparency: confirm modal + gas on hold ---------- */
+function errText(e) {
+  return (e && (e.shortMessage || e.reason || e.message)) ? String(e.shortMessage || e.reason || e.message) : String(e);
+}
+function reportErr(e) { setStatus("Stopped: " + errText(e)); }
+
+let modalResolve = null;
+function showModal(title, bodyHtml) {
+  $("modalTitle").textContent = title;
+  $("modalBody").innerHTML = bodyHtml;
+  $("modalWrap").classList.add("show");
+  return new Promise((resolve) => { modalResolve = resolve; });
+}
+$("modalCancel").onclick = () => { $("modalWrap").classList.remove("show"); modalResolve && modalResolve(false); };
+$("modalConfirm").onclick = () => { $("modalWrap").classList.remove("show"); modalResolve && modalResolve(true); };
+
+async function gasQuote(method, args, contract = registry) {
+  const est = await contract[method].estimateGas(...args);
+  const fee = await provider.getFeeData();
+  const price = fee.maxFeePerGas || fee.gasPrice || 0n;
+  const estimatedCost = est * price;
+  const held = estimatedCost + estimatedCost / 5n; // +20% reserve framing, remainder shown after
+  return { est, price, estimatedCost, held };
+}
+
+/* Confirm with exact USDC split + gas estimated/held, ensure allowance,
+   send, then report actual gas + remainder and the FeeBreakdown event. */
+async function confirmAndSend({ title, rows, usdcTotal, method, args, contract = registry }) {
+  requireReady();
+  let gas = null, gasNote = "";
+  try { gas = await gasQuote(method, args, contract); }
+  catch (e) { gasNote = "Gas estimation failed (" + errText(e) + "). The transaction may revert — check balances/allowance."; }
+
+  const feeRows = rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+  const gasRows = gas ? `
+      <tr><td>Network gas — estimated (${gas.est.toString()} gas)</td><td>${polFmt(gas.estimatedCost)}</td></tr>
+      <tr><td>Gas on hold / reserve (estimate + 20%)</td><td>${polFmt(gas.held)}</td></tr>`
+    : `<tr><td>Network gas</td><td>see wallet</td></tr>`;
+  const ok = await showModal(title, `
+    <p class="note">Two separate lines, never blended: <b>total = price + platform fee + network gas</b>.
+    The USDC split below is exact, from the contract quote. Gas is Polygon's, per action.</p>
+    <table class="fees">${feeRows}
+      <tr class="totalRow"><td>USDC total</td><td>${usdcFmt(usdcTotal)}</td></tr>
+      ${gasRows}
+    </table>
+    ${gasNote ? `<p class="note">${esc(gasNote)}</p>` : ""}
+    <p class="note">After execution you will see actual gas used and the remainder of the hold.</p>`);
+  if (!ok) { setStatus("Cancelled before signing. Nothing was sent."); return null; }
+
+  if (usdcTotal > 0n) {
+    const allowance = await usdc.allowance(account, CONTRACT_ADDRESS);
+    if (allowance < usdcTotal) {
+      setStatus("Approving exactly " + usdcFmt(usdcTotal) + " USDC for the registry (settlement contract; separate transaction, gas only)…");
+      const approveTx = await usdc.approve(CONTRACT_ADDRESS, usdcTotal);
+      const approveReceipt = await approveTx.wait();
+      setStatus("Approval confirmed. Gas used: " + approveReceipt.gasUsed.toString() +
+        " (" + polFmt(approveReceipt.gasUsed * (approveReceipt.gasPrice || 0n)) + "). Now signing the action…");
+    }
+  }
+
+  const tx = await contract[method](...args);
+  setStatus("Sent: " + tx.hash + "\nWaiting for confirmation…");
+  const receipt = await tx.wait();
+  const actualGasCost = receipt.gasUsed * (receipt.gasPrice || 0n);
+  let breakdown = "";
+  for (const log of receipt.logs) {
+    try {
+      let parsed = null;
+      try { parsed = registry.interface.parseLog(log); } catch (_) { /* try campaigns */ }
+      if (!parsed && campaigns) { try { parsed = campaigns.interface.parseLog(log); } catch (_) { /* other */ } }
+      if (parsed && parsed.name === "CommissionBreakdown") {
+        breakdown += "\nCommissionBreakdown (copy #" + parsed.args.tokenId.toString() + "): price " +
+          usdcFmt(parsed.args.price) + " · commission to affiliate " + usdcFmt(parsed.args.commission) +
+          " (from seller proceeds) · seller net " + usdcFmt(parsed.args.sellerNet);
+      }
+      if (parsed && parsed.name === "SlotPurchase") {
+        breakdown += "\nSlotPurchase: " + parsed.args.quantity.toString() + " copies × " +
+          usdcFmt(parsed.args.unitPrice) + " · commission total " + usdcFmt(parsed.args.commissionTotal) +
+          " · seller net total " + usdcFmt(parsed.args.sellerNetTotal) +
+          " · total paid " + usdcFmt(parsed.args.totalPaid);
+      }
+      if (parsed && parsed.name === "FeeBreakdown") {
+        breakdown = "\nFeeBreakdown on-chain: artist " + usdcFmt(parsed.args.artistAmount) +
+          " · seller " + usdcFmt(parsed.args.sellerAmount) +
+          " · treasury " + usdcFmt(parsed.args.treasuryAmount) +
+          " · total " + usdcFmt(parsed.args.total);
+      }
+    } catch (_) { /* other contracts' logs */ }
+  }
+  setStatus("Confirmed in block " + receipt.blockNumber + ".\n" +
+    "USDC total: " + usdcFmt(usdcTotal) + breakdown + "\n" +
+    "Network gas: estimated " + (gas ? polFmt(gas.estimatedCost) : "n/a") +
+    " · on hold " + (gas ? polFmt(gas.held) : "n/a") +
+    " · actual " + polFmt(actualGasCost) + " (" + receipt.gasUsed.toString() + " gas)" +
+    (gas ? " · remainder of hold " + polFmt(gas.held > actualGasCost ? gas.held - actualGasCost : 0n) : ""));
+  await refreshWalletBox();
+  return receipt;
+}
+
+/* ---------- Data loading ---------- */
+async function getTrack(trackId) {
+  const key = String(trackId);
+  if (trackCache.has(key)) return trackCache.get(key);
+  const t = await registry.tracks(trackId);
+  const track = {
+    trackId: BigInt(trackId), artist: t.artist, mediaType: Number(t.mediaType),
+    description: t.description, imageURI: t.imageURI, sampleURI: t.sampleURI,
+    mediaURI: t.mediaURI, price: t.price, exists: t.exists
+  };
+  trackCache.set(key, track);
+  return track;
+}
+async function artistLabel(address) {
+  const key = address.toLowerCase();
+  if (!profileCache.has(key)) {
+    try {
+      const p = await registry.profiles(address);
+      profileCache.set(key, p.exists && p.name ? p.name : short(address));
+    } catch (_) { profileCache.set(key, short(address)); }
+  }
+  return profileCache.get(key);
+}
+function coverHtml(track) {
+  return track.imageURI
+    ? `<div class="cover"><img alt="" src="${esc(mediaUrl(track.imageURI))}" onerror="this.parentNode.textContent='♪'"></div>`
+    : `<div class="cover">♪</div>`;
+}
+
+async function loadMarketplace() {
+  const market = $("marketGrid"), tracksEl = $("trackGrid");
+  if (!deployed) {
+    market.innerHTML = `<div class="empty">Marketplace opens when the registry is deployed. Test beta — nothing is for sale yet.</div>`;
+    tracksEl.innerHTML = `<div class="empty">No tracks yet. Artists register tracks here at public release.</div>`;
+    return;
+  }
+  if (!registry) {
+    market.innerHTML = `<div class="empty">Connect your wallet to browse the marketplace.</div>`;
+    tracksEl.innerHTML = "";
+    return;
+  }
+  market.innerHTML = `<div class="empty">Loading pinned listings…</div>`;
+  tracksEl.innerHTML = `<div class="empty">Loading tracks…</div>`;
+  try {
+    const [nextToken, nextTrack] = await Promise.all([registry.nextTokenId(), registry.nextTrackId()]);
+    const tokenIds = [], trackIds = [];
+    for (let i = 1n; i < nextToken && tokenIds.length < SCAN_LIMIT; i++) tokenIds.push(i);
+    for (let i = 1n; i < nextTrack && trackIds.length < SCAN_LIMIT; i++) trackIds.push(i);
+
+    const listings = await Promise.all(tokenIds.map(async (id) => {
+      const l = await registry.listings(id);
+      if (!l.active) return null;
+      return { tokenId: id, seller: l.seller, price: l.price, trackId: await registry.fileTrack(id) };
+    }));
+    const slots = groupSlots(listings.filter(Boolean));
+    market.innerHTML = slots.length ? "" : `<div class="empty">Nothing pinned for sale yet. Owners pin copies onto the sales page from their library.</div>`;
+    for (const slot of slots) market.appendChild(await slotCard(slot));
+
+    const tracks = await Promise.all(trackIds.map(getTrack));
+    const live = tracks.filter((t) => t.exists);
+    tracksEl.innerHTML = live.length ? "" : `<div class="empty">No tracks registered yet.</div>`;
+    for (const track of live) tracksEl.appendChild(await trackCard(track));
+  } catch (e) {
+    market.innerHTML = `<div class="empty">Marketplace load failed: ${esc(errText(e))}</div>`;
+    tracksEl.innerHTML = "";
+  }
+}
+
+/* Product slot: every pinned copy from one seller of one track at one
+   price, grouped as a single listing — "30x copies". Grouping is an
+   app view over registry listings; settlement is per copy through the
+   campaigns contract's atomic slot checkout (or plain buyPinned for a
+   single copy when campaigns are not deployed). Counts are read fresh
+   from the chain on every load, so a slot shrinks live as copies sell
+   and disappears at zero. */
+function groupSlots(pinned) {
+  const byKey = new Map();
+  for (const item of pinned) {
+    const key = item.seller.toLowerCase() + "|" + item.trackId.toString() + "|" + item.price.toString();
+    if (!byKey.has(key))
+      byKey.set(key, { seller: item.seller, trackId: item.trackId, price: item.price, tokenIds: [] });
+    byKey.get(key).tokenIds.push(item.tokenId);
+  }
+  return [...byKey.values()];
+}
+
+/* attribution (optional): { campaignId, affiliate, bps } when this slot
+   is displayed pinned on an affiliate's profile — badged as a
+   commission item, and checkout attributes to that affiliate via the
+   on-chain pin record. */
+async function slotCard(slot, attribution = null) {
+  const track = await getTrack(slot.trackId);
+  const count = slot.tokenIds.length;
+  const el = document.createElement("article");
+  el.className = "card";
+  el.innerHTML = `${coverHtml(track)}
+    <h3>${esc(track.description)}</h3>
+    <div class="row"><span class="pill">${count}x copies</span>
+    ${attribution ? `<span class="pill warn">Commission item — affiliate earns ${(Number(attribution.bps) / 100).toFixed(2)}% from seller proceeds</span>` : ""}
+    <span class="meta">.bolt file · ${mediaName(track.mediaType)}</span></div>
+    <div class="meta">Artist: ${esc(await artistLabel(track.artist))}<br>Seller: ${esc(await artistLabel(slot.seller))}</div>
+    <div class="price">${usdcFmt(slot.price)} <span class="meta">per copy</span></div>
+    <div class="meta">Per copy: + send fee 0.02 USDC split treasury/artist (0.01 if seller is the artist) + Polygon gas.
+    Buy several and every copy settles at that same per-copy split, atomically in one transaction — exact totals shown before signing.</div>
+    <div class="row">
+      <input type="number" min="1" max="${count}" value="1" aria-label="Quantity (1 to ${count})" style="max-width:110px">
+      <span class="meta">of ${count} available</span>
+    </div>
+    <div class="row">
+      <button class="ghost small" data-act="sample">Hear sample</button>
+      <button class="accent small grow" data-act="buy">Buy copies</button>
+    </div>`;
+  el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
+  el.querySelector('[data-act="buy"]').onclick = () => {
+    const qty = Number(el.querySelector("input").value);
+    buySlot(slot, qty, attribution).catch(reportErr);
+  };
+  return el;
+}
+
+/* Buy `qty` copies from a product slot. With an affiliate link active
+   for this seller+track, checkout routes through that campaign and the
+   affiliate earns per copy out of the seller's proceeds — buyer total
+   identical either way. Key file presented, as for every buy: bought
+   copies get their unlock lines printed and patterns anchored. */
+async function buySlot(slot, qty, attribution = null) {
+  requireReady();
+  requireKeyFile();
+  if (!Number.isInteger(qty) || qty < 1 || qty > slot.tokenIds.length)
+    throw new Error("Quantity must be 1–" + slot.tokenIds.length + " (copies available in this slot).");
+  const tokenIds = slot.tokenIds.slice(0, qty);
+
+  let campaignId = 0n, affiliate = ethers.ZeroAddress, campaignNote = null;
+  let viaProfile = false;
+  if (attribution && campaigns) {
+    // Bought from the affiliate's profile slot: the on-chain pin record
+    // attributes commission to the pinning affiliate automatically.
+    campaignId = attribution.campaignId;
+    affiliate = attribution.affiliate;
+    viaProfile = true;
+    campaignNote = "Affiliate profile slot — campaign #" + campaignId.toString() + ": " +
+      (Number(attribution.bps) / 100).toFixed(2) + "% per copy to " + short(affiliate) +
+      ", paid from the seller's proceeds — your total is unchanged.";
+  } else if (affiliateLink && campaigns) {
+    const c = await campaigns.campaigns(affiliateLink.campaignId);
+    const pin = await campaigns.affiliatePins(affiliateLink.campaignId, affiliateLink.affiliate);
+    if (c.active && pin.active && c.seller.toLowerCase() === slot.seller.toLowerCase() &&
+        c.trackId === slot.trackId) {
+      campaignId = affiliateLink.campaignId;
+      affiliate = affiliateLink.affiliate;
+      viaProfile = true;
+      campaignNote = "Affiliate profile slot — campaign #" + campaignId.toString() + ": " +
+        (Number(c.bps) / 100).toFixed(2) + "% per copy to " + short(affiliate) +
+        ", paid from the seller's proceeds — your total is unchanged.";
+    }
+  }
+
+  if (!campaigns) {
+    if (qty !== 1)
+      throw new Error("Multi-copy slot checkout needs the BoltedCommissionCampaigns contract deployed. Buy one copy at a time for now.");
+    return buyPinned(tokenIds[0]);
+  }
+
+  const q = await campaigns.quoteSlotBuy(campaignId, tokenIds, affiliate);
+  const rows = [
+    ["Copies", qty + "x at " + usdcFmt(q.unitPrice) + " per copy"],
+    ["Listed price total", usdcFmt(q.priceTotal)],
+  ];
+  if (campaignId !== 0n) {
+    rows.push(["Commission to affiliate (from seller proceeds)", usdcFmt(q.commissionTotal)]);
+    rows.push(["Seller net total", usdcFmt(q.sellerNetTotal)]);
+  } else {
+    rows.push(["To seller", usdcFmt(q.sellerNetTotal)]);
+  }
+  rows.push(["Send-fee share to artist (" + qty + "x per-copy)", usdcFmt(q.artistFeeTotal)]);
+  rows.push(["Send-fee share to treasury (" + qty + "x per-copy)", usdcFmt(q.treasuryFeeTotal)]);
+  if (campaignNote) rows.push(["Campaign", campaignNote]);
+
+  const receipt = await confirmAndSend({
+    title: "Buy " + qty + "x copies",
+    rows, usdcTotal: q.total,
+    method: viaProfile ? "buySlotViaAffiliateProfile" : "buySlotCopies",
+    args: [campaignId, tokenIds, affiliate],
+    contract: campaigns
+  });
+  if (receipt) {
+    const pairs = [];
+    for (const tokenId of tokenIds) {
+      addUnlockLine(tokenId, slot.trackId);
+      pairs.push({ tokenId, pkHash: tokenPatternPkHash(keyFile.seed, tokenId, slot.trackId) });
+    }
+    const anchored = await ensureAnchored(pairs);
+    rewriteKeyFile(anchored
+      ? qty + " copies bought — your WOTS patterns anchored on-chain, unlock lines printed."
+      : qty + " copies bought — unlock lines printed, but patterns are not anchored yet. Use Sync / Anchor token patterns; the player stays locked until they are.");
+    await loadMarketplace(); await loadLibrary();
+    if (campaigns) await loadCampaigns();
+  }
+}
+
+async function trackCard(track) {
+  const el = document.createElement("article");
+  el.className = "card";
+  el.innerHTML = `${coverHtml(track)}
+    <h3>${esc(track.description)}</h3>
+    <div class="meta">Track #${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
+    Artist: ${esc(await artistLabel(track.artist))}</div>
+    <div class="price">${usdcFmt(track.price)} <span class="meta">per copy</span></div>
+    <div class="meta">+ 0.01 USDC creation fee per copy + Polygon gas.</div>
+    <div class="row">
+      <button class="ghost small" data-act="sample">Hear sample</button>
+      <button class="accent small grow" data-act="mint">Mint 1 copy</button>
+    </div>
+    <div class="row">
+      <input type="number" min="10" max="100" value="10" aria-label="Batch quantity (10 to 100)" style="max-width:110px">
+      <button class="ghost small grow" data-act="batch">Mint batch (10–100)</button>
+    </div>`;
+  el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
+  el.querySelector('[data-act="mint"]').onclick = () => mintCopy(track.trackId).catch(reportErr);
+  el.querySelector('[data-act="batch"]').onclick = () => {
+    const qty = Number(el.querySelector("input").value);
+    mintBatch(track.trackId, qty).catch(reportErr);
+  };
+  return el;
+}
+
+/* ---------- Actions ---------- */
+async function hearSample(track) {
+  requireReady();
+  const before = await registry.getSamplePlayback(track.trackId, account);
+  if (!before.unlocked) {
+    const q = await registry.quoteSample(track.trackId, account);
+    await confirmAndSend({
+      title: "Hear sample — 0.01 USDC once",
+      rows: [["Sample fee to artist (once per wallet per track)", usdcFmt(q.artistAmount)]],
+      usdcTotal: q.total, method: "hearSample", args: [track.trackId]
+    });
+  }
+  const data = await registry.getSamplePlayback(track.trackId, account);
+  if (!data.unlocked || !data.sampleURI) { setStatus("Sample is still locked."); return; }
+  playMedia(data.sampleURI, data.mediaType, "Sample — " + track.description);
+}
+
+async function mintCopy(trackId) {
+  requireReady();
+  requireKeyFile();
+  const q = await registry.quoteMint(trackId);
+  // The NFT is programmed with its OWN WOTS pattern at mint: derive the
+  // pattern for the tokenId about to be minted and anchor its pkHash in
+  // the same transaction. The app only prints the line; the pattern
+  // belongs to the NFT.
+  const predictedTokenId = await registry.nextTokenId();
+  const pkHash = tokenPatternPkHash(keyFile.seed, predictedTokenId, trackId);
+  const receipt = await confirmAndSend({
+    title: "Mint 1 copy",
+    rows: [["Artist price", usdcFmt(q.artistAmount)], ["Creation fee to treasury (0.01/copy)", usdcFmt(q.treasuryAmount)],
+           ["This NFT's own WOTS pattern", "anchored on-chain at mint (+ gas)"]],
+    usdcTotal: q.total, method: "buyCopy(uint256,bytes32)", args: [trackId, pkHash]
+  });
+  if (receipt) {
+    const pairs = [];
+    for (const ev of receiptEvents(receipt, "FileMinted")) {
+      addUnlockLine(ev.tokenId, ev.trackId);
+      pairs.push({ tokenId: ev.tokenId, pkHash: tokenPatternPkHash(keyFile.seed, ev.tokenId, ev.trackId) });
+    }
+    await ensureAnchored(pairs); // no-op unless another mint interleaved
+    rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
+    await loadLibrary();
+  }
+}
+
+async function mintBatch(trackId, quantity) {
+  requireReady();
+  requireKeyFile();
+  if (!Number.isInteger(quantity) || quantity < 10 || quantity > 100) throw new Error("Batch quantity must be 10–100 copies.");
+  const q = await registry.quoteBatchMint(trackId, quantity);
+  // Each copy is programmed with its OWN independent WOTS pattern,
+  // anchored on-chain at mint (one pkHash per tokenId).
+  const firstPredicted = await registry.nextTokenId();
+  const pkHashes = [];
+  for (let i = 0; i < quantity; i++)
+    pkHashes.push(tokenPatternPkHash(keyFile.seed, firstPredicted + BigInt(i), trackId));
+  const receipt = await confirmAndSend({
+    title: "Mint batch of " + quantity + " copies",
+    rows: [["Artist price × " + quantity, usdcFmt(q.artistAmount)],
+           ["Creation fee to treasury (0.01 × " + quantity + ")", usdcFmt(q.treasuryAmount)],
+           ["Each NFT's own WOTS pattern", "anchored on-chain at mint (+ gas)"]],
+    usdcTotal: q.total, method: "buyBatch(uint256,uint256,bytes32[])", args: [trackId, quantity, pkHashes]
+  });
+  if (receipt) {
+    const pairs = [];
+    for (const ev of receiptEvents(receipt, "BatchMinted"))
+      for (let i = 0n; i < ev.count; i++) {
+        addUnlockLine(ev.firstTokenId + i, ev.trackId);
+        pairs.push({ tokenId: ev.firstTokenId + i, pkHash: tokenPatternPkHash(keyFile.seed, ev.firstTokenId + i, ev.trackId) });
+      }
+    await ensureAnchored(pairs); // no-op unless another mint interleaved
+    rewriteKeyFile(quantity + " copies minted — each with its own WOTS pattern anchored on-chain, " + quantity + " unlock lines printed.");
+    await loadLibrary();
+  }
+}
+
+async function buyPinned(tokenId) {
+  requireReady();
+  requireKeyFile();
+  const q = await registry.quoteBuyPinned(tokenId);
+  const receipt = await confirmAndSend({
+    title: "Buy pinned copy #" + tokenId.toString(),
+    rows: [["Listed price to seller", usdcFmt(q.sellerAmount)],
+           ["Send-fee share to artist", usdcFmt(q.artistAmount)],
+           ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)]],
+    usdcTotal: q.total, method: "buyPinned", args: [tokenId]
+  });
+  if (receipt) {
+    // The sale cleared the seller's anchored pattern on-chain. Anchor
+    // YOUR pattern for this NFT (gas only), then print its line.
+    const trackId = await registry.fileTrack(tokenId);
+    addUnlockLine(tokenId, trackId);
+    const anchored = await ensureAnchored([{ tokenId, pkHash: tokenPatternPkHash(keyFile.seed, tokenId, trackId) }]);
+    rewriteKeyFile(anchored
+      ? "Pinned copy bought — your WOTS pattern for this NFT anchored on-chain, unlock line printed."
+      : "Pinned copy bought — unlock line printed, but your pattern is not anchored yet. Use Sync / Anchor token patterns; the player stays locked until it is.");
+    await loadMarketplace(); await loadLibrary();
+  }
+}
+
+async function pinFile(tokenId, priceText) {
+  requireReady();
+  requireKeyFile();
+  const price = ethers.parseUnits(String(priceText || "0"), 6);
+  if (price <= 0n) throw new Error("Pin price must be above zero.");
+  const pinFee = await registry.PIN_FEE();
+  const receipt = await confirmAndSend({
+    title: "Pin copy #" + tokenId.toString() + " onto the sales page",
+    rows: [["Pin fee to treasury", usdcFmt(pinFee)],
+           ["Your listed price (paid by buyer, not now)", usdcFmt(price)]],
+    usdcTotal: pinFee, method: "pinForSale", args: [tokenId, price]
+  });
+  if (receipt) { await loadLibrary(); await loadMarketplace(); }
+}
+
+async function unpinFile(tokenId) {
+  requireReady();
+  requireKeyFile();
+  const pinFee = await registry.PIN_FEE();
+  const receipt = await confirmAndSend({
+    title: "Unpin copy #" + tokenId.toString() + " from the sales page",
+    rows: [["Unpin fee to treasury", usdcFmt(pinFee)]],
+    usdcTotal: pinFee, method: "unpinFromSale", args: [tokenId]
+  });
+  if (receipt) { await loadLibrary(); await loadMarketplace(); }
+}
+
+async function sendFile(tokenId, toText) {
+  requireReady();
+  requireKeyFile();
+  if (!ethers.isAddress(toText)) throw new Error("Enter a valid recipient wallet address.");
+  const to = ethers.getAddress(toText);
+  const q = await registry.quoteTransfer(tokenId, account);
+  const receipt = await confirmAndSend({
+    title: "Send copy #" + tokenId.toString() + " — your decision, no permit",
+    rows: [["Send-fee share to artist", usdcFmt(q.artistAmount)],
+           ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)]],
+    usdcTotal: q.total, method: "transferFile", args: [tokenId, to]
+  });
+  if (receipt) {
+    removeUnlockLine(tokenId);
+    rewriteKeyFile("Copy sent — its unlock line was removed from your key file, since you don't own that NFT anymore.");
+    await loadLibrary();
+  }
+}
+
+async function createTrack() {
+  requireReady();
+  const description = $("trackDescription").value.trim();
+  const byteLen = new TextEncoder().encode(description).length;
+  if (byteLen < 1 || byteLen > 200) throw new Error("Description must be 1–200 bytes (currently " + byteLen + ").");
+  const contentHash = $("contentHash").value.trim();
+  if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the master).");
+  const price = ethers.parseUnits($("trackPrice").value || "0", 6);
+  const receipt = await confirmAndSend({
+    title: "Create track — free (+ gas)",
+    rows: [["Track registration fee", "$0.00 USDC"],
+           ["Your per-copy price (paid by fans at mint)", usdcFmt(price)]],
+    usdcTotal: 0n, method: "createTrack",
+    args: [Number($("mediaType").value), contentHash, description,
+           $("imageURI").value.trim(), $("sampleURI").value.trim(), $("mediaURI").value.trim(), price]
+  });
+  if (receipt) { trackCache.clear(); await loadMarketplace(); await loadStorefront(account); }
+}
+
+/* ---------- Library + player ---------- */
+function playMedia(uri, mediaType, label) {
+  const url = mediaUrl(uri);
+  const audio = $("audioPlayer"), video = $("videoPlayer");
+  $("nowPlaying").textContent = label;
+  if (Number(mediaType) === 1) {
+    audio.hidden = true; audio.pause();
+    video.hidden = false; video.src = url; video.play().catch(() => {});
+  } else {
+    video.hidden = true; video.pause();
+    audio.hidden = false; audio.src = url; audio.play().catch(() => {});
+  }
+  document.querySelector('[data-tab="library"]').click();
+}
+
+async function playFile(tokenId) {
+  requireReady();
+  // 0) Player start gate: the player does not start unless BOTH the key
+  //    file is uploaded AND its lines align with NFTs currently owned.
+  if (!keyFile) {
+    setStatus("Player locked: upload your .bolt key file first. Without the key file and your owned NFTs in alignment, the player will not start.");
+    renderAlignment(null);
+    return;
+  }
+  const alignment = await checkAlignment();
+  if (!alignment.aligned) {
+    setStatus("Player locked: key file and library are out of alignment (" +
+      alignment.missing.length + " owned NFT(s) without a line, " +
+      alignment.extra.length + " line(s) for NFTs you no longer own, " +
+      alignment.mismatched.length + " line(s) not matching the NFT's anchored WOTS pattern). " +
+      "Use Sync with library to reprint the file and anchor your patterns, then play.");
+    return;
+  }
+  // 1) On-chain ownership + golden rule, checked fresh every play. This
+  //    is the revocation: a stale key-file line cannot play an NFT that
+  //    has left the wallet.
+  const [owner, allowed, data] = await Promise.all([
+    registry.ownerOf(tokenId), registry.canPlay(tokenId, account),
+    registry.getPlaybackData(tokenId, account)
+  ]);
+  if (owner.toLowerCase() !== account.toLowerCase() || !allowed || !data.allowed || !data.mediaURI) {
+    setStatus("Cannot play file #" + tokenId.toString() +
+      ": ownerOf/canPlay check failed. Only files minted here, still owned by your wallet, " +
+      "with your free profile, unfrozen, can play here — an old key file cannot unlock music you no longer own.");
+    return;
+  }
+  // 2) WOTS unlock line for this token, read (not consumed) and verified
+  //    in-browser. Reading a line to permit a play is free and leaves the
+  //    file unchanged — lines are standing credentials, never rotating.
+  const line = keyFile.lines.find((l) => l.tokenId === Number(tokenId));
+  if (!line) {
+    setStatus("Player locked: no WOTS unlock line for file #" + tokenId.toString() +
+      " in your uploaded key file. Use Sync with library to reprint it, then play.");
+    return;
+  }
+  const challenge = unlockChallenge(account, tokenId, data.trackId);
+  const anchoredPkHash = await registry.tokenWotsPkHash(tokenId);
+  if (wotsVerifyPkHash(line.signature, challenge) !== line.pkHash ||
+      line.pkHash.toLowerCase() !== anchoredPkHash.toLowerCase()) {
+    setStatus("Player locked: WOTS unlock line for file #" + tokenId.toString() +
+      " does not match this NFT's own WOTS pattern anchored on-chain. " +
+      "Sync your key file to anchor your pattern, then play.");
+    return;
+  }
+  // 3) Encrypted masters decrypt via the key-delivery step (pending);
+  //    plain media plays now that signature + ownership checks passed.
+  if (/\.boltenc($|\?)/.test(data.mediaURI)) {
+    setStatus("Unlock verified (line signature = NFT anchored pattern + ownerOf + canPlay). This master is encrypted; " +
+      "decryption lands with the key-delivery step — see docs/wots-content-unlock.md.");
+    return;
+  }
+  playMedia(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
+}
+
+async function loadLibrary() {
+  const grid = $("libraryGrid");
+  if (!deployed) { grid.innerHTML = `<div class="empty">Library opens when the registry is deployed.</div>`; return; }
+  if (!registry || !account) { grid.innerHTML = `<div class="empty">Connect your wallet to see your library.</div>`; return; }
+  grid.innerHTML = `<div class="empty">Loading your .bolt files…</div>`;
+  try {
+    const balance = Number(await registry.balanceOf(account));
+    if (balance === 0) {
+      grid.innerHTML = `<div class="empty">No .bolt files yet. Mint a copy or buy a pinned copy in the marketplace.</div>`;
+      return;
+    }
+    grid.innerHTML = "";
+    checkAlignment().catch(() => {});
+    for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) {
+      const tokenId = await registry.tokenOfOwnerByIndex(account, i);
+      grid.appendChild(await libraryCard(tokenId));
+    }
+  } catch (e) {
+    grid.innerHTML = `<div class="empty">Library load failed: ${esc(errText(e))}</div>`;
+  }
+}
+
+async function libraryCard(tokenId) {
+  const trackId = await registry.fileTrack(tokenId);
+  const track = await getTrack(trackId);
+  const [listing, playable, anchoredHash] = await Promise.all([
+    registry.listings(tokenId), registry.canPlay(tokenId, account),
+    registry.tokenWotsPkHash(tokenId)
+  ]);
+  const pinned = listing.active;
+  const pattern = { anchored: anchoredHash !== ethers.ZeroHash };
+  const el = document.createElement("article");
+  el.className = "card";
+  el.innerHTML = `${coverHtml(track)}
+    <h3>${esc(track.description)}</h3>
+    <div class="meta">.bolt file #${tokenId.toString()} · ${mediaName(track.mediaType)}<br>
+    Artist: ${esc(await artistLabel(track.artist))}</div>
+    <div class="row">
+      <span class="pill">${playable ? "canPlay ✓" : "cannot play"}</span>
+      <span class="pill">${pattern.anchored ? "own WOTS pattern anchored ✓" : "pattern not anchored"}</span>
+      ${pinned ? `<span class="pill warn">Pinned at ${usdcFmt(listing.price)}</span>` : ""}
+    </div>
+    <div class="row"><button class="accent small grow" data-act="play">Play</button></div>
+    <label>Send / gift to wallet (fee shown exactly before signing)</label>
+    <div class="row">
+      <input class="grow" data-field="to" placeholder="0x… recipient">
+      <button class="ghost small" data-act="send">Send</button>
+    </div>
+    ${pinned
+      ? `<div class="row"><button class="ghost small grow" data-act="unpin">Unpin from sales page — 0.01 USDC + gas</button></div>`
+      : `<label>Pin onto sales page at price (USDC)</label>
+         <div class="row">
+           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="0.50">
+           <button class="ghost small" data-act="pin">Pin — 0.01 USDC + gas</button>
+         </div>`}`;
+  el.querySelector('[data-act="play"]').onclick = () => playFile(tokenId).catch(reportErr);
+  el.querySelector('[data-act="send"]').onclick = () =>
+    sendFile(tokenId, el.querySelector('[data-field="to"]').value.trim()).catch(reportErr);
+  const pinBtn = el.querySelector('[data-act="pin"]');
+  if (pinBtn) pinBtn.onclick = () => pinFile(tokenId, el.querySelector('[data-field="price"]').value).catch(reportErr);
+  const unpinBtn = el.querySelector('[data-act="unpin"]');
+  if (unpinBtn) unpinBtn.onclick = () => unpinFile(tokenId).catch(reportErr);
+  return el;
+}
+
+/* ---------- Storefront ---------- */
+async function loadStorefront(addressText) {
+  const tracksEl = $("storefrontTracks"), listingsEl = $("storefrontListings"), profileEl = $("storefrontProfile");
+  if (!deployed || !registry) { profileEl.textContent = "Connect after deployment to load a storefront."; return; }
+  const address = addressText && ethers.isAddress(addressText) ? ethers.getAddress(addressText) : account;
+  if (!address) { profileEl.textContent = "Connect your wallet or enter an artist address."; return; }
+  profileEl.textContent = "Loading storefront for " + address + "…";
+  try {
+    const p = await registry.profiles(address);
+    profileEl.innerHTML = p.exists
+      ? "<b>" + esc(p.name || short(address)) + "</b> · " + esc(address) +
+        (p.metadataURI ? "<br>" + esc(p.metadataURI) : "")
+      : "No profile for " + esc(address) + " yet (profiles are free and automatic on first interaction).";
+    const [nextTrack, nextToken] = await Promise.all([registry.nextTrackId(), registry.nextTokenId()]);
+    tracksEl.innerHTML = ""; listingsEl.innerHTML = "";
+    let trackCount = 0, listingCount = 0;
+    for (let i = 1n; i < nextTrack && i <= BigInt(SCAN_LIMIT); i++) {
+      const track = await getTrack(i);
+      if (track.exists && track.artist.toLowerCase() === address.toLowerCase()) {
+        tracksEl.appendChild(await trackCard(track)); trackCount++;
+      }
+    }
+    const pinnedHere = [];
+    for (let i = 1n; i < nextToken && i <= BigInt(SCAN_LIMIT); i++) {
+      const l = await registry.listings(i);
+      if (l.active && l.seller.toLowerCase() === address.toLowerCase())
+        pinnedHere.push({ tokenId: i, seller: l.seller, price: l.price, trackId: await registry.fileTrack(i) });
+    }
+    for (const slot of groupSlots(pinnedHere)) {
+      listingsEl.appendChild(await slotCard(slot)); listingCount++;
+    }
+    // Commission slots pinned to THIS profile as an affiliate: deliberate
+    // on-chain pins, displayed alongside their own listings, badged with
+    // the rate. Buying here attributes to this profile owner.
+    if (campaigns) {
+      const nextCampaign = await campaigns.nextCampaignId();
+      for (let cid = 1n; cid < nextCampaign && cid <= BigInt(SCAN_LIMIT); cid++) {
+        const pin = await campaigns.affiliatePins(cid, address);
+        if (!pin.active) continue;
+        const c = await campaigns.campaigns(cid);
+        const sellerPinned = [];
+        for (let i = 1n; i < nextToken && i <= BigInt(SCAN_LIMIT); i++) {
+          const l = await registry.listings(i);
+          if (l.active && l.seller.toLowerCase() === c.seller.toLowerCase() &&
+              (await registry.fileTrack(i)) === c.trackId)
+            sellerPinned.push({ tokenId: i, seller: l.seller, price: l.price, trackId: c.trackId });
+        }
+        for (const slot of groupSlots(sellerPinned)) {
+          listingsEl.appendChild(await slotCard(slot,
+            { campaignId: cid, affiliate: address, bps: c.bps }));
+          listingCount++;
+        }
+      }
+    }
+    if (!trackCount) tracksEl.innerHTML = `<div class="empty">No tracks from this artist yet.</div>`;
+    if (!listingCount) listingsEl.innerHTML = `<div class="empty">No pinned listings or pinned commission slots on this profile.</div>`;
+  } catch (e) {
+    profileEl.textContent = "Storefront load failed: " + errText(e);
+  }
+}
+
+/* ---------- WOTS content unlock: the .bolt key file ----------
+   Spec: docs/wots-content-unlock.md. WOTS signs, AES encrypts.
+   Each NFT is programmed with its OWN independent WOTS pattern,
+   anchored on-chain per tokenId at mint (tokenWotsPkHash); transfers
+   clear it and the new owner anchors theirs. The pattern belongs to
+   the NFT — this app only prints/reads the signature line for it.
+   One line per owned NFT (100 NFTs = 100 lines in 1 file). Uploaded
+   like the WOTS file in Stork Wallet, but NEVER ROTATING: file identity
+   and seed are fixed for the life of the library; lines are standing
+   credentials READ to permit plays (free, not consumed), and the file
+   is presented to permit buy/sell/transfer (gas + platform fees).
+   Catalog changes are presented in a newly printed download of the same
+   file: lines for NFTs still possessed kept verbatim, lines for NFTs
+   no longer possessed edited out, fresh indexes only for new lines.
+   Player start gate: no key file, or lines out of alignment with owned
+   NFTs, means the player does not start. Content keys only: separate
+   seed/file from any vault spend keys; never moves NFTs or money. */
+const WOTS_CHAINS = 67; // w=16, LEN1=64 nibbles + LEN2=3 checksum nibbles
+let keyFile = null; // in-memory copy of the loaded .bolt key file
+
+function wotsChainStep(x, steps) {
+  let v = x;
+  for (let i = 0; i < steps; i++) v = ethers.keccak256(v);
+  return v;
+}
+function wotsNibbles(digestHex) {
+  const d = [];
+  for (const byte of ethers.getBytes(digestHex)) d.push(byte >> 4, byte & 0x0f);
+  let checksum = 0;
+  for (const n of d) checksum += 15 - n;
+  d.push((checksum >> 8) & 0x0f, (checksum >> 4) & 0x0f, checksum & 0x0f);
+  return d; // 67 nibbles
+}
+/* Per-token pattern derivation: one independent WOTS keypair per NFT,
+   from the owner's content seed + tokenId + trackId + registry + chain.
+   Deterministic — reprinting the file reproduces the same line; a
+   different token, track, or owner seed is a different pattern. The
+   pattern signs only its own unlock challenge, ever. */
+function wotsTokenSeed(seed, tokenId, trackId) {
+  return ethers.keccak256(ethers.solidityPacked(
+    ["string", "bytes32", "address", "uint256", "uint256", "uint256"],
+    ["BAV-WOTS-TOKEN-SK", seed, CONTRACT_ADDRESS, tokenId, trackId, POLYGON_CHAIN_ID]));
+}
+function wotsChainSecret(tokenSeed, chain) {
+  return ethers.keccak256(ethers.solidityPacked(
+    ["string", "bytes32", "uint256"], ["BAV-WOTS-TOKEN-CHAIN", tokenSeed, chain]));
+}
+function tokenPatternPkHash(seed, tokenId, trackId) {
+  const tSeed = wotsTokenSeed(seed, tokenId, trackId);
+  const pk = [];
+  for (let j = 0; j < WOTS_CHAINS; j++) pk.push(wotsChainStep(wotsChainSecret(tSeed, j), 15));
+  return ethers.keccak256(ethers.concat(pk));
+}
+function tokenPatternSign(seed, tokenId, trackId, challenge) {
+  const tSeed = wotsTokenSeed(seed, tokenId, trackId);
+  const d = wotsNibbles(challenge);
+  const sig = [];
+  for (let j = 0; j < WOTS_CHAINS; j++) sig.push(wotsChainStep(wotsChainSecret(tSeed, j), d[j]));
+  return ethers.concat(sig); // 2,144 bytes
+}
+function wotsVerifyPkHash(signature, challenge) {
+  const sig = ethers.getBytes(signature);
+  if (sig.length !== WOTS_CHAINS * 32) return null;
+  const d = wotsNibbles(challenge);
+  const pk = [];
+  for (let j = 0; j < WOTS_CHAINS; j++)
+    pk.push(wotsChainStep(ethers.hexlify(sig.slice(j * 32, j * 32 + 32)), 15 - d[j]));
+  return ethers.keccak256(ethers.concat(pk));
+}
+function unlockChallenge(wallet, tokenId, trackId) {
+  return ethers.keccak256(ethers.solidityPacked(
+    ["string", "address", "address", "uint256", "uint256", "uint256"],
+    ["BAV-UNLOCK-v1", CONTRACT_ADDRESS, wallet, tokenId, trackId, POLYGON_CHAIN_ID]));
+}
+
+/* Buy/sell/transfer (and mint) require the key file to be presented:
+   those actions change the catalog, so the newly printed file must be
+   able to carry the change. Plays only read the file. */
+function requireKeyFile() {
+  if (!keyFile)
+    throw new Error("Upload your .bolt key file first (My library & player). It is read to permit plays, and presented to permit a buy, sell, or transfer — catalog changes are printed into it.");
+  if (account && keyFile.wallet.toLowerCase() !== account.toLowerCase())
+    throw new Error("Loaded key file belongs to a different wallet. Upload the key file for the connected wallet.");
+}
+/* Alignment = key-file lines exactly matching NFTs currently owned
+   on-chain AND each line's pkHash matching that NFT's own WOTS pattern
+   anchored on-chain (tokenWotsPkHash). Returns {aligned, owned,
+   matched, missing, extra, mismatched}: missing = owned without a
+   line, extra = line without the NFT, mismatched = line present but
+   the anchored pattern is absent or different (received NFT not yet
+   re-anchored, legacy line, or seed changed). */
+async function checkAlignment() {
+  const empty = { aligned: false, owned: [], matched: [], missing: [], extra: [], mismatched: [] };
+  if (!keyFile) { renderAlignment(null); return empty; }
+  if (!registry || !account) { renderAlignment(null); return empty; }
+  const balance = Number(await registry.balanceOf(account));
+  const owned = [];
+  for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++)
+    owned.push(Number(await registry.tokenOfOwnerByIndex(account, i)));
+  const lineById = new Map(keyFile.lines.map((l) => [l.tokenId, l]));
+  const matched = owned.filter((id) => lineById.has(id));
+  const missing = owned.filter((id) => !lineById.has(id));
+  const extra = keyFile.lines.map((l) => l.tokenId).filter((id) => !owned.includes(id));
+  const mismatched = [];
+  for (const id of matched) {
+    const anchored = await registry.tokenWotsPkHash(id);
+    if (anchored.toLowerCase() !== lineById.get(id).pkHash.toLowerCase()) mismatched.push(id);
+  }
+  const result = {
+    aligned: missing.length === 0 && extra.length === 0 && mismatched.length === 0,
+    owned, matched, missing, extra, mismatched
+  };
+  renderAlignment(result);
+  return result;
+}
+function renderAlignment(a) {
+  const el = $("alignmentStatus");
+  if (!el) return;
+  if (!keyFile) { el.textContent = "Alignment: no key file loaded — player locked. Upload your .bolt key file to start the player."; return; }
+  if (!a) { el.textContent = "Alignment: key file loaded (" + keyFile.lines.length + " line(s)); connect wallet / refresh library to check against owned NFTs."; return; }
+  el.innerHTML = a.aligned
+    ? "<b>Alignment ✓</b> — " + a.matched.length + " line(s) match " + a.owned.length +
+      " owned NFT(s) and each NFT's anchored WOTS pattern. Player unlocked; lines are read to permit plays and are not consumed."
+    : "<b>Alignment ✗ — player locked.</b> " + a.matched.length + " matched · " +
+      a.missing.length + " owned NFT(s) missing a line" + (a.missing.length ? " (#" + a.missing.join(", #") + ")" : "") +
+      " · " + a.extra.length + " line(s) for NFTs no longer owned" + (a.extra.length ? " (#" + a.extra.join(", #") + ")" : "") +
+      " · " + a.mismatched.length + " line(s) not matching the NFT's anchored pattern" + (a.mismatched.length ? " (#" + a.mismatched.join(", #") + ")" : "") +
+      ". Use Sync with library to reprint the file and anchor your patterns.";
+}
+function keyFileStatus(msg) {
+  const el = $("keyFileStatus");
+  if (!keyFile) { el.textContent = msg || "No key file loaded — player locked. Generate one, or upload your existing .bolt key file."; return; }
+  el.innerHTML = "<b>" + keyFile.lines.length + " unlock line" + (keyFile.lines.length === 1 ? "" : "s") +
+    "</b> · wallet " + esc(short(keyFile.wallet)) + " · each NFT's own pattern anchored on-chain" +
+    " · updated " + esc(keyFile.updatedAt) + (msg ? "<br>" + esc(msg) : "");
+}
+function downloadKeyFile() {
+  if (!keyFile) return;
+  keyFile.version = 2;
+  delete keyFile.nextWotsIndex; // v1 field; patterns are per-token now
+  keyFile.lineCount = keyFile.lines.length;
+  keyFile.updatedAt = new Date().toISOString();
+  const blob = new Blob([JSON.stringify(keyFile, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "bolted-key-file.json";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  keyFileStatus("Newly printed and downloaded — same file, never rotating. Keep this newest printing; it replaces the old one.");
+}
+function newKeyFile() {
+  if (!account) throw new Error("Connect your wallet first — the key file belongs to a wallet.");
+  const seedBytes = new Uint8Array(32);
+  crypto.getRandomValues(seedBytes);
+  keyFile = {
+    format: "bolt-key-file", version: 2,
+    wallet: account, chainId: POLYGON_CHAIN_ID, registry: CONTRACT_ADDRESS,
+    seed: ethers.hexlify(seedBytes), // SECRET content seed — never share
+    lineCount: 0, lines: [],
+    updatedAt: new Date().toISOString()
+  };
+  downloadKeyFile();
+  renderAlignment(null);
+  setStatus("New .bolt key file generated and downloaded. It holds your content seed — guard it like a house key. " +
+    "This file never rotates; catalog changes are printed into it. Use Sync with library to write unlock lines for files you already own.");
+}
+async function importKeyFile(file) {
+  const parsed = JSON.parse(await file.text());
+  if (parsed.format !== "bolt-key-file" || !Array.isArray(parsed.lines) || !parsed.seed)
+    throw new Error("That is not a .bolt key file.");
+  if (account && parsed.wallet.toLowerCase() !== account.toLowerCase())
+    throw new Error("This key file belongs to " + parsed.wallet + ", not the connected wallet.");
+  keyFile = parsed;
+  keyFileStatus("Uploaded. " + keyFile.lines.length + " lines loaded.");
+  setStatus("Key file uploaded: " + keyFile.lines.length + " unlock lines for " + short(keyFile.wallet) +
+    ". Checking alignment with your owned NFTs — the player starts only when both align.");
+  checkAlignment().catch(() => {});
+}
+/* Print the signed line for a token the wallet now owns. The line is
+   the signature of that NFT's OWN independent WOTS pattern (derived
+   from seed + tokenId + trackId + registry + chain) over its unlock
+   challenge. Deterministic: reprinting reproduces the identical line.
+   A stale line (legacy format or old seed) is replaced. Returns true
+   if the file changed. */
+function addUnlockLine(tokenId, trackId) {
+  if (!keyFile) return false;
+  const tid = Number(tokenId);
+  const pkHash = tokenPatternPkHash(keyFile.seed, tid, Number(trackId));
+  const existing = keyFile.lines.find((l) => l.tokenId === tid);
+  if (existing && existing.pkHash.toLowerCase() === pkHash.toLowerCase()) return false;
+  if (existing) keyFile.lines = keyFile.lines.filter((l) => l.tokenId !== tid);
+  const challenge = unlockChallenge(keyFile.wallet, tid, Number(trackId));
+  keyFile.lines.push({
+    tokenId: tid, trackId: Number(trackId),
+    pkHash,
+    challenge,
+    signature: tokenPatternSign(keyFile.seed, tid, Number(trackId), challenge),
+    wrappedTrackKey: null, // filled by key-delivery step; signature is the credential
+    issuedAt: new Date().toISOString()
+  });
+  keyFile.lines.sort((a, b) => a.tokenId - b.tokenId);
+  return true;
+}
+/* Remove the line for a token that left the wallet. The rewritten file
+   no longer carries that signature. */
+function removeUnlockLine(tokenId) {
+  if (!keyFile) return false;
+  const before = keyFile.lines.length;
+  keyFile.lines = keyFile.lines.filter((l) => l.tokenId !== Number(tokenId));
+  return keyFile.lines.length !== before;
+}
+function rewriteKeyFile(reason) {
+  if (!keyFile) {
+    setStatus(reason + " No .bolt key file loaded — generate or upload one in My library, then Sync to write your unlock lines.");
+    return;
+  }
+  downloadKeyFile();
+  checkAlignment().catch(() => {});
+  setStatus(reason + " Key file newly printed and downloaded (same file, never rotating): " + keyFile.lines.length +
+    " unlock line" + (keyFile.lines.length === 1 ? "" : "s") +
+    " — lines for NFTs you still possess kept exactly, lines for NFTs gone edited out. Keep the newest printing.");
+}
+/* Reconcile lines against on-chain ownership: add lines for owned tokens
+   missing one (mint/buy/receive), remove lines for tokens no longer
+   owned (send/sell). Then rewrite + download. */
+async function syncKeyFile() {
+  requireReady();
+  if (!keyFile) throw new Error("Generate or upload your .bolt key file first.");
+  if (keyFile.wallet.toLowerCase() !== account.toLowerCase())
+    throw new Error("Loaded key file belongs to a different wallet.");
+  const balance = Number(await registry.balanceOf(account));
+  const owned = new Map(); // tokenId -> trackId
+  for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) {
+    const tokenId = await registry.tokenOfOwnerByIndex(account, i);
+    owned.set(Number(tokenId), Number(await registry.fileTrack(tokenId)));
+  }
+  let added = 0, removed = 0;
+  for (const [tokenId, trackId] of owned) if (addUnlockLine(tokenId, trackId)) added++;
+  for (const line of [...keyFile.lines])
+    if (!owned.has(line.tokenId) && removeUnlockLine(line.tokenId)) removed++;
+  // Received NFTs arrive with no anchored pattern (transfer cleared the
+  // previous owner's). Anchor YOUR pattern for each owned token whose
+  // chain pattern does not match its line — gas only, one batch call.
+  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash }));
+  const anchored = await ensureAnchored(pairs);
+  downloadKeyFile();
+  await checkAlignment().catch(() => {});
+  setStatus("Key file synced with your library and newly printed: " + added + " line(s) added, " + removed +
+    " edited out, " + keyFile.lines.length + " total — lines for NFTs you still possess kept exactly. Same file, never rotating." +
+    (anchored ? " Each NFT's pattern matches the chain." :
+      " Some patterns are not anchored yet — the player stays locked until you anchor them (Sync / Anchor token patterns)."));
+  await loadLibrary();
+}
+/* Ensure each token's OWN WOTS pattern is anchored on-chain matching
+   its line. Checks the chain first; anchors only mismatches, in batch
+   calls of up to 100 (gas only, no platform fee). Returns true when
+   every pattern matches the chain, false if the user cancelled. */
+async function ensureAnchored(pairs) {
+  const mismatched = [];
+  for (const pair of pairs) {
+    const anchored = await registry.tokenWotsPkHash(pair.tokenId);
+    if (anchored.toLowerCase() !== pair.pkHash.toLowerCase()) mismatched.push(pair);
+  }
+  for (let i = 0; i < mismatched.length; i += 100) {
+    const chunk = mismatched.slice(i, i + 100);
+    const receipt = await confirmAndSend({
+      title: "Anchor your WOTS pattern" + (chunk.length === 1 ? " for NFT #" + chunk[0].tokenId.toString() : "s for " + chunk.length + " NFTs") + " — free (+ gas)",
+      rows: [["NFTs to anchor", chunk.map((c) => "#" + c.tokenId.toString()).join(", ")],
+             ["What anchoring does", "Programs each NFT with your independent WOTS pattern on-chain"],
+             ["Platform fee", "$0.00 USDC"]],
+      usdcTotal: 0n,
+      method: chunk.length === 1 ? "anchorTokenWots" : "anchorTokenWotsBatch",
+      args: chunk.length === 1
+        ? [chunk[0].tokenId, chunk[0].pkHash]
+        : [chunk.map((c) => c.tokenId), chunk.map((c) => c.pkHash)]
+    });
+    if (!receipt) return false;
+  }
+  return true;
+}
+async function anchorKeyFile() {
+  requireReady();
+  requireKeyFile();
+  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash }));
+  const done = await ensureAnchored(pairs);
+  keyFileStatus(done
+    ? "Every NFT's own WOTS pattern matches the chain."
+    : "Anchoring cancelled — player stays locked until patterns match the chain.");
+  await checkAlignment().catch(() => {});
+}
+/* Parse registry events from a receipt (minted/bought tokenIds). */
+function receiptEvents(receipt, name) {
+  const out = [];
+  for (const log of receipt.logs) {
+    try {
+      const parsed = registry.interface.parseLog(log);
+      if (parsed && parsed.name === name) out.push(parsed.args);
+    } catch (_) { /* other contracts' logs */ }
+  }
+  return out;
+}
+
+/* ---------- Commission campaigns + affiliate links ---------- */
+async function showAffiliateLink() {
+  const box = $("affiliateBox");
+  if (!affiliateLink || !campaigns) { box.hidden = true; return; }
+  try {
+    const c = await campaigns.campaigns(affiliateLink.campaignId);
+    box.hidden = false;
+    const pin = await campaigns.affiliatePins(affiliateLink.campaignId, affiliateLink.affiliate);
+    box.innerHTML = "<b>Affiliate profile</b> — campaign #" + affiliateLink.campaignId.toString() +
+      " pinned on " + esc(short(affiliateLink.affiliate)) + "'s profile (" +
+      (Number(c.bps) / 100).toFixed(2) + "% commission to the affiliate, paid from the seller's " +
+      "proceeds on purchases from their profile slot). Your price is unchanged." +
+      (pin.active ? "" : " Note: this slot is not currently pinned on their profile.") +
+      (c.active ? "" : " Note: this campaign is currently inactive.");
+  } catch (_) { box.hidden = true; }
+}
+
+function requireCampaigns() {
+  requireReady();
+  if (!campaigns)
+    throw new Error("Commission campaigns are not deployed yet — CAMPAIGNS_ADDRESS is unset. Test beta.");
+}
+
+async function createCampaign() {
+  requireCampaigns();
+  const trackId = BigInt($("campaignTrackId").value || "0");
+  if (trackId <= 0n) throw new Error("Enter the track ID your pinned copies belong to.");
+  const ratePct = Number($("campaignRate").value);
+  if (!Number.isFinite(ratePct) || ratePct <= 0 || ratePct > 50)
+    throw new Error("Commission rate must be above 0% and at most 50%.");
+  const bps = Math.round(ratePct * 100);
+  const days = $("campaignExpiryDays").value.trim();
+  const expiry = days ? BigInt(Math.floor(Date.now() / 1000) + Number(days) * 86400) : 0n;
+  const receipt = await confirmAndSend({
+    title: "Create commission campaign",
+    rows: [["Track", "#" + trackId.toString()],
+           ["Commission rate (from your proceeds)", ratePct.toFixed(2) + "% per copy sold"],
+           ["Expiry", days ? days + " days" : "none"],
+           ["Campaign fee", "$0.00 USDC"]],
+    usdcTotal: 0n, method: "createCampaign", args: [trackId, bps, expiry],
+    contract: campaigns
+  });
+  if (receipt) await loadCampaigns();
+}
+
+async function loadCampaigns() {
+  const grid = $("campaignGrid"), earnings = $("earningsBox");
+  if (!campaignsDeployed) {
+    grid.innerHTML = `<div class="empty">Campaigns open when the BoltedCommissionCampaigns contract is deployed. Test beta — nothing is live yet.</div>`;
+    earnings.textContent = "";
+    return;
+  }
+  if (!campaigns || !account) {
+    grid.innerHTML = `<div class="empty">Connect your wallet to browse campaigns.</div>`;
+    return;
+  }
+  try {
+    const earned = await campaigns.affiliateEarnings(account);
+    earnings.innerHTML = "<b>Your affiliate earnings (lifetime):</b> " + usdcFmt(earned) +
+      " — paid instantly per sale, straight to your wallet. Nothing to withdraw.";
+    const next = await campaigns.nextCampaignId();
+    grid.innerHTML = "";
+    let shown = 0;
+    for (let id = 1n; id < next && shown < SCAN_LIMIT; id++, shown++) {
+      const c = await campaigns.campaigns(id);
+      if (c.seller === ethers.ZeroAddress) continue;
+      grid.appendChild(await campaignCard(id, c));
+    }
+    if (!shown) grid.innerHTML = `<div class="empty">No campaigns yet. Sellers: create the first one above.</div>`;
+  } catch (e) {
+    grid.innerHTML = `<div class="empty">Campaign load failed: ${esc(errText(e))}</div>`;
+  }
+}
+
+async function campaignCard(id, c) {
+  const track = await getTrack(c.trackId).catch(() => null);
+  const mine = account && c.seller.toLowerCase() === account.toLowerCase();
+  const joined = account ? await campaigns.isAffiliate(id, account) : false;
+  const pinned = account ? (await campaigns.affiliatePins(id, account)).active : false;
+  const myEarnings = account ? await campaigns.campaignAffiliateEarnings(id, account) : 0n;
+  const expired = c.expiry !== 0n && Number(c.expiry) * 1000 < Date.now();
+  const shareUrl = location.origin + location.pathname +
+    "?profile=" + (account || "") + "&campaign=" + id.toString();
+  const el = document.createElement("article");
+  el.className = "card";
+  el.innerHTML = `
+    <h3>Campaign #${id.toString()} — ${(Number(c.bps) / 100).toFixed(2)}% commission</h3>
+    <div class="meta">${track ? esc(track.description) + "<br>" : ""}Track #${c.trackId.toString()} ·
+    Seller: ${esc(await artistLabel(c.seller))}<br>
+    ${c.active && !expired ? "Active" : expired ? "Expired" : "Inactive"} ·
+    ${c.expiry === 0n ? "no expiry" : "expires " + new Date(Number(c.expiry) * 1000).toLocaleDateString()}<br>
+    Copies sold through campaign: ${c.sales.toString()} · commission paid: ${usdcFmt(c.commissionPaid)}
+    ${joined ? "<br>Your earnings in this campaign: " + usdcFmt(myEarnings) : ""}</div>
+    <div class="row">
+      ${mine
+        ? `<button class="ghost small" data-act="toggle">${c.active ? "Deactivate" : "Reactivate"}</button>
+           <input type="number" min="0.01" max="50" step="0.01" value="${(Number(c.bps) / 100).toFixed(2)}" aria-label="New rate %" style="max-width:100px">
+           <button class="ghost small" data-act="rate">Set rate %</button>`
+        : joined
+          ? `${pinned
+              ? `<button class="ghost small" data-act="unpinProfile">Unpin from my profile</button>`
+              : `<button class="accent small" data-act="pinProfile">Pin slot to my profile</button>`}
+             <button class="ghost small" data-act="leave">Leave campaign</button>
+             <button class="accent small grow" data-act="share">Copy my profile link</button>`
+          : `<button class="accent small grow" data-act="join">Join as affiliate — free (+ gas)</button>`}
+    </div>
+    ${joined && !mine ? `<div class="meta">${pinned
+      ? "Pinned on your profile — purchases from your profile slot pay you automatically."
+      : "Not pinned yet — pin the slot to your profile so purchases there pay you."}</div>
+    <div class="meta" style="word-break:break-all">${esc(shareUrl)}</div>` : ""}`;
+  const on = (act, fn) => { const b = el.querySelector('[data-act="' + act + '"]'); if (b) b.onclick = () => fn().catch(reportErr); };
+  on("join", async () => {
+    requireCampaigns();
+    const receipt = await confirmAndSend({
+      title: "Join campaign #" + id.toString() + " as affiliate",
+      rows: [["Commission you earn per copy sold", (Number(c.bps) / 100).toFixed(2) + "% of listed price, from seller proceeds"],
+             ["Join fee", "$0.00 USDC"]],
+      usdcTotal: 0n, method: "joinCampaign", args: [id], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  on("leave", async () => {
+    requireCampaigns();
+    const receipt = await confirmAndSend({
+      title: "Leave campaign #" + id.toString(),
+      rows: [["Effect", "Your link stops earning on future sales. Settled earnings are final."]],
+      usdcTotal: 0n, method: "leaveCampaign", args: [id], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  on("pinProfile", async () => {
+    requireCampaigns();
+    const receipt = await confirmAndSend({
+      title: "Pin campaign #" + id.toString() + " slot to your profile",
+      rows: [["Display", "Commission item on your storefront, rate shown"],
+             ["You earn", (Number(c.bps) / 100).toFixed(2) + "% per copy sold from your profile, from seller proceeds"],
+             ["Pin fee", "$0.00 USDC"]],
+      usdcTotal: 0n, method: "pinCampaignToProfile", args: [id], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  on("unpinProfile", async () => {
+    requireCampaigns();
+    const receipt = await confirmAndSend({
+      title: "Unpin campaign #" + id.toString() + " from your profile",
+      rows: [["Effect", "Later sales through your profile earn you nothing. Settled earnings are final."]],
+      usdcTotal: 0n, method: "unpinCampaignFromProfile", args: [id], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  on("share", async () => {
+    try { await navigator.clipboard.writeText(shareUrl); setStatus("Profile link copied (door to your pinned slot): " + shareUrl); }
+    catch (_) { setStatus("Your profile link: " + shareUrl); }
+  });
+  on("toggle", async () => {
+    requireCampaigns();
+    const receipt = await confirmAndSend({
+      title: (c.active ? "Deactivate" : "Reactivate") + " campaign #" + id.toString(),
+      rows: [["Effect", c.active ? "Future commissions stop immediately." : "Affiliates earn again on future sales."]],
+      usdcTotal: 0n, method: "setCampaignActive", args: [id, !c.active], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  on("rate", async () => {
+    requireCampaigns();
+    const ratePct = Number(el.querySelector("input").value);
+    if (!Number.isFinite(ratePct) || ratePct <= 0 || ratePct > 50)
+      throw new Error("Rate must be above 0% and at most 50%.");
+    const receipt = await confirmAndSend({
+      title: "Set campaign #" + id.toString() + " rate",
+      rows: [["New rate (going forward only)", ratePct.toFixed(2) + "% per copy"]],
+      usdcTotal: 0n, method: "updateCampaignRate",
+      args: [id, Math.round(ratePct * 100)], contract: campaigns
+    });
+    if (receipt) await loadCampaigns();
+  });
+  return el;
+}
+
+/* ---------- Wiring ---------- */
+document.querySelectorAll("nav.tabs button").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll("section.panel").forEach((s) =>
+      s.classList.toggle("active", s.id === "tab-" + btn.dataset.tab));
+    if (btn.dataset.tab === "library") loadLibrary().catch(reportErr);
+    if (btn.dataset.tab === "market") loadMarketplace().catch(reportErr);
+    if (btn.dataset.tab === "storefront" && account) loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
+    if (btn.dataset.tab === "campaigns") loadCampaigns().catch(reportErr);
+  };
+});
+$("connectBtn").onclick = () => connect().catch(reportErr);
+$("refreshMarket").onclick = () => { trackCache.clear(); loadMarketplace().catch(reportErr); };
+$("refreshLibrary").onclick = () => loadLibrary().catch(reportErr);
+$("loadStorefront").onclick = () => loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
+$("genKeyFileBtn").onclick = () => { try { newKeyFile(); } catch (e) { reportErr(e); } };
+$("importKeyFile").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  if (file) importKeyFile(file).catch(reportErr);
+  ev.target.value = "";
+};
+$("downloadKeyFileBtn").onclick = () => {
+  if (!keyFile) { setStatus("No key file loaded to download."); return; }
+  downloadKeyFile();
+};
+$("syncKeyFileBtn").onclick = () => syncKeyFile().catch(reportErr);
+$("anchorKeyFileBtn").onclick = () => anchorKeyFile().catch(reportErr);
+$("createTrackBtn").onclick = () => createTrack().catch(reportErr);
+$("createCampaignBtn").onclick = () => createCampaign().catch(reportErr);
+$("refreshCampaigns").onclick = () => loadCampaigns().catch(reportErr);
+$("saveProfileBtn").onclick = () => saveProfile().catch(reportErr);
+$("hashFile").onchange = async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  $("contentHash").value = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  setStatus("SHA-256 computed locally for " + file.name + " and filled in. The file itself was not uploaded anywhere.");
+};
+if (window.ethereum) {
+  window.ethereum.on && window.ethereum.on("accountsChanged", () => location.reload());
+  window.ethereum.on && window.ethereum.on("chainChanged", () => location.reload());
+}
+
+$("deployBanner").hidden = deployed;
+loadMarketplace().catch(reportErr);
+loadCampaigns().catch(reportErr);
+if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
+</script>
+</body>
+</html>
