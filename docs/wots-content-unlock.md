@@ -1,6 +1,6 @@
 # WOTS content unlock — each NFT's own pattern, the .bolt key file
 
-Status: **test beta, deployment-ready pending final review, not deployed, unaudited** (121/121 Hardhat tests, 33/33 key-server tests). This document specifies how
+Status: **test beta, deployment-ready pending final review, not deployed, unaudited** (123/123 Hardhat tests, 37/37 key-server tests). This document specifies how
 Bolted Audio content unlock works. The registry contract anchors **each
 NFT's own independent WOTS pattern** on-chain (`tokenWotsPkHash[tokenId]`);
 the app (`app/index.html`) is only the printer/reader of the owner's
@@ -67,7 +67,8 @@ anchored pattern **and** on-chain ownership (`ownerOf` + `canPlay`).
   server; downloads can be **encrypted at rest under a passphrase**
   (PBKDF2-SHA256 + AES-256-GCM — set it in the app before downloading,
   enter the same passphrase to upload the file back; plain key files
-  still import, and the passphrase is never stored or sent anywhere).
+  still import, and the passphrase is held only in the field/memory for
+  the session, never persisted or sent anywhere).
   Note the honest limit: a stolen *wallet* key can simply re-anchor a
   fresh pattern and bypass the file, so the file is a second factor
   only while wallet and file stay separate; seed theft alone grants
@@ -314,7 +315,8 @@ Three layers, each guaranteeing only what it can:
   in the app before upload**: fresh per-track AES-256-GCM key,
   `.boltenc` v1 container ([encryption-format.md](encryption-format.md)),
   `contentHash = SHA-256(plaintext)` computed locally, track key wrapped
-  (RSA-OAEP-256) to the server public key (`GET /server-key`). The
+  (ML-KEM-768 + X25519 post-quantum hybrid, wrap v2) to the server
+  public key (`GET /server-key`), automatically at upload. The
   server receives **ciphertext only**, rejects plaintext uploads,
   stores/pins the ciphertext and the wrapped key, and returns the URIs
   for the artist to register. `POST /play` unwraps and releases the key
@@ -369,7 +371,7 @@ signature-vs-anchored-pattern + `ownerOf`/`canPlay` verification,
 upload, wrapped track keys), **session-bound key release** with
 ciphertext/key/URI binding and sample-entitlement gate, and the
 **decrypt-in-memory player** (revoked blob URLs, no download path).
-Key-server tests: 33/33 against the registry's real ABI shape.
+Key-server tests: 37/37 against the registry's real ABI shape.
 
 Pending, honestly:
 
@@ -414,3 +416,9 @@ Pending, honestly:
    factor only while wallet and file stay separate, and recovery-by-
    re-anchor collapses it by design. The honest claim is
    possession-of-file + ownership alignment, enforced at key release.
+
+9. Client scan cap, disclosed: the app scans at most 1,000 owned tokens
+   client-side until an indexer exists. Sync refuses libraries over
+   1,000 NFTs rather than editing out lines for unscanned tokens, and
+   alignment cannot report aligned over the cap. Marketplace/storefront
+   listings are likewise scan-capped in the beta app.

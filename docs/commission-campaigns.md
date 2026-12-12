@@ -10,7 +10,7 @@ through them.
 
 ## Architecture — separate contract, minimal registry hook
 
-- **`contracts/BoltedCommissionCampaigns.sol`** (10,451 bytes deployed) — campaigns,
+- **`contracts/BoltedCommissionCampaigns.sol`** (10,578 bytes deployed) — campaigns,
   affiliates, earnings accounting, and atomic product-slot checkout.
   It never holds USDC or NFTs.
 - **`contracts/BoltedAudioValueRegistry.sol`** stays the platform law.
@@ -40,8 +40,8 @@ through them.
     listed price, so even a compromised router cannot divert more than
     that, and only on a real sale the buyer pays for in full.
   - Sizes after the fix pass (solc 0.8.24 pinned, cancun, viaIR,
-    optimizer 200): registry **22,334 bytes deployed, 2,242 bytes of
-    headroom** under the 24,576 limit; campaigns **10,451 bytes**. The
+    optimizer 200): registry **22,366 bytes deployed, 2,210 bytes of
+    headroom** under the 24,576 limit; campaigns **10,578 bytes**. The
     headroom was reclaimed by removing the on-chain SVG metadata
     helpers and the unanchored mint forms (mints are anchored-only;
     cover art is required by the app and `tokenURI` never embeds the
@@ -182,7 +182,7 @@ The affiliate's $0.20 comes out of the seller's $2.00, nowhere else.
 ## Status and open questions
 
 Test beta, deployment-ready pending final review, not deployed,
-unaudited — same as the registry (121/121 Hardhat tests, 33/33
+unaudited — same as the registry (123/123 Hardhat tests, 37/37
 key-server tests; Slither 0 High, 3 benign Medium `unused-return` in
 this contract, 13 Low, 7 Info). Deployment needs both addresses
 configured in the app (`CONTRACT_ADDRESS`, `CAMPAIGNS_ADDRESS`,
