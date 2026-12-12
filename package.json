@@ -1,10 +1,13 @@
 {
   "author": "Office of Arshad Khalil Redd",
   "dependencies": {
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0",
     "@openzeppelin/contracts": "^5.6.1",
     "ethers": "^6.13.0"
   },
-  "description": "Bolted Audio \u2014 direct-to-fan music distribution via locked NFT content inside the platform. BAV registry contract and tests.",
+  "description": "Bolted Audio — direct-to-fan music distribution via locked NFT content inside the platform. BAV registry contract and tests.",
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
     "hardhat": "^2.30.0"

@@ -1,9 +1,9 @@
-// BAV key server. Node 18+.  npm i ethers
+// BAV key server. Node 18+.  npm install  (ethers + pinned noble libs)
 //
 //   RPC_URL=... BAV_ADDRESS=0x... [PINATA_JWT=...] [PINATA_GATEWAY=...]
 //   [PUBLIC_BASE_URL=https://keys.example] [SESSION_SECRET=...]
 //   [SESSION_TTL_SECONDS=600] [MAX_UPLOAD_BYTES=100000000]
-//   [SERVER_KEY_PEM=... | SERVER_KEY_PATH=...]
+//   [SERVER_KEY_JSON=... | SERVER_KEY_PATH=...]
 //   [DATA=./bav-data] [PORT=8787] node bav-key-server.mjs
 //
 // Encryption format: docs/encryption-format.md (.boltenc v1, AES-256-GCM,
@@ -11,8 +11,11 @@
 //
 // ARTIST-SIDE ENCRYPTION: the artist encrypts the master in the app before
 // upload. This server NEVER receives plaintext — POST /upload accepts only
-// .boltenc ciphertext plus the per-track key wrapped (RSA-OAEP-256) to this
-// server's public key (GET /server-key). Plaintext uploads are rejected.
+// .boltenc ciphertext plus the per-track key wrapped to this server's
+// post-quantum hybrid public key (ML-KEM-768 + X25519, HKDF-SHA256,
+// AES-256-GCM; GET /server-key; docs/encryption-format.md v2). The wrap is
+// automatic in the app — no extra artist or fan step. Plaintext uploads
+// are rejected, and legacy RSA wraps are rejected (pre-deploy: no compat).
 // The chain decides everything else: trackId, contentHash, mediaURI/
 // sampleURI and entitlement are read from BoltedAudioValueRegistry using
 // its real ABI — there is no `cid` field and no setContentCid; the artist
@@ -26,15 +29,15 @@
 // and never decrypts a master. But whoever holds the server private key
 // (operator, or an attacker who steals it) plus the public ciphertext
 // could unwrap a track key and decrypt that master. That is the remaining
-// trust: protect SERVER_KEY_PEM / DATA like money, back them up (losing
+// trust: protect SERVER_KEY_JSON / DATA like money, back them up (losing
 // them loses every key), run behind HTTPS. Threshold/HSM custody is the
 // later hardening; see docs/encryption-format.md.
 //
 // UPLOAD FLOW (artist, authenticated by fresh wallet signature):
-//   0. GET /server-key -> { algorithm, publicKeySpki (base64 DER),
-//      fingerprint }. The app encrypts locally, self-tests the container,
-//      wraps the track key to this public key with OAEP label
-//      "BAV-KEY-WRAP-v1|<contentHash>|master" (sample: "|sample").
+//   0. GET /server-key -> { algorithm, publicKey (base64: ML-KEM-768 pk ||
+//      X25519 pk), fingerprint }. The app encrypts locally, self-tests the
+//      container, and hybrid-wraps the track key automatically, bound to
+//      label "BAV-KEY-WRAP-v2|<contentHash>|master" (sample: "|sample").
 //   A. Preferred, before registration: create a free on-chain profile, then
 //      POST /upload {trackId: 0, contentHash, ciphertext, wrappedKey,
 //      keyHash, ciphertextHash, sample?: {...same shape, sampleHash}}.
@@ -92,6 +95,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { ethers } from "ethers";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
+import { x25519 } from "@noble/curves/ed25519.js";
 
 const CHAIN_ID = 137; // Polygon
 const NUM_CHAINS = 67; // WOTS w=16: 64 message nibbles + 3 checksum nibbles
@@ -143,28 +148,118 @@ export function isBoltencContainer(buf) {
     buf.readUInt16BE(6) === BOLTENC_HEADER_LEN;
 }
 
-// Track-key wrapping: RSA-OAEP with SHA-256, label binds the wrapped key
-// to one contentHash and role, so a wrapped master key cannot be replayed
-// as a sample key or against another track.
-export const keyWrapLabel = (contentHash, sample) =>
-  Buffer.from(`BAV-KEY-WRAP-v1|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`, "utf8");
+// ---- Post-quantum hybrid track-key wrapping (v2) ----
+// ML-KEM-768 (FIPS 203) + X25519 -> HKDF-SHA256 -> AES-256-GCM wrap.
+// Neither component alone is trusted: the KEK derives from BOTH shared
+// secrets, so breaking X25519 (quantum) or ML-KEM (classical flaw) alone
+// does not expose track keys. This replaces RSA-OAEP, which a quantum
+// adversary could break later on recorded wraps (harvest-now-decrypt-
+// later) — unacceptable for music IP locked for decades. The combiner is
+// implemented here explicitly (not noble's hybrid helper, whose own docs
+// flag it as flawed/redundant).
+//
+// Server public key  = mlkemPk(1184) || x25519Pk(32)            = 1216 B
+// Wrapped track key  = 0x02 || mlkemCt(1088) || ephX25519Pk(32)
+//                      || iv(12) || AES-256-GCM(trackKey)(32+16) = 1181 B
+// KEK = HKDF-SHA256(ikm = mlkemSS || x25519SS,
+//                   salt = SHA-256(server public key),
+//                   info = label, 32 bytes)
+// AAD = label || mlkemCt || ephX25519Pk  (transcript binding)
+// label = "BAV-KEY-WRAP-v2|<contentHash>|master" (or "|sample"), binding
+// the wrapped key to one contentHash and role: no replay across tracks
+// or master/sample. Wrapping is automatic in the app at upload — the
+// artist takes no extra step, and fans never see it at all.
+export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
+export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
+export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
 
-export function wrapTrackKey(publicKeyPem, trackKey, contentHash, sample) {
-  return crypto.publicEncrypt({
-    key: publicKeyPem,
-    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
-    oaepHash: "sha256",
-    oaepLabel: keyWrapLabel(contentHash, sample)
-  }, trackKey);
+export const keyWrapLabel = (contentHash, sample) =>
+  Buffer.from(`BAV-KEY-WRAP-v2|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`, "utf8");
+
+const isAllZero = (b) => b.every((x) => x === 0);
+
+function deriveKek(mlkemSS, x25519SS, serverPublicKey, label) {
+  if (isAllZero(x25519SS)) throw new Error("bad wrap"); // RFC 7748 contributory check
+  return Buffer.from(crypto.hkdfSync(
+    "sha256",
+    Buffer.concat([Buffer.from(mlkemSS), Buffer.from(x25519SS)]),
+    crypto.createHash("sha256").update(serverPublicKey).digest(),
+    label, 32));
 }
 
-export function unwrapTrackKey(privateKeyPem, wrapped, contentHash, sample) {
-  return crypto.privateDecrypt({
-    key: privateKeyPem,
-    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
-    oaepHash: "sha256",
-    oaepLabel: keyWrapLabel(contentHash, sample)
-  }, wrapped);
+// Server keypair: { mlkemSecretKey, x25519SecretKey, publicKey } (Buffers).
+// Serialized for env/DATA as JSON with base64 fields; see createRoutes.
+export function generateServerKeypair() {
+  const mlkem = ml_kem768.keygen();
+  const xSecret = x25519.utils.randomSecretKey();
+  const xPublic = x25519.getPublicKey(xSecret);
+  return {
+    mlkemSecretKey: Buffer.from(mlkem.secretKey),
+    x25519SecretKey: Buffer.from(xSecret),
+    publicKey: Buffer.concat([Buffer.from(mlkem.publicKey), Buffer.from(xPublic)])
+  };
+}
+
+export function serializeServerKeypair(kp) {
+  return JSON.stringify({
+    version: 2, algorithm: WRAP_ALGORITHM,
+    mlkemSecretKey: kp.mlkemSecretKey.toString("base64"),
+    x25519SecretKey: kp.x25519SecretKey.toString("base64")
+  });
+}
+
+export function parseServerKeypair(json) {
+  const o = typeof json === "string" ? JSON.parse(json) : json;
+  if (!o || o.version !== 2 || o.algorithm !== WRAP_ALGORITHM)
+    throw new Error("server key is not a v2 ML-KEM-768+X25519 key (pre-deploy: delete the old RSA key and restart to generate one)");
+  const mlkemSecretKey = Buffer.from(String(o.mlkemSecretKey ?? ""), "base64");
+  const x25519SecretKey = Buffer.from(String(o.x25519SecretKey ?? ""), "base64");
+  if (mlkemSecretKey.length !== 2400 || x25519SecretKey.length !== 32)
+    throw new Error("server key material has wrong length");
+  const publicKey = Buffer.concat([
+    Buffer.from(ml_kem768.getPublicKey(mlkemSecretKey)),
+    Buffer.from(x25519.getPublicKey(x25519SecretKey))]);
+  return { mlkemSecretKey, x25519SecretKey, publicKey };
+}
+
+// Wrap a 32-byte track key to the server hybrid public key. This is the
+// reference implementation the app mirrors in-browser (same bytes out).
+export function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+  const pub = Buffer.from(serverPublicKey);
+  if (pub.length !== SERVER_PUBLIC_KEY_BYTES) throw new Error("bad server public key");
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(pub.subarray(0, 1184));
+  const ephSecret = x25519.utils.randomSecretKey();
+  const ephPublic = x25519.getPublicKey(ephSecret);
+  const xSS = x25519.getSharedSecret(ephSecret, pub.subarray(1184));
+  const label = keyWrapLabel(contentHash, sample);
+  const kek = deriveKek(sharedSecret, xSS, pub, label);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv);
+  cipher.setAAD(Buffer.concat([label, Buffer.from(cipherText), Buffer.from(ephPublic)]));
+  const body = Buffer.concat([cipher.update(trackKey), cipher.final()]);
+  kek.fill(0);
+  return Buffer.concat([Buffer.from([2]), Buffer.from(cipherText),
+    Buffer.from(ephPublic), iv, body, cipher.getAuthTag()]);
+}
+
+export function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+  const w = Buffer.from(wrapped);
+  if (w.length !== WRAPPED_KEY_BYTES || w[0] !== 2) throw new Error("bad wrap");
+  const mlkemCt = w.subarray(1, 1 + 1088);
+  const ephPublic = w.subarray(1 + 1088, 1 + 1088 + 32);
+  const iv = w.subarray(1 + 1088 + 32, 1 + 1088 + 32 + 12);
+  const body = w.subarray(1 + 1088 + 32 + 12, w.length - 16);
+  const tag = w.subarray(w.length - 16);
+  const mlkemSS = ml_kem768.decapsulate(mlkemCt, serverKeypair.mlkemSecretKey);
+  const xSS = x25519.getSharedSecret(serverKeypair.x25519SecretKey, ephPublic);
+  const label = keyWrapLabel(contentHash, sample);
+  const kek = deriveKek(mlkemSS, xSS, serverKeypair.publicKey, label);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", kek, iv);
+  decipher.setAAD(Buffer.concat([label, mlkemCt, ephPublic]));
+  decipher.setAuthTag(tag);
+  const key = Buffer.concat([decipher.update(body), decipher.final()]);
+  kek.fill(0);
+  return key;
 }
 
 // ---- WOTS verification (w=16, Keccak-256; mirrors test/wots.test.js) ----
@@ -269,15 +364,15 @@ export function uriMatchesIssued(onChainUri, issuedUri) {
 // deps are injectable so tests can mock chain reads and pinning:
 // createRoutes({ bav, registry, dataDir, pinataJwt, pinataGateway,
 //                publicBaseUrl, sessionSecret, sessionTtlSeconds,
-//                maxUploadBytes, pinFn, serverPrivateKeyPem, serverKeyPath })
-// Server keypair: SERVER_KEY_PEM env, else SERVER_KEY_PATH, else
-// DATA/server-key.pem — generated RSA-3072 on first boot, mode 0600.
+//                maxUploadBytes, pinFn, serverKeyJson, serverKeyPath })
+// Server keypair: SERVER_KEY_JSON env, else SERVER_KEY_PATH, else
+// DATA/server-key.json — generated ML-KEM-768+X25519 on first boot, 0600.
 // Rotating it orphans every wrapped key: back it up with DATA.
 export function createRoutes({
   bav, registry, dataDir = "./bav-data",
   pinataJwt, pinataGateway = "https://gateway.pinata.cloud",
   publicBaseUrl = "", sessionSecret, sessionTtlSeconds = 600,
-  maxUploadBytes = 100e6, pinFn, serverPrivateKeyPem, serverKeyPath
+  maxUploadBytes = 100e6, pinFn, serverKeyJson, serverKeyPath
 }) {
   const seen = new Set(); // used nonces (use Redis if you run more than one server)
   // Env secret in production; per-boot random fallback means sessions die
@@ -287,29 +382,23 @@ export function createRoutes({
   for (const d of ["keys", "media", "records"])
     fs.mkdirSync(path.join(dataDir, d), { recursive: true });
 
-  // Server wrapping keypair. Private key never leaves this process/disk;
-  // artists wrap track keys to the public half (GET /server-key).
-  let privateKeyPem = serverPrivateKeyPem
-    ? String(serverPrivateKeyPem).replace(/\\n/g, "\n") : null;
-  const keyFile = serverKeyPath || path.join(dataDir, "server-key.pem");
-  if (!privateKeyPem && fs.existsSync(keyFile))
-    privateKeyPem = fs.readFileSync(keyFile, "utf8");
-  if (!privateKeyPem) {
-    privateKeyPem = crypto.generateKeyPairSync("rsa", {
-      modulusLength: 3072,
-      publicKeyEncoding: { type: "spki", format: "pem" },
-      privateKeyEncoding: { type: "pkcs8", format: "pem" }
-    }).privateKey;
+  // Server wrapping keypair (post-quantum hybrid). Secret keys never
+  // leave this process/disk; artists wrap track keys to the public half
+  // (GET /server-key) automatically inside the upload flow.
+  const keyFile = serverKeyPath || path.join(dataDir, "server-key.json");
+  let serverKeypair;
+  if (serverKeyJson) {
+    serverKeypair = parseServerKeypair(serverKeyJson);
+  } else if (fs.existsSync(keyFile)) {
+    serverKeypair = parseServerKeypair(fs.readFileSync(keyFile, "utf8"));
+  } else {
+    serverKeypair = generateServerKeypair();
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-    fs.writeFileSync(keyFile, privateKeyPem, { mode: 0o600 });
+    fs.writeFileSync(keyFile, serializeServerKeypair(serverKeypair), { mode: 0o600 });
   }
-  const publicKeyObject = crypto.createPublicKey(privateKeyPem);
-  const publicKeySpki = publicKeyObject.export({ type: "spki", format: "der" });
-  const wrappedKeyBytes = Math.ceil(
-    publicKeyObject.asymmetricKeyDetails.modulusLength / 8);
+  const serverPublicKey = serverKeypair.publicKey;
 
   const recordPath = (h) => path.join(dataDir, "records", `${h}.json`);
-  const keyPath = (h, sample) => path.join(dataDir, "keys", sample ? `${h}.sample.key` : `${h}.key`); // legacy raw key (pre client-encryption records)
   const wrappedKeyPath = (h, sample) =>
     path.join(dataDir, "keys", sample ? `${h}.sample.wrapped.key` : `${h}.wrapped.key`);
   const mediaPath = (h, sample) => path.join(dataDir, "media", sample ? `${h}.sample.boltenc` : `${h}.boltenc`);
@@ -353,13 +442,18 @@ export function createRoutes({
     const [tag, act, mid, ts, nonce] = String(b?.message ?? "").split("|");
     if (tag !== "BAV" || act !== action || mid !== String(id) || !nonce || !b.wallet || !b.signature)
       throw new Error("bad message");
-    if (Math.abs(Date.now() - Number(ts)) > 60_000) throw new Error("stale request");
+    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 60_000)
+      throw new Error("stale request");
     if (seen.has(nonce)) throw new Error("replayed request");
     let signer;
     try { signer = ethers.verifyMessage(b.message, b.signature); }
     catch { throw new Error("bad signature"); }
     if (!eq(signer, b.wallet)) throw new Error("bad signature");
     seen.add(nonce);
+    if (seen.size > 10000) { // bound memory; nonces are single-use + 60s-fresh
+      const it = seen.values();
+      for (let i = 0; i < 5000; i++) seen.delete(it.next().value);
+    }
   }
 
   function makeSession(scope, wallet, id) {
@@ -399,11 +493,7 @@ export function createRoutes({
     if (fs.existsSync(wrappedKeyPath(contentHash, sample))) {
       const wrapped = Buffer.from(
         fs.readFileSync(wrappedKeyPath(contentHash, sample), "utf8").trim(), "base64");
-      key = unwrapTrackKey(privateKeyPem, wrapped, contentHash, sample);
-    } else if (fs.existsSync(keyPath(contentHash, sample))) {
-      // Legacy record from the server-encrypts era (raw stored key).
-      // New uploads never create these; purge them from DATA when migrating.
-      key = Buffer.from(fs.readFileSync(keyPath(contentHash, sample), "utf8").trim(), "base64");
+      key = unwrapTrackKey(serverKeypair, wrapped, contentHash, sample);
     } else {
       throw new Error("no stored key");
     }
@@ -434,15 +524,15 @@ export function createRoutes({
     if (!eq(part.ciphertextHash ?? "", ciphertextHash))
       throw new Error(`${label} ciphertextHash does not match the uploaded ciphertext`);
     const wrapped = Buffer.from(String(part.wrappedKey ?? ""), "base64");
-    if (wrapped.length !== wrappedKeyBytes)
-      throw new Error(`${label} wrappedKey must be the track key wrapped to GET /server-key (RSA-OAEP-256)`);
+    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+      throw new Error(`${label} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM}); RSA wraps are rejected`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(part.keyHash ?? ""))
       throw new Error(`${label} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
     let unwrapped;
     try {
-      unwrapped = unwrapTrackKey(privateKeyPem, wrapped, labelHash, label === "sample");
+      unwrapped = unwrapTrackKey(serverKeypair, wrapped, labelHash, label === "sample");
     } catch {
-      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v1 label for this contentHash`);
+      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`);
     }
     const wrapOk = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
     unwrapped.fill(0);
@@ -457,10 +547,10 @@ export function createRoutes({
     // let a fake server collect wrapped keys it can unwrap.
     serverKey() {
       return { json: {
-        algorithm: "RSA-OAEP-256",
-        publicKeySpki: publicKeySpki.toString("base64"),
-        fingerprint: sha256Hex(publicKeySpki),
-        wrapLabel: "BAV-KEY-WRAP-v1|<contentHash>|master (sample: |sample)"
+        algorithm: WRAP_ALGORITHM,
+        publicKey: serverPublicKey.toString("base64"),
+        fingerprint: sha256Hex(serverPublicKey),
+        wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
       } };
     },
 
@@ -501,12 +591,13 @@ export function createRoutes({
       const alreadyStored = !!record;
 
       if (!record) {
+        const mediaURI = await issueUri(master.cipher, contentHash, false);
         writePrivate(mediaPath(contentHash, false), master.cipher);
         writePrivate(wrappedKeyPath(contentHash, false), master.wrapped.toString("base64"));
         record = {
           contentHash, artist: String(b.wallet).toLowerCase(),
           encryption: "client",
-          mediaURI: await issueUri(master.cipher, contentHash, false),
+          mediaURI,
           ciphertextHash: master.ciphertextHash, keyHash: master.keyHash,
           sampleURI: null, sampleHash: null,
           sampleCiphertextHash: null, sampleKeyHash: null,
@@ -518,9 +609,12 @@ export function createRoutes({
       if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
         // New/changed preview: fresh sample ciphertext + wrapped key; the
         // artist records the new sampleURI via updateTrackURIs.
+        // Issue/pin first: if pinning fails, stored files and record stay
+        // consistent with the previously registered sample.
+        const newSampleURI = await issueUri(sample.cipher, contentHash, true);
         writePrivate(mediaPath(contentHash, true), sample.cipher);
         writePrivate(wrappedKeyPath(contentHash, true), sample.wrapped.toString("base64"));
-        record.sampleURI = await issueUri(sample.cipher, contentHash, true);
+        record.sampleURI = newSampleURI;
         record.sampleHash = sample.sampleHash;
         record.sampleCiphertextHash = sample.ciphertextHash;
         record.sampleKeyHash = sample.keyHash;
@@ -573,6 +667,14 @@ export function createRoutes({
       const contentHash = String(data.contentHash).toLowerCase();
       const record = readRecord(contentHash);
       if (!record || !eq(record.contentHash, contentHash)) fail();
+      // Artist binding: the track's on-chain artist must be the artist who
+      // uploaded this ciphertext. Without this, a copycat could register
+      // the same public mediaURI/contentHash as their own track and their
+      // buyers would pass every other alignment and receive the key.
+      let track;
+      try { track = await bav.tracks(trackId); } catch { fail(); }
+      if (!track.exists || !eq(track.artist, record.artist)) fail();
+      if (!eq(track.contentHash, contentHash)) fail();
       if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
       let key;
       try { key = releaseKey(contentHash, record, false); }
@@ -617,7 +719,12 @@ export function createRoutes({
       const record = readRecord(contentHash);
       let key = null;
       if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI) fail();
-      if (record?.sampleURI) {
+      // Artist binding (copycat protection, as in /play): an encrypted
+      // sample key is released only for the uploading artist's own track.
+      // A plain self-hosted sampleURI is the artist's public preview and
+      // is returned as-is even if an encrypted record also exists.
+      if (record?.sampleURI && /\.boltenc($|\?)/i.test(playback.sampleURI)) {
+        if (!eq(t.artist, record.artist)) fail();
         // Client-encrypted sample: registered sampleURI must be the issued
         // ciphertext; stored ciphertext + wrapped key must match records.
         if (!uriMatchesIssued(playback.sampleURI, record.sampleURI)) fail();
@@ -665,7 +772,7 @@ function main() {
     PINATA_GATEWAY = "https://gateway.pinata.cloud",
     PUBLIC_BASE_URL = "", SESSION_SECRET,
     SESSION_TTL_SECONDS = "600", MAX_UPLOAD_BYTES = "100000000",
-    SERVER_KEY_PEM, SERVER_KEY_PATH,
+    SERVER_KEY_JSON, SERVER_KEY_PATH,
     PORT = 8787, DATA = "./bav-data"
   } = process.env;
   if (!RPC_URL || !BAV_ADDRESS) throw new Error("Set RPC_URL and BAV_ADDRESS");
@@ -680,7 +787,7 @@ function main() {
     publicBaseUrl: PUBLIC_BASE_URL, sessionSecret: SESSION_SECRET,
     sessionTtlSeconds: Number(SESSION_TTL_SECONDS),
     maxUploadBytes: Number(MAX_UPLOAD_BYTES),
-    serverPrivateKeyPem: SERVER_KEY_PEM, serverKeyPath: SERVER_KEY_PATH
+    serverKeyJson: SERVER_KEY_JSON, serverKeyPath: SERVER_KEY_PATH
   });
 
   http.createServer(async (req, res) => {

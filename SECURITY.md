@@ -3,7 +3,7 @@
 ## Status
 
 Bolted Audio is in **test beta**. The contracts, app, and key server in
-this repository are built and tested (121/121 Hardhat tests, 33/33
+this repository are built and tested (123/123 Hardhat tests, 37/37
 key-server tests) and **deployment-ready pending final review**, but
 **not yet deployed** to Polygon mainnet, and there has been **no
 independent security audit**. Slither: 0 High; 3 Medium `unused-return`
@@ -63,7 +63,7 @@ independent security audit**. Slither: 0 High; 3 Medium `unused-return`
   docs/encryption-format.md); a plain master URI is public and
   permanent, and no server check can unpublish it. **The artist
   encrypts in the app before upload**; the key server receives only
-  ciphertext plus the track key wrapped to its public key, rejects
+  ciphertext plus the track key post-quantum hybrid-wrapped (ML-KEM-768 + X25519) to its public key, rejects
   plaintext uploads, and releases a key only on full alignment (fresh
   wallet signature + WOTS line vs the token's anchored pattern +
   `ownerOf` + `canPlay` + ciphertext/key/URI binding, with the player
@@ -96,3 +96,43 @@ Please report security issues privately before disclosing them publicly:
 Include the contract version/commit, a description of the issue, and steps
 to reproduce. We will acknowledge reports through the same channel and
 coordinate disclosure once a fix is ready.
+
+## Cryptography and supply chain
+
+- Post-quantum posture: content encryption is AES-256-GCM (per-track
+  key, artist-side), the unlock credential is WOTS (hash-based), and
+  track-key custody uses a post-quantum hybrid wrap — ML-KEM-768
+  (FIPS 203) + X25519 combined via HKDF-SHA256 into an AES-256-GCM wrap
+  (docs/encryption-format.md, wrap v2). No RSA is used anywhere, so a
+  recorded wrap cannot be opened later by a quantum adversary. The
+  remaining classical link is the wallet's ECDSA signature: live,
+  fresh, single-use authentication, not stored secrecy.
+- Libraries: `@noble/post-quantum` 0.8.0 and `@noble/curves` 2.5.0
+  (with `@noble/hashes` 2.5.0), pinned to exact versions in
+  `package.json` / `package-lock.json` for the key server. The app
+  loads the same pinned top-level versions from the jsDelivr CDN
+  (`+esm` bundles; transitive dependencies are resolved by jsDelivr,
+  and no SRI is applied to dynamically generated bundles), lazily,
+  only when an artist uploads (fans never load them). The app refuses
+  to upload if the server key algorithm is wrong, the fingerprint does
+  not match the served key, or — when the operator sets
+  `EXPECTED_SERVER_KEY_FINGERPRINT` in the app at deploy time — the
+  fingerprint does not match the pinned value. Unpinned, the
+  fingerprint is displayed at upload for out-of-band pinning
+  (trust-on-first-use).
+  Noble is a widely audited, dependency-light library family; pinning
+  exact versions means no silent upstream change reaches artists or
+  the server. Reviewers should verify the pinned versions and the CDN
+  paths in `app/index.html` (`loadWrapLibs`).
+
+## Review process (standing rule)
+
+**After every adjustment — even a single one — the whole package is
+reviewed start to finish before the change is considered done:** both
+contracts, the key server, the app, the docs, and the deploy kit are
+read end to end; every test suite is run; every interface is
+cross-referenced (contract ABI vs app/server calls, fee constants vs
+docs, WOTS challenge format, encryption/wrap formats, environment
+variables, deployment directions); Slither and bytecode sizes are
+re-checked. Any inconsistency found, however small, is fixed and
+reported in the same pass. No change ships on a partial check.
