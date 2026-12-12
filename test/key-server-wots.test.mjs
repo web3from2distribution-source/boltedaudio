@@ -1,0 +1,324 @@
+// Standalone key-server tests. NOT a Hardhat test:
+//   npm i ethers && node test/key-server-wots.test.mjs
+// Chain reads are mocked with the REAL BoltedAudioValueRegistry shapes:
+//   tracks(id)        -> {artist, mediaType, contentHash, description,
+//                         imageURI, sampleURI, mediaURI, price, exists}
+//   profiles(wallet)  -> {name, metadataURI, createdAt, exists}
+//   getPlaybackData   -> {allowed, trackId, mediaType, contentHash,
+//                         imageURI, mediaURI, description}
+//   getSamplePlayback -> {unlocked, mediaType, contentHash, imageURI,
+//                         sampleURI}
+//   fileTrack / ownerOf / canPlay / tokenWotsPkHash / hasHeardSample
+// The WOTS derivation/signing mirrors test/wots.test.js (w=16, Keccak-256,
+// per-token pattern, BAV-UNLOCK-v1 challenge). The fixture runs the real
+// flow: artist /upload (server encrypts) -> URIs "registered" in the mock
+// chain -> owner /play, entitled /sample.
+import assert from "node:assert";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ethers } from "ethers";
+import {
+  createRoutes, unlockChallenge, decryptBoltenc, sha256Hex, ABI
+} from "../bav-key-server.mjs";
+
+const NUM_CHAINS = 67;
+const chainStep = (x, n) => { let v = x; for (let i = 0; i < n; i++) v = ethers.keccak256(v); return v; };
+function nibbles(digestHex) {
+  const d = [];
+  for (const byte of ethers.getBytes(digestHex)) d.push(byte >> 4, byte & 0x0f);
+  let c = 0; for (const n of d) c += 15 - n;
+  d.push((c >> 8) & 0x0f, (c >> 4) & 0x0f, c & 0x0f);
+  return d;
+}
+const tokenSeed = (seed, reg, tokenId, trackId) => ethers.keccak256(ethers.solidityPacked(
+  ["string", "bytes32", "address", "uint256", "uint256", "uint256"],
+  ["BAV-WOTS-TOKEN-SK", seed, reg, tokenId, trackId, 137]));
+const secretChain = (tSeed, j) => ethers.keccak256(ethers.solidityPacked(
+  ["string", "bytes32", "uint256"], ["BAV-WOTS-TOKEN-CHAIN", tSeed, j]));
+function makeLine(seed, reg, wallet, tokenId, trackId) {
+  const tSeed = tokenSeed(seed, reg, tokenId, trackId);
+  const pk = [], challenge = unlockChallenge(reg, wallet, tokenId, trackId);
+  const d = nibbles(challenge), sig = [];
+  for (let j = 0; j < NUM_CHAINS; j++) {
+    pk.push(chainStep(secretChain(tSeed, j), 15));
+    sig.push(chainStep(secretChain(tSeed, j), d[j]));
+  }
+  return { tokenId, trackId, pkHash: ethers.keccak256(ethers.concat(pk)),
+           challenge, signature: ethers.concat(sig) };
+}
+
+// --- fixture ---
+const registry = "0x1111111111111111111111111111111111111111";
+const artist = ethers.Wallet.createRandom();
+const fan = ethers.Wallet.createRandom();       // owner of token 42
+const buyer = ethers.Wallet.createRandom();     // ex-owner test: next owner
+const stranger = ethers.Wallet.createRandom();  // never owned anything
+const fanSeed = ethers.keccak256(ethers.toUtf8Bytes("fan-content-seed"));
+const buyerSeed = ethers.keccak256(ethers.toUtf8Bytes("buyer-content-seed"));
+const master = Buffer.from("PLAINTEXT MASTER AUDIO BYTES ".repeat(64));
+const sampleClip = Buffer.from("PLAINTEXT SAMPLE CLIP ".repeat(16));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bav-key-test-"));
+
+// Mutable mock chain state, real registry tuple shapes.
+const chain = {
+  track: null, // filled after upload, as createTrack would store it
+  owner: fan.address,
+  playable: true,
+  anchored: makeLine(fanSeed, registry, fan.address, 42, 7).pkHash,
+  profiles: new Set([artist.address, fan.address, buyer.address].map(a => a.toLowerCase())),
+  heard: new Set() // `${trackId}:${wallet}` hasHeardSample records
+};
+const bav = {
+  async tracks() { return chain.track; },
+  async profiles(wallet) {
+    const exists = chain.profiles.has(String(wallet).toLowerCase());
+    return { name: exists ? "fan" : "", metadataURI: "", createdAt: exists ? 1n : 0n, exists };
+  },
+  async fileTrack(tokenId) { return Number(tokenId) === 42 ? 7n : 0n; },
+  async ownerOf() { return chain.owner; },
+  async canPlay(tokenId, wallet) {
+    return chain.playable &&
+      chain.owner.toLowerCase() === String(wallet).toLowerCase() &&
+      chain.profiles.has(String(wallet).toLowerCase());
+  },
+  async tokenWotsPkHash() { return chain.anchored; },
+  async hasHeardSample(trackId, wallet) {
+    return chain.heard.has(`${trackId}:${String(wallet).toLowerCase()}`);
+  },
+  async getPlaybackData(tokenId, wallet) {
+    const allowed = await bav.canPlay(tokenId, wallet);
+    const t = chain.track;
+    return { allowed, trackId: 7n, mediaType: t.mediaType, contentHash: t.contentHash,
+             imageURI: t.imageURI, mediaURI: allowed ? t.mediaURI : "",
+             description: t.description };
+  },
+  async getSamplePlayback(trackId, wallet) {
+    const t = chain.track;
+    const unlocked = chain.heard.has(`${trackId}:${String(wallet).toLowerCase()}`) ||
+      t.artist.toLowerCase() === String(wallet).toLowerCase();
+    return { unlocked, mediaType: t.mediaType, contentHash: t.contentHash,
+             imageURI: t.imageURI, sampleURI: unlocked ? t.sampleURI : "" };
+  }
+};
+let pinCount = 0;
+const routes = createRoutes({
+  bav, registry, dataDir,
+  pinataGateway: "https://gw.example",
+  sessionSecret: "test-session-secret",
+  pinFn: async () => `bafyTEST${++pinCount}` // mock Pinata: returns a CID
+});
+
+let nonce = 0;
+async function signed(wallet, action, id, extra = {}) {
+  const message = `BAV|${action}|${id}|${Date.now()}|n${++nonce}`;
+  return { wallet: wallet.address, message,
+           signature: await wallet.signMessage(message), ...extra };
+}
+const playBody = (wallet, wots) => signed(wallet, "play", 42, { tokenId: 42, wots });
+const sampleBody = (wallet) => signed(wallet, "sample", 7, { trackId: 7 });
+const fanLine = () => makeLine(fanSeed, registry, fan.address, 42, 7);
+
+let passed = 0;
+async function ok(name, fn) { await fn(); passed++; console.log("  ok -", name); }
+async function rejects(name, fn, pattern) {
+  await assert.rejects(fn, pattern, name);
+  passed++; console.log("  ok -", name);
+}
+
+// --- ABI sanity: real shapes, no invented fields ---
+await ok("ABI uses real registry shapes (mediaURI/sampleURI, no cid/setContentCid)", async () => {
+  const all = ABI.join("\n");
+  assert.match(all, /string sampleURI,string mediaURI/);
+  assert.match(all, /getPlaybackData\(uint256,address\) view returns \(bool allowed/);
+  assert.match(all, /hasHeardSample\(uint256,address\)/);
+  assert.match(all, /profiles\(address\)/);
+  assert.doesNotMatch(all, /\bcid\b|setContentCid|SampleHeard/);
+});
+
+// --- upload flow: server encrypts, returns URIs to register ---
+let uploaded;
+await ok("artist upload (pre-registration) encrypts and returns contentHash + URIs", async () => {
+  const out = await routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0,
+    plaintext: master.toString("base64"),
+    sample: sampleClip.toString("base64")
+  }));
+  uploaded = out.json;
+  assert.equal(uploaded.contentHash, sha256Hex(master)); // SHA-256 of PLAINTEXT
+  assert.match(uploaded.mediaURI, /^ipfs:\/\/bafyTEST\d+\?filename=0x[0-9a-f]{64}\.boltenc$/);
+  assert.match(uploaded.sampleURI, /\.sample\.boltenc$/);
+  assert.equal(uploaded.alreadyStored, false);
+  // Stored ciphertext is a .boltenc container, not the plaintext.
+  const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.boltenc`);
+  assert.equal(cipher.toString("ascii", 0, 4), "BOLT");
+  assert.ok(!cipher.includes(master.subarray(0, 32)));
+  // "Register" exactly what createTrack would store.
+  chain.track = {
+    artist: artist.address, mediaType: 0, contentHash: uploaded.contentHash,
+    description: "test track", imageURI: "", sampleURI: uploaded.sampleURI,
+    mediaURI: uploaded.mediaURI, price: 1000000n, exists: true
+  };
+});
+
+await ok("re-upload by same artist returns existing record, key not rotated", async () => {
+  const keyBefore = fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.key`, "utf8");
+  const out = await routes.upload(await signed(artist, "upload", 7, {
+    trackId: 7, plaintext: master.toString("base64")
+  }));
+  assert.equal(out.json.alreadyStored, true);
+  assert.equal(out.json.mediaURI, uploaded.mediaURI);
+  assert.equal(fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.key`, "utf8"), keyBefore);
+});
+
+await rejects("upload of different plaintext for existing track rejected (hash binding)",
+  async () => routes.upload(await signed(artist, "upload", 7, {
+    trackId: 7, plaintext: Buffer.from("swapped master").toString("base64")
+  })), /does not match on-chain contentHash/);
+
+await rejects("upload by non-artist for existing track rejected",
+  async () => routes.upload(await signed(stranger, "upload", 7, {
+    trackId: 7, plaintext: master.toString("base64")
+  })), /no on-chain profile|not this track's artist/);
+
+await rejects("same master uploaded by a different artist rejected",
+  async () => routes.upload(await signed(fan, "upload", 0, {
+    trackId: 0, plaintext: master.toString("base64")
+  })), /upload rejected/);
+
+// --- /play alignment gate ---
+await ok("valid owner + WOTS line + canPlay releases key that decrypts to the master", async () => {
+  const out = await routes.play(await playBody(fan, fanLine()));
+  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
+  assert.equal(out.json.url, `https://gw.example/ipfs/${uploaded.mediaURI.slice(7)}`);
+  assert.equal(out.json.contentHash, uploaded.contentHash);
+  assert.equal(out.json.format, "boltenc-v1");
+  assert.ok(out.json.sessionToken && out.json.expiresInSeconds === 600);
+  const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.boltenc`);
+  const plain = decryptBoltenc(cipher, Buffer.from(out.json.key, "base64"));
+  assert.deepEqual(plain, master);
+  assert.equal(sha256Hex(plain), chain.track.contentHash);
+  const s = await routes.session({ sessionToken: out.json.sessionToken });
+  assert.equal(s.json.valid, true);
+  assert.equal(s.json.scope, "play");
+});
+
+await rejects("missing WOTS line rejected (ECDSA-only request)",
+  async () => routes.play(await playBody(fan, undefined)), /unlock alignment failed/);
+
+await rejects("wrong-token WOTS signature rejected",
+  async () => routes.play(await playBody(fan, makeLine(fanSeed, registry, fan.address, 43, 7))),
+  /unlock alignment failed/);
+
+await rejects("line derived for another wallet rejected",
+  async () => routes.play(await playBody(fan, makeLine(fanSeed, registry, stranger.address, 42, 7))),
+  /unlock alignment failed/);
+
+await rejects("non-owner rejected even presenting the owner's line",
+  async () => routes.play(await playBody(stranger, fanLine())), /unlock alignment failed/);
+
+await ok("zero anchored pattern hard-fails (unanchored / cleared on transfer)", async () => {
+  const saved = chain.anchored;
+  chain.anchored = ethers.ZeroHash;
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  chain.anchored = saved;
+});
+
+await ok("canPlay false rejected (frozen / paused / no profile)", async () => {
+  chain.playable = false;
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  chain.playable = true;
+});
+
+await ok("ex-owner rejected after transfer; new owner with own line plays", async () => {
+  chain.owner = buyer.address;
+  chain.anchored = makeLine(buyerSeed, registry, buyer.address, 42, 7).pkHash;
+  // Ex-owner's copied .bolt line + fresh signature: nothing.
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  const out = await routes.play(await playBody(
+    buyer, makeLine(buyerSeed, registry, buyer.address, 42, 7)));
+  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
+  chain.owner = fan.address;
+  chain.anchored = fanLine().pkHash;
+});
+
+await ok("artist mediaURI swap after sales rejected (URI binding)", async () => {
+  const saved = chain.track.mediaURI;
+  chain.track.mediaURI = "ipfs://bafySWAPPED?filename=evil.boltenc";
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  chain.track.mediaURI = saved;
+});
+
+await ok("hash mismatch rejected: tampered stored ciphertext releases nothing", async () => {
+  const p = `${dataDir}/media/${uploaded.contentHash}.boltenc`;
+  const cipher = fs.readFileSync(p);
+  const tampered = Buffer.from(cipher);
+  tampered[30] ^= 0xff;
+  fs.writeFileSync(p, tampered);
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  fs.writeFileSync(p, cipher);
+});
+
+await ok("hash mismatch rejected: on-chain contentHash with no stored record", async () => {
+  const saved = chain.track.contentHash;
+  chain.track.contentHash = sha256Hex(Buffer.from("some other master"));
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  chain.track.contentHash = saved;
+});
+
+await ok("replayed wallet signature rejected", async () => {
+  const body = await playBody(fan, fanLine());
+  await routes.play(body);
+  await assert.rejects(() => routes.play(body), /replayed/);
+});
+
+// --- /sample entitlement gate ---
+await rejects("sample without on-chain entitlement rejected",
+  async () => routes.sample(await sampleBody(fan)), /sample alignment failed/);
+
+await rejects("sample without profile rejected even if entitled",
+  async () => {
+    chain.heard.add(`7:${stranger.address.toLowerCase()}`);
+    try { return await routes.sample(await sampleBody(stranger)); }
+    finally { chain.heard.delete(`7:${stranger.address.toLowerCase()}`); }
+  }, /sample alignment failed/);
+
+await ok("sample with hasHeardSample entitlement releases sample key", async () => {
+  chain.heard.add(`7:${fan.address.toLowerCase()}`); // hearSample paid once
+  const out = await routes.sample(await sampleBody(fan));
+  assert.equal(out.json.format, "boltenc-v1");
+  assert.match(out.json.url, /^https:\/\/gw\.example\/ipfs\/bafyTEST/);
+  const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.sample.boltenc`);
+  const plain = decryptBoltenc(cipher, Buffer.from(out.json.key, "base64"));
+  assert.deepEqual(plain, sampleClip);
+  // Once entitled, always entitled: repeat listen still releases.
+  const again = await routes.sample(await sampleBody(fan));
+  assert.equal(again.json.key, out.json.key);
+});
+
+await ok("artist hears own sample without payment record", async () => {
+  const out = await routes.sample(await sampleBody(artist));
+  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
+});
+
+await ok("tampered session token rejected", async () => {
+  const out = await routes.play(await playBody(fan, fanLine()));
+  const bad = out.json.sessionToken.slice(0, -2) + "xx";
+  await assert.rejects(() => routes.session({ sessionToken: bad }), /bad session/);
+});
+
+await ok("public ciphertext route serves .boltenc, rejects traversal", async () => {
+  const out = routes.media(`${uploaded.contentHash}.boltenc`);
+  assert.equal(out.raw.toString("ascii", 0, 4), "BOLT");
+  assert.throws(() => routes.media("../keys/x.key"), /not found/);
+  assert.throws(() => routes.media("0x1234.boltenc"), /not found/);
+});
+
+fs.rmSync(dataDir, { recursive: true, force: true });
+console.log(`\nkey-server alignment + encryption: ${passed}/${passed} passed`);

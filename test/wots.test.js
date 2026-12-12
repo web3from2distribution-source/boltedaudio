@@ -15,6 +15,10 @@ const { ethers, network } = require("hardhat");
 
 const USDC_ADDR = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359";
 const NUM_CHAINS = 67;
+const MAX_TOTAL = 100_000_000_000n; // generous maxTotal guard for legacy-path tests
+const DUMMY_PK = ethers.keccak256(ethers.toUtf8Bytes("dummy-pattern"));
+const dummyHashes = (n) => Array.from({ length: n }, (_, i) =>
+  ethers.keccak256(ethers.solidityPacked(["string", "uint256"], ["dummy-pattern", i])));
 
 function chainStep(x, steps) {
   let v = x;
@@ -124,7 +128,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("buyCopy with pkHash anchors the NFT's own pattern at mint", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1); // nextTokenId = 1
-    await expect(reg.connect(fan)["buyCopy(uint256,bytes32)"](1, pkHash))
+    await expect(reg.connect(fan).buyCopy(1, pkHash))
       .to.emit(reg, "TokenWotsAnchored").withArgs(1, fan.address, pkHash);
     expect(await reg.tokenWotsPkHash(1)).to.equal(pkHash);
     expect(await reg.tokenWotsPkHash(1)).to.equal(pkHash);
@@ -135,19 +139,18 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
       .to.equal(await reg.tokenWotsPkHash(1));
   });
 
-  it("buyCopy with zero pkHash reverts; plain buyCopy mints unanchored", async function () {
-    await expect(reg.connect(fan)["buyCopy(uint256,bytes32)"](1, ethers.ZeroHash))
+  it("buyCopy with zero pkHash reverts; unanchored form is gone", async function () {
+    await expect(reg.connect(fan).buyCopy(1, ethers.ZeroHash))
       .to.be.revertedWithCustomError(reg, "ZeroWotsPkHash");
-    await reg.connect(fan).buyCopy(1);
-    expect(await reg.tokenWotsPkHash(1)).to.equal(ethers.ZeroHash);
-    expect(await reg.tokenWotsPkHash(1)).to.equal(ethers.ZeroHash);
+    expect(reg.interface.hasFunction("buyCopy(uint256)")).to.equal(false);
+    expect(reg.interface.hasFunction("buyBatch(uint256,uint256)")).to.equal(false);
   });
 
   it("buyBatch with pkHashes anchors every copy's own pattern at mint", async function () {
     const pkHashes = [];
     for (let tokenId = 1; tokenId <= 10; tokenId++)
       pkHashes.push(tokenPkHash(seed, regAddr, tokenId, 1));
-    await reg.connect(fan)["buyBatch(uint256,uint256,bytes32[])"](1, 10, pkHashes);
+    await reg.connect(fan).buyBatch(1, 10, pkHashes, 1n);
     for (let tokenId = 1; tokenId <= 10; tokenId++)
       expect(await reg.tokenWotsPkHash(tokenId)).to.equal(pkHashes[tokenId - 1]);
     // All ten patterns are independent.
@@ -155,16 +158,16 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("buyBatch pkHashes length must match quantity; zero entries revert", async function () {
-    await expect(reg.connect(fan)["buyBatch(uint256,uint256,bytes32[])"](1, 10, [tokenPkHash(seed, regAddr, 1, 1)]))
+    await expect(reg.connect(fan).buyBatch(1, 10, [tokenPkHash(seed, regAddr, 1, 1)], 1n))
       .to.be.revertedWithCustomError(reg, "WotsArrayMismatch");
     const withZero = Array(10).fill(tokenPkHash(seed, regAddr, 1, 1));
     withZero[3] = ethers.ZeroHash;
-    await expect(reg.connect(fan)["buyBatch(uint256,uint256,bytes32[])"](1, 10, withZero))
+    await expect(reg.connect(fan).buyBatch(1, 10, withZero, 1n))
       .to.be.revertedWithCustomError(reg, "ZeroWotsPkHash");
   });
 
   it("anchorTokenWots: only current owner, nonzero, real file; auto-creates profile", async function () {
-    await reg.connect(fan).buyCopy(1); // unanchored
+    await reg.connect(fan).buyCopy(1, DUMMY_PK); // placeholder pattern, re-anchored below
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
     await expect(reg.connect(other).anchorTokenWots(1, pkHash))
       .to.be.revertedWithCustomError(reg, "NotTokenOwner");
@@ -178,7 +181,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("anchorTokenWotsBatch anchors many; mismatched arrays revert", async function () {
-    await reg.connect(fan).buyBatch(1, 10); // unanchored
+    await reg.connect(fan).buyBatch(1, 10, dummyHashes(10), 1n); // placeholder patterns
     const ids = [], hashes = [];
     for (let tokenId = 1; tokenId <= 10; tokenId++) {
       ids.push(tokenId);
@@ -193,7 +196,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("transfer clears the pattern: seller's line no longer matches the chain", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
-    await reg.connect(fan)["buyCopy(uint256,bytes32)"](1, pkHash);
+    await reg.connect(fan).buyCopy(1, pkHash);
     await expect(reg.connect(fan).transferFile(1, other.address))
       .to.emit(reg, "TokenWotsCleared").withArgs(1, fan.address, other.address);
     expect(await reg.tokenWotsPkHash(1)).to.equal(ethers.ZeroHash);
@@ -212,9 +215,9 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("buyPinned clears seller pattern; buyer re-anchors their own", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
-    await reg.connect(fan)["buyCopy(uint256,bytes32)"](1, pkHash);
+    await reg.connect(fan).buyCopy(1, pkHash);
     await reg.connect(fan).pinForSale(1, 500_000n);
-    await expect(reg.connect(other).buyPinned(1))
+    await expect(reg.connect(other).buyPinned(1, MAX_TOTAL))
       .to.emit(reg, "TokenWotsCleared").withArgs(1, fan.address, other.address);
     expect(await reg.tokenWotsPkHash(1)).to.equal(ethers.ZeroHash);
     await reg.connect(other).anchorTokenWots(1, tokenPkHash(seed2, regAddr, 1, 1));
@@ -226,7 +229,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
     const pkHashes = [];
     for (let tokenId = 1; tokenId <= 10; tokenId++)
       pkHashes.push(tokenPkHash(seed, regAddr, tokenId, 1));
-    await reg.connect(fan)["buyBatch(uint256,uint256,bytes32[])"](1, 10, pkHashes);
+    await reg.connect(fan).buyBatch(1, 10, pkHashes, 1n);
     await reg.connect(fan).transferBatch([1, 2, 3], other.address);
     for (const tokenId of [1, 2, 3])
       expect(await reg.tokenWotsPkHash(tokenId)).to.equal(ethers.ZeroHash);
@@ -234,14 +237,14 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("re-anchor with a fresh seed rotates the pattern (compromise recovery)", async function () {
-    await reg.connect(fan)["buyCopy(uint256,bytes32)"](1, tokenPkHash(seed, regAddr, 1, 1));
+    await reg.connect(fan).buyCopy(1, tokenPkHash(seed, regAddr, 1, 1));
     const fresh = tokenPkHash(seed2, regAddr, 1, 1);
     await reg.connect(fan).anchorTokenWots(1, fresh);
     expect(await reg.tokenWotsPkHash(1)).to.equal(fresh);
   });
 
   it("anchoring reverts while paused", async function () {
-    await reg.connect(fan).buyCopy(1);
+    await reg.connect(fan).buyCopy(1, DUMMY_PK);
     await reg.connect(owner).pause();
     await expect(reg.connect(fan).anchorTokenWots(1, tokenPkHash(seed, regAddr, 1, 1)))
       .to.be.revertedWithCustomError(reg, "EnforcedPause");

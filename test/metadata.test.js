@@ -3,6 +3,7 @@ const { ethers, network } = require("hardhat");
 
 const USDC_ADDR = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359";
 const MINT_FEE_PER_COPY = 10_000n;
+const DUMMY_PK = ethers.keccak256(ethers.toUtf8Bytes("dummy-pattern"));
 
 async function setup() {
   const [owner, artist, fan, fan2, treasury] = await ethers.getSigners();
@@ -30,12 +31,6 @@ function decodeTokenURI(uri) {
   return JSON.parse(
     Buffer.from(uri.slice(prefix.length), "base64").toString("utf8")
   );
-}
-
-function decodeSVG(dataUri) {
-  const prefix = "data:image/svg+xml;base64,";
-  expect(dataUri.startsWith(prefix)).to.equal(true);
-  return Buffer.from(dataUri.slice(prefix.length), "base64").toString("utf8");
 }
 
 async function createTrack(reg, artist, opts = {}) {
@@ -87,15 +82,16 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
   });
 
   describe("tokenURI — file tokens", function () {
-    it("file tokenURI uses the custom imageURI and animation_url = mediaURI", async function () {
+    it("file tokenURI uses the custom imageURI and never embeds the media URI", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
       const fileId = 1n; // first token minted in this test
       const meta = decodeTokenURI(await reg.tokenURI(fileId));
       expect(meta.name).to.equal("Range #1");
       expect(meta.description).to.equal("Range");
       expect(meta.image).to.equal("https://example.com/cover.png");
-      expect(meta.animation_url).to.equal("https://example.com/master.mp3");
+      expect(meta.animation_url).to.equal(undefined);
+      expect(JSON.stringify(meta)).to.not.include("master.mp3");
       expect(meta.attributes).to.deep.include({
         trait_type: "Role",
         value: "Media File",
@@ -114,80 +110,80 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
       });
     });
 
-    it("file tokenURI falls back to a non-blank SVG when imageURI is empty", async function () {
+    it("empty imageURI gives a blank image, still no animation_url", async function () {
       const trackId = await createTrack(reg, artist, { imageURI: "" });
-      await reg.connect(fan).buyCopy(trackId);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
       const meta = decodeTokenURI(await reg.tokenURI(1n));
-      expect(meta.image.startsWith("data:image/svg+xml;base64,")).to.equal(
-        true
-      );
-      const svg = decodeSVG(meta.image);
-      expect(svg).to.include("Range");
-      expect(svg).to.include(`Track #${trackId}`);
-      expect(svg).to.include("Edition #1");
-      expect(svg).to.include("MP3");
-      expect(svg).to.include("0x");
+      expect(meta.image).to.equal("");
+      expect(meta.animation_url).to.equal(undefined);
+      expect(meta.name).to.equal("Range #1");
+      expect(meta.attributes).to.deep.include(
+        { trait_type: "Media Type", value: "MP3" });
     });
 
-    it("file SVG shows FROZEN when the file is frozen", async function () {
-      const trackId = await createTrack(reg, artist, { imageURI: "" });
-      await reg.connect(fan).buyCopy(trackId);
-      await reg.connect(owner).freezeFile(1n);
+    it("tokenURI works for a tiny contentHash (no slice revert)", async function () {
+      const trackId = await createTrack(reg, artist, {
+        imageURI: "",
+        contentHash: ethers.zeroPadValue("0x01", 32),
+      });
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
       const meta = decodeTokenURI(await reg.tokenURI(1n));
-      const svg = decodeSVG(meta.image);
-      expect(svg).to.include("FROZEN");
       expect(meta.attributes).to.deep.include({
-        trait_type: "Frozen",
-        value: "Yes",
+        trait_type: "Content Hash",
+        value: "0x" + "0".repeat(63) + "1",
       });
     });
 
-    it("file SVG uses the right media badge for MP4 and WAV", async function () {
+    it("Frozen attribute shows Yes when the file or its track is frozen", async function () {
+      const trackId = await createTrack(reg, artist, { imageURI: "" });
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(owner).freezeFile(1n);
+      let meta = decodeTokenURI(await reg.tokenURI(1n));
+      expect(meta.attributes).to.deep.include(
+        { trait_type: "Frozen", value: "Yes" });
+      await reg.connect(owner).unfreezeFile(1n);
+      await reg.connect(owner).freezeTrack(trackId);
+      meta = decodeTokenURI(await reg.tokenURI(1n));
+      expect(meta.attributes).to.deep.include(
+        { trait_type: "Frozen", value: "Yes" });
+    });
+
+    it("media type attribute is MP4 / WAV for those tracks", async function () {
       const t1 = await createTrack(reg, artist, {
-        mediaType: 1,
-        imageURI: "",
-        description: "Clip",
+        mediaType: 1, imageURI: "", description: "Clip",
       });
       const t2 = await createTrack(reg, artist, {
-        mediaType: 2,
-        imageURI: "",
-        description: "Song",
+        mediaType: 2, imageURI: "", description: "Song",
       });
-      await reg.connect(fan).buyCopy(t1);
-      await reg.connect(fan).buyCopy(t2);
-      const svg1 = decodeSVG(decodeTokenURI(await reg.tokenURI(1n)).image);
-      const svg2 = decodeSVG(decodeTokenURI(await reg.tokenURI(2n)).image);
-      expect(svg1).to.include("MP4");
-      expect(svg2).to.include("WAV");
+      await reg.connect(fan).buyCopy(t1, DUMMY_PK);
+      await reg.connect(fan).buyCopy(t2, DUMMY_PK);
       expect(decodeTokenURI(await reg.tokenURI(1n)).attributes).to.deep.include(
-        { trait_type: "Media Type", value: "MP4" }
-      );
+        { trait_type: "Media Type", value: "MP4" });
+      expect(decodeTokenURI(await reg.tokenURI(2n)).attributes).to.deep.include(
+        { trait_type: "Media Type", value: "WAV" });
     });
   });
 
-  describe("JSON / XML escaping", function () {
+  describe("JSON escaping", function () {
     it("a description with quotes and backslashes still parses as valid JSON", async function () {
       const description = 'Say "hi" \\ test';
       const trackId = await createTrack(reg, artist, { description });
-      await reg.connect(fan).buyCopy(trackId);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
       const meta = decodeTokenURI(await reg.tokenURI(1n)); // JSON.parse must not throw
       expect(meta.description).to.equal(description);
       expect(meta.name).to.equal(`${description} #1`);
     });
 
-    it("a description with < > & is XML-escaped in the SVG fallback", async function () {
+    it("a description with < > & round-trips through JSON", async function () {
       const description = "Rock & Roll <live>";
       const trackId = await createTrack(reg, artist, {
-        description,
-        imageURI: "",
+        description, imageURI: "",
       });
-      await reg.connect(fan).buyCopy(trackId);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
       const meta = decodeTokenURI(await reg.tokenURI(1n));
-      const svg = decodeSVG(meta.image);
-      expect(svg).to.include("Rock &amp; Roll &lt;live&gt;");
-      expect(svg).to.not.include("Rock & Roll <live>");
-      // The JSON itself still round-trips the raw description.
       expect(meta.description).to.equal(description);
+      expect(meta.name).to.equal(`${description} #1`);
+      expect(meta.animation_url).to.equal(undefined);
     });
   });
 
@@ -239,7 +235,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
     let trackId, fileId;
     beforeEach(async function () {
       trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId); // auto-creates free profile
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK); // auto-creates free profile
       fileId = 1n;
     });
     it("canPlay true for owner with profile, file minted here", async function () {
