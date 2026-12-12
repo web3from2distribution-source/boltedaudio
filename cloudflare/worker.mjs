@@ -1,0 +1,709 @@
+// BAV key server — Cloudflare Worker adaptation of ../bav-key-server.mjs.
+// Same endpoints, same request/response shapes the app calls:
+//   GET  /server-key   POST /upload   POST /play   POST /sample
+//   POST /session      GET  /media/<contentHash>[.sample].boltenc
+//
+// Storage: D1 holds track records + wrapped keys + used nonces (persistent,
+// no expiry); Workers KV (binding MEDIA) holds ciphertext, served back
+// through GET /media/*. KV chosen because R2 enablement requires a
+// subscription/payment method on file, which the operator declined; KV is
+// on the Workers free plan with no card. KV values cap at 25 MiB, so
+// ciphertext is chunked (16 MiB chunks + a manifest key written last as
+// the commit point). mediaURI stays an https URL on this Worker's own
+// origin, which uriMatchesIssued binds by path exactly as the Node server
+// did. Ciphertext is useless without the key, so public serving is fine.
+// KV is eventually consistent: a just-uploaded object can take up to ~60s
+// to be readable everywhere; reads fail closed until it appears.
+//
+// Crypto preserved byte-for-byte: ML-KEM-768 + X25519 hybrid wrap
+// (BAV-KEY-WRAP-v2 labels), AES-256-GCM .boltenc v1, WOTS w=16 alignment
+// gate (wallet signature + token WOTS line vs anchored pattern + ownership
+// + canPlay), generic refusal. Artist-side encryption unchanged; this
+// Worker never receives plaintext and rejects plaintext uploads.
+//
+// Custody, honestly: SERVER_KEY_JSON and SESSION_SECRET are Worker secrets.
+// Whoever holds the server private key plus public ciphertext could unwrap
+// a track key. Cloudflare is the infrastructure landlord; the split
+// (wrapped keys in D1, ciphertext in KV, server key in secrets, offline
+// backup with the operator) limits any single compromise. Own box before
+// other artists' masters. Fail-closed: missing secrets = 500, no key
+// generation inside the Worker (generate offline, see README).
+//
+// No ethers, no Node APIs: @noble/* + WebCrypto + raw JSON-RPC eth_call,
+// so the Worker runs on the standard runtime (no nodejs_compat needed).
+
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
+import { x25519 } from "@noble/curves/ed25519.js";
+import { secp256k1 } from "@noble/curves/secp256k1.js";
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { hmac } from "@noble/hashes/hmac.js";
+
+const CHAIN_ID = 137;
+const NUM_CHAINS = 67;
+const GENERIC_PLAY = "unlock alignment failed";
+const GENERIC_SAMPLE = "sample alignment failed";
+export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
+export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
+export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
+export const BOLTENC_HEADER_LEN = 20;
+const ZERO_HASH = "0x" + "00".repeat(32);
+
+// ---- byte helpers ----
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+export const toHex = (b) => "0x" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+export const fromHex = (h) => {
+  const s = String(h).startsWith("0x") ? String(h).slice(2) : String(h);
+  if (s.length % 2 || /[^0-9a-fA-F]/.test(s)) throw new Error("bad hex");
+  return Uint8Array.from(s.match(/../g) ?? [], (x) => parseInt(x, 16));
+};
+export const b64 = (b) => btoa(String.fromCharCode(...b));
+export const fromB64 = (s) => Uint8Array.from(atob(String(s ?? "")), (c) => c.charCodeAt(0));
+const b64url = (b) => b64(b).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const fromB64url = (s) => fromB64(String(s).replaceAll("-", "+").replaceAll("_", "/"));
+const concat = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+};
+const eq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+export const sha256Hex = (buf) => toHex(sha256(buf));
+const keccakHex = (buf) => toHex(keccak_256(buf));
+const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+// ---- .boltenc v1 (shape validation only; server has no plaintext) ----
+export function isBoltencContainer(buf) {
+  return buf instanceof Uint8Array && buf.length >= BOLTENC_HEADER_LEN + 16 &&
+    dec.decode(buf.subarray(0, 4)) === "BOLT" && buf[4] === 1 && buf[5] === 0 &&
+    ((buf[6] << 8) | buf[7]) === BOLTENC_HEADER_LEN;
+}
+
+// ---- ML-KEM-768 + X25519 hybrid wrap (identical bytes to Node server) ----
+export const keyWrapLabel = (contentHash, sample) =>
+  enc.encode(`BAV-KEY-WRAP-v2|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`);
+
+function deriveKek(mlkemSS, x25519SS, serverPublicKey, label) {
+  if (x25519SS.every((x) => x === 0)) throw new Error("bad wrap");
+  return hkdf(sha256, concat(mlkemSS, x25519SS), sha256(serverPublicKey), label, 32);
+}
+
+async function aesGcmEncrypt(key, iv, aad, plain) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "AES-GCM" }, false, ["encrypt"]);
+  return new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aad }, k, plain));
+}
+async function aesGcmDecrypt(key, iv, aad, bodyWithTag) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "AES-GCM" }, false, ["decrypt"]);
+  return new Uint8Array(await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv, additionalData: aad }, k, bodyWithTag));
+}
+
+export function parseServerKeypair(json) {
+  const o = typeof json === "string" ? JSON.parse(json) : json;
+  if (!o || o.version !== 2 || o.algorithm !== WRAP_ALGORITHM)
+    throw new Error("server key is not a v2 ML-KEM-768+X25519 key");
+  const mlkemSecretKey = fromB64(o.mlkemSecretKey);
+  const x25519SecretKey = fromB64(o.x25519SecretKey);
+  if (mlkemSecretKey.length !== 2400 || x25519SecretKey.length !== 32)
+    throw new Error("server key material has wrong length");
+  const publicKey = concat(
+    ml_kem768.getPublicKey(mlkemSecretKey), x25519.getPublicKey(x25519SecretKey));
+  return { mlkemSecretKey, x25519SecretKey, publicKey };
+}
+
+export async function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+  if (serverPublicKey.length !== SERVER_PUBLIC_KEY_BYTES) throw new Error("bad server public key");
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(serverPublicKey.subarray(0, 1184));
+  const ephSecret = x25519.utils.randomSecretKey();
+  const ephPublic = x25519.getPublicKey(ephSecret);
+  const xSS = x25519.getSharedSecret(ephSecret, serverPublicKey.subarray(1184));
+  const label = keyWrapLabel(contentHash, sample);
+  const kek = deriveKek(sharedSecret, xSS, serverPublicKey, label);
+  const iv = randomBytes(12);
+  const body = await aesGcmEncrypt(kek, iv, concat(label, cipherText, ephPublic), trackKey);
+  kek.fill(0);
+  return concat(new Uint8Array([2]), cipherText, ephPublic, iv, body);
+}
+
+export async function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+  const w = wrapped;
+  if (w.length !== WRAPPED_KEY_BYTES || w[0] !== 2) throw new Error("bad wrap");
+  const mlkemCt = w.subarray(1, 1 + 1088);
+  const ephPublic = w.subarray(1 + 1088, 1 + 1088 + 32);
+  const iv = w.subarray(1 + 1088 + 32, 1 + 1088 + 32 + 12);
+  const body = w.subarray(1 + 1088 + 32 + 12);
+  const mlkemSS = ml_kem768.decapsulate(mlkemCt, serverKeypair.mlkemSecretKey);
+  const xSS = x25519.getSharedSecret(serverKeypair.x25519SecretKey, ephPublic);
+  const label = keyWrapLabel(contentHash, sample);
+  const kek = deriveKek(mlkemSS, xSS, serverKeypair.publicKey, label);
+  try {
+    return await aesGcmDecrypt(kek, iv, concat(label, mlkemCt, ephPublic), body);
+  } finally { kek.fill(0); }
+}
+
+// ---- WOTS verification (w=16, Keccak-256) ----
+function chainStep(x, steps) {
+  let v = x;
+  for (let i = 0; i < steps; i++) v = keccak_256(v);
+  return v;
+}
+function nibbles(digest) {
+  const d = [];
+  for (const byte of digest) { d.push(byte >> 4, byte & 0x0f); }
+  let checksum = 0;
+  for (const n of d) checksum += 15 - n;
+  d.push((checksum >> 8) & 0x0f, (checksum >> 4) & 0x0f, checksum & 0x0f);
+  return d;
+}
+const word = (v) => fromHex(BigInt(v).toString(16).padStart(64, "0"));
+export function unlockChallenge(registry, wallet, tokenId, trackId) {
+  return keccakHex(concat(
+    enc.encode("BAV-UNLOCK-v1"), fromHex(registry), fromHex(wallet),
+    word(tokenId), word(trackId), word(CHAIN_ID)));
+}
+export function wotsVerifyPkHash(signatureHex, challengeHex) {
+  let sig;
+  try { sig = fromHex(signatureHex); } catch { return null; }
+  if (sig.length !== NUM_CHAINS * 32) return null;
+  const d = nibbles(fromHex(challengeHex));
+  const pk = [];
+  for (let j = 0; j < NUM_CHAINS; j++)
+    pk.push(chainStep(sig.subarray(j * 32, j * 32 + 32), 15 - d[j]));
+  return keccakHex(concat(...pk));
+}
+export function verifyWotsLine({ registry, wallet, tokenId, trackId, anchoredPkHash, line }) {
+  const fail = () => { throw new Error(GENERIC_PLAY); };
+  if (!line || typeof line !== "object") fail();
+  if (String(line.tokenId) !== String(tokenId)) fail();
+  if (String(line.trackId) !== String(trackId)) fail();
+  if (!anchoredPkHash || eq(anchoredPkHash, ZERO_HASH)) fail();
+  if (line.pkHash && !eq(line.pkHash, anchoredPkHash)) fail();
+  const challenge = unlockChallenge(registry, wallet, tokenId, trackId);
+  if (line.challenge && !eq(line.challenge, challenge)) fail();
+  const recovered = wotsVerifyPkHash(line.signature, challenge);
+  if (!recovered || !eq(recovered, anchoredPkHash)) fail();
+}
+
+// ---- EIP-191 wallet signature recovery ----
+export function recoverSigner(message, signatureHex) {
+  const msg = enc.encode(message);
+  const prefix = enc.encode(`\x19Ethereum Signed Message:\n${msg.length}`);
+  const hash = keccak_256(concat(prefix, msg));
+  const sig = fromHex(signatureHex);
+  if (sig.length !== 65) throw new Error("bad signature");
+  const v = sig[64];
+  const recovery = v >= 27 ? v - 27 : v;
+  if (recovery !== 0 && recovery !== 1) throw new Error("bad signature");
+  // noble-curves 2.5 "recovered" format: recovery byte first, then r||s.
+  const recovered = concat(new Uint8Array([recovery]), sig.subarray(0, 64));
+  const pubCompressed = secp256k1.recoverPublicKey(recovered, hash,
+    { prehash: false, format: "recovered" });
+  const pub = secp256k1.Point.fromBytes(pubCompressed).toBytes(false);
+  return toHex(keccak_256(pub.subarray(1)).subarray(12));
+}
+
+// ---- URI binding (identical semantics to Node server) ----
+export function resolveUri(uri, pinataGateway = "https://gateway.pinata.cloud") {
+  if (typeof uri !== "string") return uri;
+  if (uri.startsWith("ipfs://"))
+    return `${pinataGateway.replace(/\/$/, "")}/ipfs/${uri.slice("ipfs://".length)}`;
+  return uri;
+}
+export function uriMatchesIssued(onChainUri, issuedUri) {
+  if (!issuedUri) return true;
+  if (!onChainUri) return false;
+  const cidOf = (u) => {
+    const m = String(u).match(/(?:ipfs:\/\/|\/ipfs\/)([A-Za-z0-9]+)/);
+    return m ? m[1] : null;
+  };
+  const [a, b] = [cidOf(onChainUri), cidOf(issuedUri)];
+  if (a || b) return !!a && a === b;
+  const pathOf = (u) => {
+    try { return new URL(u).pathname; } catch { return String(u).split("?")[0]; }
+  };
+  return pathOf(onChainUri) === pathOf(issuedUri);
+}
+
+// ---- Registry reads via raw JSON-RPC eth_call (real ABI, same as Node) ----
+const SELECTORS = {};
+for (const sig of [
+  "tracks(uint256)", "profiles(address)", "fileTrack(uint256)",
+  "ownerOf(uint256)", "canPlay(uint256,address)", "tokenWotsPkHash(uint256)",
+  "hasHeardSample(uint256,address)", "getPlaybackData(uint256,address)",
+  "getSamplePlayback(uint256,address)"
+]) SELECTORS[sig] = toHex(keccak_256(enc.encode(sig)).subarray(0, 4));
+
+const encUint = (v) => BigInt(v).toString(16).padStart(64, "0");
+const encAddr = (a) => String(a).toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+function decodeWords(hex) {
+  const b = fromHex(hex);
+  const words = [];
+  for (let i = 0; i + 32 <= b.length; i += 32) words.push(b.subarray(i, i + 32));
+  return { b, words };
+}
+const asUint = (w) => BigInt(toHex(w));
+const asBool = (w) => asUint(w) !== 0n;
+const asAddr = (w) => toHex(w.subarray(12));
+const asHash = (w) => toHex(w);
+function asString(b, w) {
+  const off = Number(asUint(w));
+  const len = Number(BigInt(toHex(b.subarray(off, off + 32))));
+  return dec.decode(b.subarray(off + 32, off + 32 + len));
+}
+
+export function createChain({ rpcUrl, registry, fetchFn = fetch }) {
+  async function call(sig, argsHex) {
+    const r = await fetchFn(rpcUrl, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "eth_call",
+        params: [{ to: registry, data: SELECTORS[sig] + argsHex }, "latest"]
+      })
+    });
+    if (!r.ok) throw new Error("rpc failed");
+    const out = await r.json();
+    if (!out.result || out.result === "0x") throw new Error("rpc revert");
+    return decodeWords(out.result);
+  }
+  return {
+    async tracks(id) {
+      const { b, words: w } = await call("tracks(uint256)", encUint(id));
+      return { artist: asAddr(w[0]), mediaType: Number(asUint(w[1])),
+        contentHash: asHash(w[2]), description: asString(b, w[3]),
+        imageURI: asString(b, w[4]), sampleURI: asString(b, w[5]),
+        mediaURI: asString(b, w[6]), price: asUint(w[7]), exists: asBool(w[8]) };
+    },
+    async profiles(addr) {
+      const { b, words: w } = await call("profiles(address)", encAddr(addr));
+      return { name: asString(b, w[0]), metadataURI: asString(b, w[1]),
+        createdAt: asUint(w[2]), exists: asBool(w[3]) };
+    },
+    async fileTrack(id) {
+      const { words: w } = await call("fileTrack(uint256)", encUint(id));
+      return asUint(w[0]);
+    },
+    async ownerOf(id) {
+      const { words: w } = await call("ownerOf(uint256)", encUint(id));
+      return asAddr(w[0]);
+    },
+    async canPlay(id, addr) {
+      const { words: w } = await call("canPlay(uint256,address)", encUint(id) + encAddr(addr));
+      return asBool(w[0]);
+    },
+    async tokenWotsPkHash(id) {
+      const { words: w } = await call("tokenWotsPkHash(uint256)", encUint(id));
+      return asHash(w[0]);
+    },
+    async hasHeardSample(id, addr) {
+      const { words: w } = await call("hasHeardSample(uint256,address)", encUint(id) + encAddr(addr));
+      return asBool(w[0]);
+    },
+    async getPlaybackData(id, addr) {
+      const { b, words: w } = await call("getPlaybackData(uint256,address)", encUint(id) + encAddr(addr));
+      return { allowed: asBool(w[0]), trackId: asUint(w[1]),
+        mediaType: Number(asUint(w[2])), contentHash: asHash(w[3]),
+        imageURI: asString(b, w[4]), mediaURI: asString(b, w[5]),
+        description: asString(b, w[6]) };
+    },
+    async getSamplePlayback(id, addr) {
+      const { b, words: w } = await call("getSamplePlayback(uint256,address)", encUint(id) + encAddr(addr));
+      return { unlocked: asBool(w[0]), mediaType: Number(asUint(w[1])),
+        contentHash: asHash(w[2]), imageURI: asString(b, w[3]),
+        sampleURI: asString(b, w[4]) };
+    }
+  };
+}
+
+// ---- KV ciphertext store (chunked; manifest written last) ----
+export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
+const manifestKey = (name) => `${name}#manifest`;
+const chunkKey = (name, i) => `${name}#${i}`;
+
+export async function kvPutCipher(media, name, cipher, sha256, chunkBytes = KV_CHUNK_BYTES) {
+  const existing = await media.get(manifestKey(name), "json").catch(() => null);
+  if (existing && existing.sha256 === sha256 && existing.bytes === cipher.length)
+    return existing; // idempotent re-upload; never rewrite identical bytes
+  const chunks = Math.max(1, Math.ceil(cipher.length / chunkBytes));
+  for (let i = 0; i < chunks; i++)
+    await media.put(chunkKey(name, i), cipher.subarray(i * chunkBytes, (i + 1) * chunkBytes));
+  const manifest = { v: 1, chunks, bytes: cipher.length, sha256 };
+  await media.put(manifestKey(name), JSON.stringify(manifest));
+  return manifest;
+}
+
+export async function kvGetCipher(media, name) {
+  const manifest = await media.get(manifestKey(name), "json").catch(() => null);
+  if (!manifest || manifest.v !== 1 || !Number.isInteger(manifest.chunks) ||
+      manifest.chunks < 1 || !Number.isInteger(manifest.bytes) || manifest.bytes < 1)
+    return null;
+  const parts = [];
+  let total = 0;
+  for (let i = 0; i < manifest.chunks; i++) {
+    const buf = await media.get(chunkKey(name, i), "arrayBuffer");
+    if (!buf) return null; // missing chunk: fail closed, never serve partial
+    const part = new Uint8Array(buf);
+    parts.push(part); total += part.length;
+  }
+  if (total !== manifest.bytes) return null;
+  const out = concat(...parts);
+  if (manifest.sha256 && !eq(sha256Hex(out), manifest.sha256)) return null;
+  return out;
+}
+
+// ---- Routes (storage: D1 records/wrapped keys/nonces, KV ciphertext) ----
+// deps injectable for tests: { bav, registry, db, media, publicBaseUrl,
+//   sessionSecret, sessionTtlSeconds, maxUploadBytes, serverKeyJson,
+//   pinataGateway }
+export function createRoutes({
+  bav, registry, db, media, bucket, publicBaseUrl = "",
+  sessionSecret, sessionTtlSeconds = 600, maxUploadBytes = 100e6,
+  serverKeyJson, pinataGateway = "https://gateway.pinata.cloud",
+  mediaChunkBytes = KV_CHUNK_BYTES
+}) {
+  media = media ?? bucket; // `bucket` accepted as legacy alias for MEDIA
+  if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
+  if (!sessionSecret) throw new Error("SESSION_SECRET secret not set (fail-closed)");
+  if (!db) throw new Error("DB (D1) binding not set (fail-closed)");
+  if (!media) throw new Error("MEDIA (KV) binding not set (fail-closed)");
+  const serverKeypair = parseServerKeypair(serverKeyJson);
+  const serverPublicKey = serverKeypair.publicKey;
+  const mediaName = (h, sample) => sample ? `${h}.sample.boltenc` : `${h}.boltenc`;
+
+  async function readRecord(h) {
+    const row = await db.prepare("SELECT * FROM records WHERE content_hash = ?")
+      .bind(h).first();
+    if (!row) return null;
+    return {
+      contentHash: row.content_hash, artist: row.artist,
+      mediaURI: row.media_uri, ciphertextHash: row.ciphertext_hash,
+      keyHash: row.key_hash, wrappedKey: row.wrapped_key,
+      sampleURI: row.sample_uri, sampleHash: row.sample_hash,
+      sampleCiphertextHash: row.sample_ciphertext_hash,
+      sampleKeyHash: row.sample_key_hash, sampleWrappedKey: row.sample_wrapped_key,
+      createdAt: row.created_at
+    };
+  }
+
+  async function verify(b, action, id) {
+    const [tag, act, mid, ts, nonce] = String(b?.message ?? "").split("|");
+    if (tag !== "BAV" || act !== action || mid !== String(id) || !nonce || !b.wallet || !b.signature)
+      throw new Error("bad message");
+    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 60_000)
+      throw new Error("stale request");
+    let signer;
+    try { signer = recoverSigner(b.message, b.signature); }
+    catch { throw new Error("bad signature"); }
+    if (!eq(signer, b.wallet)) throw new Error("bad signature");
+    // Single-use nonce in D1: primary-key insert fails on replay, across
+    // every Worker instance (stronger than the Node server's memory set).
+    try {
+      await db.prepare("INSERT INTO nonces (nonce, expires_at) VALUES (?, ?)")
+        .bind(nonce, Date.now() + 120_000).run();
+    } catch { throw new Error("replayed request"); }
+  }
+
+  function makeSession(scope, wallet, id) {
+    const exp = Math.floor(Date.now() / 1000) + sessionTtlSeconds;
+    const payload = b64url(enc.encode(JSON.stringify({
+      scope, wallet: String(wallet).toLowerCase(), id: String(id),
+      exp, jti: toHex(randomBytes(8)).slice(2)
+    })));
+    const sig = b64url(hmac(sha256, enc.encode(sessionSecret), enc.encode(payload)));
+    return { sessionToken: `${payload}.${sig}`,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      expiresInSeconds: sessionTtlSeconds };
+  }
+
+  function verifySession(token) {
+    const [payload, sig] = String(token ?? "").split(".");
+    if (!payload || !sig) throw new Error("bad session");
+    const want = b64url(hmac(sha256, enc.encode(sessionSecret), enc.encode(payload)));
+    const [a, b] = [enc.encode(sig), enc.encode(want)];
+    if (a.length !== b.length) throw new Error("bad session");
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    if (diff !== 0) throw new Error("bad session");
+    const claims = JSON.parse(dec.decode(fromB64url(payload)));
+    if (claims.exp <= Math.floor(Date.now() / 1000)) throw new Error("session expired");
+    return claims;
+  }
+
+  async function releaseKey(contentHash, record, sample) {
+    const cipher = await kvGetCipher(media, mediaName(contentHash, sample));
+    if (!cipher) throw new Error("ciphertext unavailable");
+    const want = sample ? record.sampleCiphertextHash : record.ciphertextHash;
+    if (want && !eq(sha256Hex(cipher), want)) throw new Error("ciphertext mismatch");
+    const wrappedB64 = sample ? record.sampleWrappedKey : record.wrappedKey;
+    if (!wrappedB64) throw new Error("no stored key");
+    const key = await unwrapTrackKey(serverKeypair, fromB64(wrappedB64), contentHash, sample);
+    if (key.length !== 32) throw new Error("bad stored key");
+    const wantKeyHash = sample ? record.sampleKeyHash : record.keyHash;
+    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) throw new Error("key mismatch");
+    return b64(key);
+  }
+
+  async function validateCipherPart(part, plainHash, label, labelHash = plainHash) {
+    if (!part || typeof part !== "object") throw new Error(`${label} ciphertext required`);
+    if (part.plaintext !== undefined)
+      throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+    let cipher;
+    try { cipher = fromB64(part.ciphertext); } catch { cipher = new Uint8Array(0); }
+    if (!isBoltencContainer(cipher))
+      throw new Error(`${label} is not a .boltenc v1 container — encrypt in the app before upload`);
+    if (cipher.length > maxUploadBytes + 36)
+      throw new Error(`${label} is over ${Math.floor(maxUploadBytes / 1e6)} MB (upload limit)`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(plainHash ?? ""))
+      throw new Error(`${label} plaintext hash (0x + 64 hex) required`);
+    const ciphertextHash = sha256Hex(cipher);
+    if (!eq(part.ciphertextHash ?? "", ciphertextHash))
+      throw new Error(`${label} ciphertextHash does not match the uploaded ciphertext`);
+    let wrapped;
+    try { wrapped = fromB64(part.wrappedKey); } catch { wrapped = new Uint8Array(0); }
+    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+      throw new Error(`${label} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM}); RSA wraps are rejected`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(part.keyHash ?? ""))
+      throw new Error(`${label} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
+    let unwrapped;
+    try {
+      unwrapped = await unwrapTrackKey(serverKeypair, wrapped, labelHash, label === "sample");
+    } catch {
+      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`);
+    }
+    const wrapOk = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
+    unwrapped.fill(0);
+    if (!wrapOk) throw new Error(`${label} wrappedKey does not match keyHash`);
+    return { cipher, ciphertextHash, wrapped, keyHash: String(part.keyHash).toLowerCase() };
+  }
+
+  return {
+    serverKey() {
+      return { json: {
+        algorithm: WRAP_ALGORITHM,
+        publicKey: b64(serverPublicKey),
+        fingerprint: sha256Hex(serverPublicKey),
+        wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
+      } };
+    },
+
+    async upload(b) {
+      const trackId = b.trackId ?? 0;
+      await verify(b, "upload", trackId);
+      if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
+          (b.sample && typeof b.sample === "string"))
+        throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      const master = await validateCipherPart(b, contentHash, "master");
+      const sample = b.sample
+        ? { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
+            sampleHash: String(b.sample.sampleHash).toLowerCase() }
+        : null;
+
+      const profile = await bav.profiles(b.wallet);
+      if (!profile.exists) throw new Error("no on-chain profile for this wallet");
+
+      if (Number(trackId) !== 0) {
+        const t = await bav.tracks(trackId);
+        if (!t.exists || !eq(t.artist, b.wallet)) throw new Error("not this track's artist");
+        if (!eq(t.contentHash, contentHash))
+          throw new Error("contentHash does not match on-chain contentHash");
+      }
+
+      let record = await readRecord(contentHash);
+      if (record && !eq(record.artist, b.wallet))
+        throw new Error("upload rejected");
+      const alreadyStored = !!record;
+      const base = publicBaseUrl.replace(/\/$/, "");
+
+      if (!record) {
+        // Ciphertext to KV first (manifest last); D1 record insert is the
+        // commit point. If the insert races a duplicate, the existing
+        // record wins (key never rotates — copies already sold must stay
+        // decryptable).
+        await kvPutCipher(media, mediaName(contentHash, false),
+          master.cipher, master.ciphertextHash, mediaChunkBytes);
+        const mediaURI = `${base}/media/${mediaName(contentHash, false)}`;
+        await db.prepare(
+          `INSERT OR IGNORE INTO records
+           (content_hash, artist, media_uri, ciphertext_hash, key_hash,
+            wrapped_key, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .bind(contentHash, String(b.wallet).toLowerCase(), mediaURI,
+            master.ciphertextHash, master.keyHash, b64(master.wrapped),
+            new Date().toISOString()).run();
+        record = await readRecord(contentHash);
+        if (!record || !eq(record.artist, b.wallet)) throw new Error("upload rejected");
+      }
+      if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
+        await kvPutCipher(media, mediaName(contentHash, true),
+          sample.cipher, sample.ciphertextHash, mediaChunkBytes);
+        const sampleURI = `${base}/media/${mediaName(contentHash, true)}`;
+        await db.prepare(
+          `UPDATE records SET sample_uri = ?, sample_hash = ?,
+             sample_ciphertext_hash = ?, sample_key_hash = ?,
+             sample_wrapped_key = ? WHERE content_hash = ?`)
+          .bind(sampleURI, sample.sampleHash, sample.ciphertextHash,
+            sample.keyHash, b64(sample.wrapped), contentHash).run();
+        record = await readRecord(contentHash);
+      }
+      return { json: {
+        contentHash,
+        mediaURI: record.mediaURI,
+        sampleURI: record.sampleURI,
+        sampleHash: record.sampleHash,
+        alreadyStored,
+        nextStep: Number(trackId) === 0
+          ? "register with createTrack(mediaType, contentHash, description, imageURI, sampleURI, mediaURI, price)"
+          : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)"
+      } };
+    },
+
+    async play(b) {
+      await verify(b, "play", b.tokenId);
+      const fail = () => { throw new Error(GENERIC_PLAY); };
+      if (!b.wots) fail();
+      let data, owner, playable, anchoredPkHash, trackId;
+      try {
+        [data, owner, playable, anchoredPkHash, trackId] = await Promise.all([
+          bav.getPlaybackData(b.tokenId, b.wallet),
+          bav.ownerOf(b.tokenId),
+          bav.canPlay(b.tokenId, b.wallet),
+          bav.tokenWotsPkHash(b.tokenId),
+          bav.fileTrack(b.tokenId)
+        ]);
+      } catch { fail(); }
+      if (!trackId || String(trackId) === "0" || String(data.trackId) !== String(trackId)) fail();
+      if (!data.allowed || !playable || !eq(owner, b.wallet)) fail();
+      if (!data.mediaURI || !data.contentHash || eq(data.contentHash, ZERO_HASH)) fail();
+      verifyWotsLine({
+        registry, wallet: b.wallet, tokenId: b.tokenId,
+        trackId, anchoredPkHash, line: b.wots
+      });
+      const contentHash = String(data.contentHash).toLowerCase();
+      const record = await readRecord(contentHash);
+      if (!record || !eq(record.contentHash, contentHash)) fail();
+      let track;
+      try { track = await bav.tracks(trackId); } catch { fail(); }
+      if (!track.exists || !eq(track.artist, record.artist)) fail();
+      if (!eq(track.contentHash, contentHash)) fail();
+      if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
+      let key;
+      try { key = await releaseKey(contentHash, record, false); }
+      catch { fail(); }
+      return { json: {
+        key,
+        url: resolveUri(data.mediaURI, pinataGateway),
+        mediaURI: data.mediaURI,
+        contentHash,
+        trackId: Number(trackId),
+        tokenId: Number(b.tokenId),
+        mediaType: Number(data.mediaType),
+        format: "boltenc-v1",
+        ...makeSession("play", b.wallet, b.tokenId)
+      } };
+    },
+
+    async sample(b) {
+      await verify(b, "sample", b.trackId);
+      const fail = () => { throw new Error(GENERIC_SAMPLE); };
+      let t, profile, heard, playback;
+      try {
+        [t, profile, heard, playback] = await Promise.all([
+          bav.tracks(b.trackId),
+          bav.profiles(b.wallet),
+          bav.hasHeardSample(b.trackId, b.wallet),
+          bav.getSamplePlayback(b.trackId, b.wallet)
+        ]);
+      } catch { fail(); }
+      if (!t.exists || !profile.exists) fail();
+      const entitled = heard || eq(t.artist, b.wallet);
+      if (!entitled || !playback.unlocked || !playback.sampleURI) fail();
+      if (!eq(playback.contentHash, t.contentHash)) fail();
+
+      const contentHash = String(t.contentHash).toLowerCase();
+      const record = await readRecord(contentHash);
+      let key = null;
+      if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI) fail();
+      if (record?.sampleURI && /\.boltenc($|\?)/i.test(playback.sampleURI)) {
+        if (!eq(t.artist, record.artist)) fail();
+        if (!uriMatchesIssued(playback.sampleURI, record.sampleURI)) fail();
+        try { key = await releaseKey(contentHash, record, true); }
+        catch { fail(); }
+      }
+      return { json: {
+        key,
+        url: resolveUri(playback.sampleURI, pinataGateway),
+        sampleURI: playback.sampleURI,
+        trackId: Number(b.trackId),
+        mediaType: Number(playback.mediaType),
+        contentHash,
+        sampleHash: record?.sampleHash ?? null,
+        format: key ? "boltenc-v1" : "plain",
+        ...makeSession("sample", b.wallet, b.trackId)
+      } };
+    },
+
+    async session(b) {
+      const claims = verifySession(b.sessionToken);
+      return { json: {
+        valid: true, scope: claims.scope, wallet: claims.wallet, id: claims.id,
+        expiresAt: new Date(claims.exp * 1000).toISOString()
+      } };
+    },
+
+    async media(name) {
+      const m = String(name).match(/^(0x[0-9a-fA-F]{64})(\.sample)?\.boltenc$/);
+      if (!m) throw new Error("not found");
+      const raw = await kvGetCipher(media, mediaName(m[1].toLowerCase(), !!m[2]));
+      if (!raw) throw new Error("not found");
+      return { raw, type: "application/octet-stream" };
+    }
+  };
+}
+
+// ---- Worker entry ----
+export default {
+  async fetch(request, env) {
+    const cors = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
+    };
+    const end = (code, body, type = "text/plain") =>
+      new Response(body, { status: code, headers: { ...cors, "Content-Type": type } });
+    try {
+      if (request.method === "OPTIONS")
+        return new Response(null, { status: 204, headers: cors });
+      const url = new URL(request.url);
+      const routes = createRoutes({
+        bav: createChain({ rpcUrl: env.RPC_URL, registry: env.BAV_ADDRESS }),
+        registry: env.BAV_ADDRESS,
+        db: env.DB, media: env.MEDIA,
+        publicBaseUrl: env.PUBLIC_BASE_URL || url.origin,
+        sessionSecret: env.SESSION_SECRET,
+        sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS || 600),
+        maxUploadBytes: Number(env.MAX_UPLOAD_BYTES || 100e6),
+        serverKeyJson: env.SERVER_KEY_JSON,
+        pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud"
+      });
+      if (request.method === "GET" && url.pathname === "/server-key")
+        return end(200, JSON.stringify(routes.serverKey().json), "application/json");
+      if (request.method === "GET" && url.pathname.startsWith("/media/")) {
+        const out = await routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
+        return end(200, out.raw, out.type);
+      }
+      const name = url.pathname.slice(1);
+      if (request.method !== "POST" || !routes[name] || name === "media" || name === "serverKey")
+        return end(404, "not found");
+      const body = await request.json();
+      const out = await routes[name](body);
+      return out.json
+        ? end(200, JSON.stringify(out.json), "application/json")
+        : end(200, out.raw, out.type);
+    } catch (e) {
+      return end(400, e.message || "error");
+    }
+  }
+};

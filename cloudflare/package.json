@@ -1,0 +1,20 @@
+{
+  "dependencies": {
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.8.0"
+  },
+  "description": "Bolted Audio key server as a Cloudflare Worker (D1 + KV, no R2).",
+  "devDependencies": {
+    "wrangler": "^4.0.0",
+    "esbuild": "^0.25.0"
+  },
+  "name": "bav-key-server-cloudflare",
+  "private": true,
+  "scripts": {
+    "keygen": "node keygen.mjs",
+    "test": "node test/worker.test.mjs",
+    "bundle": "npx esbuild worker.mjs --bundle --format=esm --platform=neutral --outfile=worker.bundled.mjs"
+  },
+  "type": "module"
+}

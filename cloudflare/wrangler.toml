@@ -1,0 +1,30 @@
+name = "bav-key-server"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+# Standard runtime only: no nodejs_compat flag needed (@noble + WebCrypto).
+# No R2: operator declined the R2 subscription/payment method. Ciphertext
+# lives chunked in Workers KV (binding MEDIA), records/wrapped keys in D1.
+
+[vars]
+RPC_URL = "https://polygon-bor-rpc.publicnode.com"
+BAV_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd"
+SESSION_TTL_SECONDS = "600"
+MAX_UPLOAD_BYTES = "70000000"
+# PUBLIC_BASE_URL = "https://bav-key-server.<account>.workers.dev"  # optional; defaults to request origin
+# PINATA_GATEWAY = "https://gateway.pinata.cloud"                 # only for legacy ipfs:// URIs
+
+# Secrets (never in this file): wrangler secret put SERVER_KEY_JSON
+#                               wrangler secret put SESSION_SECRET
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bav-key-server"
+database_id = "444b1647-26de-4b02-8e8e-734c1b7981d2"
+
+[[kv_namespaces]]
+binding = "MEDIA"
+# Create namespace "bav-media" (dashboard: Storage & Databases > KV, or
+# `npx wrangler kv namespace create bav-media`) and paste its id here
+# before Git-integration/wrangler deploy. Dashboard binding can also be
+# attached manually under Worker > Settings > Bindings.
+id = "eaaf719705bb48fdb43ed2fca5d3a424"
