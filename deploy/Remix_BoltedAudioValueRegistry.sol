@@ -1,18 +1,18 @@
 // BoltedAudioValueRegistry — flattened single file for Remix (copy/paste or import from GitHub).
 // Source: contracts/BoltedAudioValueRegistry.sol + OpenZeppelin dependencies inlined.
-// Compiler: solc 0.8.24, EVM cancun, viaIR ON, optimizer ON 200 runs.
+// Compiler: solc 0.8.24 (pinned), EVM cancun, viaIR ON, optimizer ON 200 runs.
 // Deploy on Polygon mainnet (chain 137). constructor arg: treasury_ (address).
-// See deploy/DEPLOYMENT-DIRECTIONS.md. Test beta; unaudited.
-// Sources flattened with hardhat v2.30.0 https://hardhat.org
+// Deployed size 22,334 bytes (limit 24,576). See deploy/DEPLOYMENT-DIRECTIONS.md.
+// Test beta; unaudited; deployment-ready pending final review, not yet deployed.
 
 // SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
 
 // File @openzeppelin/contracts/utils/Context.sol@v5.6.1
 
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.0.1) (utils/Context.sol)
 
-pragma solidity 0.8.24;
 
 /**
  * @dev Provides information about the current execution context, including the
@@ -5344,8 +5344,9 @@ abstract contract ReentrancyGuard {
 ///         on top of the artist's copy price. Sending costs $0.02 on
 ///         top of transaction (gas) fees, split $0.01 treasury / $0.01
 ///         artist; if the sender IS the artist, the send fee is only
-///         $0.01 (treasury cent only). Pin or unpin on the sales page
-///         $0.01. Sample $0.01 to the artist, once per wallet per
+///         $0.01 (treasury cent only). Pinning on the sales page costs
+///         $0.01; unpinning is FREE, so a seller can always pull a
+///         listing. Sample $0.01 to the artist, once per wallet per
 ///         track. Profile creation and track creation are free.
 ///
 ///         Bolted Audio is the first music industry release under the
@@ -5358,8 +5359,15 @@ abstract contract ReentrancyGuard {
 ///      move through registry transfer functions (transfer fee + artist
 ///      share); sending is owner's decision alone, no permit for NFT sends.
 ///      Pin/lock semantics: pinForSale locks a copy onto the sales page
-///      at a price (buyable via buyPinned); unpinFromSale unlocks/removes
-///      it. Each pin/unpin action charges $0.01 USDC to treasury.
+///      at a price (buyable via buyPinned) for $0.01 USDC to treasury;
+///      unpinFromSale unlocks/removes it for FREE. Pinned buys carry a
+///      buyer-set maxTotal price guard: settlement reverts if the total
+///      buyer charge (price + send fee) exceeds it, so a seller cannot
+///      unpin/re-pin higher between quote and execution. Track-level
+///      takedown: freezeTrack blocks minting, pinning, pinned sales,
+///      samples, and playback for a whole track; holders may still
+///      transfer or unpin to exit. tokenURI never embeds the media URI
+///      (no animation_url); image is the cover-art URI, possibly empty.
 ///      Chain state is public; production streaming uses encrypted
 ///      masters (mediaURI points at the encrypted payload; contentHash
 ///      is the SHA-256 of the plaintext master). Each NFT carries its
@@ -5372,6 +5380,13 @@ abstract contract ReentrancyGuard {
 ///      signature to verify against the token's anchored pattern AND
 ///      ownerOf + canPlay to pass (docs/wots-content-unlock.md). The
 ///      contract anchors public patterns only, never secrets.
+/// @notice The slice of BoltedCommissionCampaigns the registry checks
+///         when wiring the commission router: the router must point
+///         back at THIS registry.
+interface IBoltedCampaignsRouter {
+    function registry() external view returns (address);
+}
+
 contract BoltedAudioValueRegistry is
     ERC721,
     ERC721Enumerable,
@@ -5381,7 +5396,6 @@ contract BoltedAudioValueRegistry is
 {
     using SafeERC20 for IERC20;
     using Strings for uint256;
-    using Strings for address;
 
     // --- Money (USDC, 6 decimals) ---------------------------------------
     IERC20 public immutable USDC =
@@ -5389,7 +5403,7 @@ contract BoltedAudioValueRegistry is
     uint256 public constant MINT_FEE_PER_COPY = 10_000; // $0.01 per copy created
     uint256 public constant MIN_BATCH_SIZE = 10;
     uint256 public constant BATCH_SIZE = 100; // max copies per batch mint / batch send
-    uint256 public constant PIN_FEE = 10_000; // $0.01 pin or unpin
+    uint256 public constant PIN_FEE = 10_000; // $0.01 to pin (unpin is free)
     uint256 public constant SAMPLE_FEE = 10_000; // $0.01 once per wallet per track, to artist
     uint256 public constant TRANSFER_FEE = 20_000; // $0.02 send fee (on top of gas)
     uint256 public constant ARTIST_SHARE = 10_000; // $0.01
@@ -5410,7 +5424,7 @@ contract BoltedAudioValueRegistry is
     // can never be repointed, so no one — owner included — can redirect
     // seller proceeds later. address(0) = campaigns not wired; plain
     // buyPinned is unaffected either way.
-    address private _commissionRouter;
+    address public commissionRouter;
 
     uint256 public nextTokenId = 1; // 0 means "none"
     uint256 public nextTrackId = 1; // 0 means "none"
@@ -5420,7 +5434,7 @@ contract BoltedAudioValueRegistry is
         uint8 mediaType; // 0 = mp3, 1 = mp4, 2 = wav
         bytes32 contentHash; // immutable non-zero SHA-256 of master media
         string description; // 1..200 UTF-8 bytes
-        string imageURI; // ipfs:// or https:// cover art, <= 512 bytes ("" = SVG fallback)
+        string imageURI; // ipfs:// or https:// cover art, <= 512 bytes ("" = blank image)
         string sampleURI; // ipfs:// or https:// preview audio/video, <= 512 bytes
         string mediaURI; // ipfs:// or https:// (or encrypted payload URL) master, <= 512 bytes
         uint256 price; // artist's own per-copy price, USDC units (0 = free)
@@ -5444,6 +5458,7 @@ contract BoltedAudioValueRegistry is
     mapping(uint256 => Listing) public listings;
     mapping(uint256 => uint256) public fileTrack; // file tokenId -> trackId
     mapping(uint256 => bool) public frozen; // file tokenId -> frozen by owner
+    mapping(uint256 => bool) public trackFrozen; // trackId -> frozen (takedown) by owner
     mapping(address => Profile) public profiles; // wallet -> free profile (1 per wallet)
     uint256 public profileCount;
     // Token -> that NFT's OWN independent WOTS pattern: the WOTS
@@ -5491,6 +5506,12 @@ contract BoltedAudioValueRegistry is
     error WotsArrayMismatch();
     error NotCommissionRouter();
     error CommissionTooLarge();
+    error InvalidCommissionRouter(address router);
+    error CommissionRouterAlreadySet();
+    error TrackIsFrozen(uint256 trackId);
+    error TotalExceedsMax(uint256 total, uint256 maxTotal);
+    error ExpectedTokenIdMismatch(uint256 expected, uint256 actual);
+    error RenounceDisabled();
 
     // --- Events ---------------------------------------------------------
     event ProfileCreated(address indexed wallet);
@@ -5546,12 +5567,15 @@ contract BoltedAudioValueRegistry is
     );
     event FileFrozen(uint256 indexed tokenId);
     event FileUnfrozen(uint256 indexed tokenId);
+    event TrackFrozen(uint256 indexed trackId);
+    event TrackUnfrozen(uint256 indexed trackId);
+    event CommissionRouterSet(address indexed router);
     /// @notice Fee transparency (Stork Wallet gas-amount strategy): every
     ///         fee-bearing action emits exactly where every cent went.
     ///         artistAmount + sellerAmount + treasuryAmount == total.
     event FeeBreakdown(
         address indexed payer,
-        bytes32 indexed action, // "mint","batchMint","transfer","batchTransfer","pin","unpin","buyPinned","sample"
+        bytes32 indexed action, // "mint","batchMint","transfer","batchTransfer","pin","buyPinned","sample" (unpin is free: no FeeBreakdown)
         uint256 indexed refId, // trackId or tokenId
         uint256 artistAmount,
         uint256 sellerAmount,
@@ -5579,12 +5603,36 @@ contract BoltedAudioValueRegistry is
     }
 
     /// @notice Wire the commission campaigns router. Owner-only and
-    ///         SET-ONCE: the first non-zero router is permanent. Deploy
-    ///         order: registry -> campaigns(registry) -> setCommissionRouter.
+    ///         SET-ONCE: the first valid router is permanent. The router
+    ///         must be a deployed contract whose registry() points back
+    ///         at this registry — a wrong address (EOA, campaigns wired
+    ///         to another registry) reverts instead of bricking or
+    ///         endangering commission settlement forever. Deploy order:
+    ///         registry -> campaigns(registry) -> setCommissionRouter,
+    ///         then verify commissionRouter() on-chain.
     function setCommissionRouter(address router) external onlyOwner {
-        if (router == address(0) || _commissionRouter != address(0))
-            revert ZeroAddress();
-        _commissionRouter = router;
+        if (commissionRouter != address(0))
+            revert CommissionRouterAlreadySet();
+        if (router == address(0) || router.code.length == 0)
+            revert InvalidCommissionRouter(router);
+        try IBoltedCampaignsRouter(router).registry() returns (
+            address routerRegistry
+        ) {
+            if (routerRegistry != address(this))
+                revert InvalidCommissionRouter(router);
+        } catch {
+            revert InvalidCommissionRouter(router);
+        }
+        commissionRouter = router;
+        emit CommissionRouterSet(router);
+    }
+
+    /// @notice Ownership can never be renounced: a renounced owner
+    ///         could never unpause, unfreeze, or rewire the treasury,
+    ///         bricking playback/trading permanently. Transfer ownership
+    ///         (Ownable2Step) instead.
+    function renounceOwnership() public override onlyOwner {
+        revert RenounceDisabled();
     }
 
     /// @notice Pause the registry. Unlike v1's one-way kill switch, v2 can
@@ -5609,6 +5657,23 @@ contract BoltedAudioValueRegistry is
             revert NotFile(tokenId);
         frozen[tokenId] = false;
         emit FileUnfrozen(tokenId);
+    }
+
+    /// @notice Track-level takedown (e.g. pirated upload): freezing a
+    ///         track blocks minting new copies, pinning, pinned sales,
+    ///         sample purchase/playback, and canPlay for every copy.
+    ///         Holders can still transfer copies or unpin listings to
+    ///         exit; unfreezeTrack restores everything.
+    function freezeTrack(uint256 trackId) external onlyOwner {
+        if (!tracks[trackId].exists) revert TrackNotFound(trackId);
+        trackFrozen[trackId] = true;
+        emit TrackFrozen(trackId);
+    }
+
+    function unfreezeTrack(uint256 trackId) external onlyOwner {
+        if (!tracks[trackId].exists) revert TrackNotFound(trackId);
+        trackFrozen[trackId] = false;
+        emit TrackUnfrozen(trackId);
     }
 
     // --- Soulbound & freeze enforcement ---------------------------------
@@ -5652,27 +5717,18 @@ contract BoltedAudioValueRegistry is
         _internalTransfer = false;
     }
 
-    // --- Metadata (guaranteed non-blank image) --------------------------
-    /// @notice Fully on-chain metadata. Every minted token has a valid,
-    ///         non-blank "image": the custom cover-art URI when one is set,
-    ///         otherwise a clean on-chain SVG. File tokens also carry
-    ///         "animation_url" = the track's mediaURI so NFT viewers and web
-    ///         players can render the MP3 / MP4 / WAV directly.
+    // --- Metadata -------------------------------------------------------
+    /// @notice On-chain JSON metadata: name/description from the track,
+    ///         image = cover-art URI ("" if none was set — the app
+    ///         requires cover art). The media URI is NEVER embedded
+    ///         (no animation_url): masters are locked content, and
+    ///         metadata viewers must not become a playback path.
     function tokenURI(
         uint256 tokenId
     ) public view override returns (string memory) {
         _requireOwned(tokenId);
-        return _fileTokenURI(tokenId);
-    }
-
-    function _fileTokenURI(
-        uint256 tokenId
-    ) internal view returns (string memory) {
         uint256 trackId = fileTrack[tokenId];
         Track storage t = tracks[trackId];
-        string memory image = bytes(t.imageURI).length > 0
-            ? t.imageURI
-            : _fileSVG(tokenId, trackId, t);
         string memory json = string.concat(
             '{"name":"',
             _escapeJson(t.description),
@@ -5681,18 +5737,16 @@ contract BoltedAudioValueRegistry is
             '","description":"',
             _escapeJson(t.description),
             '","image":"',
-            _escapeJson(image),
-            '","animation_url":"',
-            _escapeJson(t.mediaURI),
+            _escapeJson(t.imageURI),
             '","attributes":[{"trait_type":"Role","value":"Media File"},',
             '{"trait_type":"Track ID","value":',
             trackId.toString(),
             '},{"trait_type":"Media Type","value":"',
             _mediaTypeName(t.mediaType),
             '"},{"trait_type":"Content Hash","value":"',
-            Strings.toHexString(uint256(t.contentHash)),
+            Strings.toHexString(uint256(t.contentHash), 32),
             '"},{"trait_type":"Frozen","value":"',
-            frozen[tokenId] ? "Yes" : "No",
+            frozen[tokenId] || trackFrozen[trackId] ? "Yes" : "No",
             '"}]}'
         );
         return
@@ -5702,72 +5756,10 @@ contract BoltedAudioValueRegistry is
             );
     }
 
-    /// @notice On-chain SVG for a BAV.file: the track title, track/edition
-    ///         numbers, media format badge, truncated content hash, artist
-    ///         address, and a FROZEN indicator when frozen.
-    function _fileSVG(
-        uint256 tokenId,
-        uint256 trackId,
-        Track storage t
-    ) internal view returns (string memory) {
-        string memory svg = string.concat(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">',
-            '<rect width="600" height="600" fill="#0a1830"/>',
-            '<rect x="20" y="20" width="560" height="560" fill="none" stroke="#b98f42" stroke-width="6"/>',
-            '<text x="300" y="110" font-family="sans-serif" font-size="36" font-weight="bold" fill="#b98f42" text-anchor="middle">BAV.FILE</text>',
-            '<text x="300" y="190" font-family="sans-serif" font-size="30" fill="#ffffff" text-anchor="middle">',
-            _escapeXml(t.description),
-            "</text>",
-            '<text x="300" y="260" font-family="sans-serif" font-size="26" fill="#ffffff" text-anchor="middle">Track #',
-            trackId.toString(),
-            " \u00b7 Edition #",
-            tokenId.toString(),
-            "</text>"
-        );
-        svg = string.concat(
-            svg,
-            '<text x="300" y="330" font-family="sans-serif" font-size="26" fill="#ffffff" text-anchor="middle">',
-            _mediaTypeName(t.mediaType),
-            "</text>",
-            '<text x="300" y="390" font-family="sans-serif" font-size="22" fill="#b98f42" text-anchor="middle">',
-            _hexPrefix(t.contentHash, 8),
-            "</text>",
-            '<text x="300" y="450" font-family="sans-serif" font-size="22" fill="#ffffff" text-anchor="middle">',
-            t.artist.toHexString(),
-            "</text>"
-        );
-        if (frozen[tokenId]) {
-            svg = string.concat(
-                svg,
-                '<text x="300" y="520" font-family="sans-serif" font-size="30" font-weight="bold" fill="#ff5555" text-anchor="middle">FROZEN</text>'
-            );
-        }
-        svg = string.concat(svg, "</svg>");
-        return
-            string.concat(
-                "data:image/svg+xml;base64,",
-                Base64.encode(bytes(svg))
-            );
-    }
-
     function _mediaTypeName(uint8 mediaType) internal pure returns (string memory) {
         if (mediaType == MEDIA_MP3) return "MP3";
         if (mediaType == MEDIA_MP4) return "MP4";
         return "WAV";
-    }
-
-    /// @notice "0x" plus the first `nChars` hex digits of a hash, e.g. "0xab12cd34".
-    function _hexPrefix(bytes32 h, uint256 nChars) internal pure returns (string memory) {
-        return _slice(Strings.toHexString(uint256(h)), 2 + nChars);
-    }
-
-    /// @notice First `len` bytes of a string (len must be <= the string length).
-    function _slice(string memory s, uint256 len) internal pure returns (string memory) {
-        bytes memory b = bytes(s);
-        require(len <= b.length, "slice out of range");
-        bytes memory out = new bytes(len);
-        for (uint256 i = 0; i < len; i++) out[i] = b[i];
-        return string(out);
     }
 
     /// @notice Escape `"`, `\`, and control characters so a description can
@@ -5804,22 +5796,6 @@ contract BoltedAudioValueRegistry is
             }
         }
         return string(out);
-    }
-
-    /// @notice Escape `& < > " '` so a description can never corrupt an SVG.
-    function _escapeXml(string memory s) internal pure returns (string memory) {
-        bytes memory b = bytes(s);
-        string memory out = "";
-        for (uint256 i = 0; i < b.length; i++) {
-            bytes1 c = b[i];
-            if (c == 0x26) out = string.concat(out, "&amp;");
-            else if (c == 0x3c) out = string.concat(out, "&lt;");
-            else if (c == 0x3e) out = string.concat(out, "&gt;");
-            else if (c == 0x22) out = string.concat(out, "&quot;");
-            else if (c == 0x27) out = string.concat(out, "&apos;");
-            else out = string.concat(out, string(abi.encodePacked(c)));
-        }
-        return out;
     }
 
     // --- URI validation -------------------------------------------------
@@ -5869,8 +5845,8 @@ contract BoltedAudioValueRegistry is
     /// @notice Anchor (or re-anchor) a token's OWN independent WOTS
     ///         pattern. Free (gas only). Only the token's current owner
     ///         can anchor its pattern. Used after buyPinned / receive
-    ///         (transfers clear the previous owner's pattern), after an
-    ///         unanchored mint, and for compromise recovery (fresh seed
+    ///         (transfers clear the previous owner's pattern) and for
+    ///         compromise recovery (fresh seed
     ///         = fresh pattern). The pattern is the WOTS public-key hash
     ///         derived for this tokenId from the owner's content seed
     ///         (docs/wots-content-unlock.md); the secret never goes
@@ -5914,8 +5890,9 @@ contract BoltedAudioValueRegistry is
     /// @notice Register a track. Free to register (lazy minting: the artist
     ///         pays $0 upfront; the fan pays price + fee at purchase).
     ///         mediaType must be 0 (mp3), 1 (mp4), or 2 (wav). description
-    ///         is 1..200 bytes. imageURI is optional (empty = on-chain SVG
-    ///         fallback); sampleURI and mediaURI are required and must be
+    ///         is 1..200 bytes. imageURI is optional on-chain (empty =
+    ///         blank token image; the app requires cover art); sampleURI
+    ///         and mediaURI are required and must be
     ///         ipfs:// or https:// URLs of at most 512 bytes.
     function createTrack(
         uint8 mediaType,
@@ -5976,39 +5953,26 @@ contract BoltedAudioValueRegistry is
     }
 
     // --- Buying copies (the fan's side) ---------------------------------
-    /// @notice Buy ONE copy of a track. Caller pays the artist's price
-    ///         plus the $0.01-per-copy creation fee. Price goes to the
-    ///         artist; the $0.01 goes to the treasury (no split at mint).
-    ///         This form mints unanchored; anchor the token's WOTS pattern
-    ///         with anchorTokenWots before playing. Prefer the pkHash
-    ///         form below, which programs the NFT's own pattern at mint.
-    function buyCopy(
-        uint256 trackId
-    ) external nonReentrant whenNotPaused returns (uint256 tokenId) {
-        return _buyCopy(trackId, bytes32(0));
-    }
-
-    /// @notice Buy ONE copy and anchor the NFT's OWN independent WOTS
-    ///         pattern in the same transaction. `wotsPkHash` is the WOTS
+    /// @notice Buy ONE copy of a track, anchoring the NFT's OWN
+    ///         independent WOTS pattern in the same transaction. Caller
+    ///         pays the artist's price plus the $0.01-per-copy creation
+    ///         fee. Price goes to the artist; the $0.01 goes to the
+    ///         treasury (no split at mint). `wotsPkHash` is the WOTS
     ///         public-key hash derived for the token being minted
     ///         (owner content seed + tokenId + trackId + registry +
-    ///         chain). The tokenId is nextTokenId at call time; if another
-    ///         mint lands first the pattern is anchored to the actual
-    ///         tokenId regardless, and the owner simply re-anchors the
+    ///         chain); the tokenId is nextTokenId at call time. If
+    ///         another mint lands first, the pattern anchors to the
+    ///         actual tokenId regardless and the owner re-anchors the
     ///         correctly derived pattern (gas only) — alignment checks
-    ///         in the app detect the mismatch. Extra gas vs buyCopy:
-    ///         one storage write + event (~25k gas).
+    ///         in the app detect the mismatch.
     function buyCopy(
         uint256 trackId,
         bytes32 wotsPkHash
     ) external nonReentrant whenNotPaused returns (uint256 tokenId) {
         if (wotsPkHash == bytes32(0)) revert ZeroWotsPkHash();
-        return _buyCopy(trackId, wotsPkHash);
-    }
-
-    function _buyCopy(uint256 trackId, bytes32 wotsPkHash) internal returns (uint256 tokenId) {
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
+        if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
         _ensureProfile(msg.sender);
         uint256 price = t.price;
         address artist = t.artist;
@@ -6017,49 +5981,37 @@ contract BoltedAudioValueRegistry is
         tokenId = nextTokenId++;
         _mint(msg.sender, tokenId);
         fileTrack[tokenId] = trackId;
-        if (wotsPkHash != bytes32(0)) {
-            tokenWotsPkHash[tokenId] = wotsPkHash;
-            emit TokenWotsAnchored(tokenId, msg.sender, wotsPkHash);
-        }
+        tokenWotsPkHash[tokenId] = wotsPkHash;
+        emit TokenWotsAnchored(tokenId, msg.sender, wotsPkHash);
         emit FileMinted(trackId, tokenId, msg.sender, price);
         emit FeeBreakdown(msg.sender, "mint", trackId, price, 0, MINT_FEE_PER_COPY, price + MINT_FEE_PER_COPY);
     }
 
-    /// @notice Buy a batch of 10-100 copies. Caller pays quantity x the
-    ///         artist's price plus the creation fee of $0.01 per copy
-    ///         (100 copies = $1.00). Fee goes to the treasury. This form
-    ///         mints unanchored; prefer the pkHashes form below.
-    function buyBatch(
-        uint256 trackId,
-        uint256 quantity
-    ) external nonReentrant whenNotPaused returns (uint256 firstTokenId) {
-        bytes32[] memory none = new bytes32[](0);
-        return _buyBatch(trackId, quantity, none);
-    }
-
     /// @notice Buy a batch of 10-100 copies, anchoring each NFT's OWN
-    ///         independent WOTS pattern at mint. `wotsPkHashes[i]` is the
-    ///         pattern derived for tokenId firstTokenId + i (firstTokenId
-    ///         is nextTokenId at call time; see buyCopy pkHash form for
-    ///         the interleaving note and re-anchor remedy). Extra gas vs
-    ///         unanchored batch: ~25k per copy (storage write + event),
-    ///         so ~2.5M extra gas at 100 copies — still one transaction,
-    ///         far cheaper than 100 separate anchor transactions.
+    ///         independent WOTS pattern at mint. Caller pays quantity x
+    ///         the artist's price plus the creation fee of $0.01 per
+    ///         copy (100 copies = $1.00) to the treasury.
+    ///         `wotsPkHashes[i]` is the pattern derived for tokenId
+    ///         expectedFirstTokenId + i, and the call REVERTS if
+    ///         nextTokenId has moved since the patterns were derived
+    ///         (another mint landed first) instead of mis-anchoring
+    ///         every copy. Extra gas vs an unanchored batch would be
+    ///         ~25k per copy (storage write + event).
     function buyBatch(
         uint256 trackId,
         uint256 quantity,
-        bytes32[] calldata wotsPkHashes
+        bytes32[] calldata wotsPkHashes,
+        uint256 expectedFirstTokenId
     ) external nonReentrant whenNotPaused returns (uint256 firstTokenId) {
-        if (wotsPkHashes.length != quantity) revert WotsArrayMismatch();
-        return _buyBatch(trackId, quantity, wotsPkHashes);
-    }
-
-    function _buyBatch(uint256 trackId, uint256 quantity, bytes32[] memory wotsPkHashes) internal returns (uint256 firstTokenId) {
         if (quantity < MIN_BATCH_SIZE || quantity > BATCH_SIZE)
             revert InvalidBatchSize(quantity);
+        if (wotsPkHashes.length != quantity) revert WotsArrayMismatch();
+        if (nextTokenId != expectedFirstTokenId)
+            revert ExpectedTokenIdMismatch(expectedFirstTokenId, nextTokenId);
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
-        for (uint256 i = 0; i < wotsPkHashes.length; i++)
+        if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
+        for (uint256 i = 0; i < quantity; i++)
             if (wotsPkHashes[i] == bytes32(0)) revert ZeroWotsPkHash();
         _ensureProfile(msg.sender);
         uint256 price = t.price;
@@ -6073,10 +6025,8 @@ contract BoltedAudioValueRegistry is
             uint256 tokenId = nextTokenId++;
             _mint(msg.sender, tokenId);
             fileTrack[tokenId] = trackId;
-            if (wotsPkHashes.length != 0) {
-                tokenWotsPkHash[tokenId] = wotsPkHashes[i];
-                emit TokenWotsAnchored(tokenId, msg.sender, wotsPkHashes[i]);
-            }
+            tokenWotsPkHash[tokenId] = wotsPkHashes[i];
+            emit TokenWotsAnchored(tokenId, msg.sender, wotsPkHashes[i]);
         }
         emit BatchMinted(trackId, msg.sender, firstTokenId, quantity);
         emit FeeBreakdown(msg.sender, "batchMint", trackId, totalPrice, 0, fee, totalPrice + fee);
@@ -6160,6 +6110,8 @@ contract BoltedAudioValueRegistry is
         if (_ownerOf(tokenId) != msg.sender)
             revert NotTokenOwner(tokenId, msg.sender);
         if (frozen[tokenId]) revert TokenFrozen(tokenId);
+        if (trackFrozen[fileTrack[tokenId]])
+            revert TrackIsFrozen(fileTrack[tokenId]);
         if (listings[tokenId].active) revert AlreadyPinned(tokenId);
         if (price == 0) revert ZeroPrice();
         listings[tokenId] = Listing({
@@ -6172,16 +6124,16 @@ contract BoltedAudioValueRegistry is
         emit FeeBreakdown(msg.sender, "pin", tokenId, 0, 0, PIN_FEE, PIN_FEE);
     }
 
-    /// @notice Unpin/unlock a file from the sales page (no longer buyable).
-    ///         Charges PIN_FEE ($0.01 USDC) to treasury.
+    /// @notice Unpin/unlock a file from the sales page (no longer
+    ///         buyable). FREE — no USDC moves and no FeeBreakdown is
+    ///         emitted, so a seller with no balance/allowance can
+    ///         always pull a mispriced or frozen-track listing.
     function unpinFromSale(uint256 tokenId) external nonReentrant whenNotPaused {
         if (!listings[tokenId].active) revert NotPinned(tokenId);
         if (listings[tokenId].seller != msg.sender)
             revert NotSeller(tokenId, msg.sender);
         listings[tokenId].active = false;
-        USDC.safeTransferFrom(msg.sender, treasury, PIN_FEE);
         emit Unpinned(tokenId, msg.sender);
-        emit FeeBreakdown(msg.sender, "unpin", tokenId, 0, 0, PIN_FEE, PIN_FEE);
     }
 
     /// @notice Buy a pinned file. Buyer pays the listed price plus the
@@ -6189,10 +6141,16 @@ contract BoltedAudioValueRegistry is
     ///         $0.01 artist, or only $0.01 (treasury cent) when the
     ///         seller IS the artist. Price goes to the seller. (The fee
     ///         rides on the buyer's payment; the seller is the sender.)
+    /// @notice `maxTotal` is the buyer's price guard: the total buyer
+    ///         charge (listed price + send fee) must be <= maxTotal or
+    ///         the sale reverts. There is no "0 = no guard" mode —
+    ///         maxTotal 0 always reverts (a pinned price is > 0).
+    ///         Quote with quoteBuyPinned and pass its total.
     function buyPinned(
-        uint256 tokenId
+        uint256 tokenId,
+        uint256 maxTotal
     ) external nonReentrant whenNotPaused {
-        _buyPinned(tokenId, msg.sender, address(0), 0);
+        _buyPinned(tokenId, msg.sender, address(0), 0, maxTotal);
     }
 
     /// @notice Buy a pinned file through a commission campaign. ONLY the
@@ -6208,21 +6166,25 @@ contract BoltedAudioValueRegistry is
     ///         and only on a real sale the buyer pays for in full.
     ///         Campaign terms (rate, seller consent, affiliate rules)
     ///         are enforced by the router contract, not here.
+    /// @notice `maxTotal` guards the buyer exactly as in buyPinned:
+    ///         total buyer charge for this copy must be <= maxTotal.
     function buyPinnedViaCampaign(
         uint256 tokenId,
         address buyer,
         address affiliate,
-        uint256 commissionAmount
+        uint256 commissionAmount,
+        uint256 maxTotal
     ) external nonReentrant whenNotPaused {
-        if (msg.sender != _commissionRouter) revert NotCommissionRouter();
-        _buyPinned(tokenId, buyer, affiliate, commissionAmount);
+        if (msg.sender != commissionRouter) revert NotCommissionRouter();
+        _buyPinned(tokenId, buyer, affiliate, commissionAmount, maxTotal);
     }
 
     function _buyPinned(
         uint256 tokenId,
         address buyer,
         address affiliate,
-        uint256 commissionAmount
+        uint256 commissionAmount,
+        uint256 maxTotal
     ) internal {
         Listing storage l = listings[tokenId];
         if (!l.active) revert NotPinned(tokenId);
@@ -6232,9 +6194,16 @@ contract BoltedAudioValueRegistry is
             revert NotTokenOwner(tokenId, l.seller);
         if (commissionAmount * 2 > l.price) revert CommissionTooLarge();
         uint256 trackId = fileTrack[tokenId];
+        if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
         address artist = tracks[trackId].artist;
         address seller = l.seller;
         uint256 price = l.price;
+        (uint256 artistFee, uint256 treasuryFee) = _transferFeeSplit(
+            seller,
+            artist
+        );
+        uint256 total = price + artistFee + treasuryFee;
+        if (total > maxTotal) revert TotalExceedsMax(total, maxTotal);
         l.active = false;
         _move(buyer, tokenId);
         // Seller net = price - commission; affiliate gets the commission.
@@ -6260,6 +6229,7 @@ contract BoltedAudioValueRegistry is
     ) external nonReentrant whenNotPaused returns (string memory sampleURI) {
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
+        if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
         _ensureProfile(msg.sender);
         if (!hasHeardSample[trackId][msg.sender]) {
             hasHeardSample[trackId][msg.sender] = true;
@@ -6293,7 +6263,8 @@ contract BoltedAudioValueRegistry is
     {
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
-        unlocked = hasHeardSample[trackId][listener] || t.artist == listener;
+        unlocked = !trackFrozen[trackId] &&
+            (hasHeardSample[trackId][listener] || t.artist == listener);
         mediaType = t.mediaType;
         contentHash = t.contentHash;
         imageURI = t.imageURI;
@@ -6311,6 +6282,7 @@ contract BoltedAudioValueRegistry is
         if (!profiles[wallet].exists) return false;
         if (fileTrack[fileId] == 0) return false;
         if (frozen[fileId]) return false;
+        if (trackFrozen[fileTrack[fileId]]) return false;
         if (_ownerOf(fileId) != wallet) return false;
         return true;
     }
