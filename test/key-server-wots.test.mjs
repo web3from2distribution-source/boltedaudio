@@ -11,15 +11,18 @@
 //   fileTrack / ownerOf / canPlay / tokenWotsPkHash / hasHeardSample
 // The WOTS derivation/signing mirrors test/wots.test.js (w=16, Keccak-256,
 // per-token pattern, BAV-UNLOCK-v1 challenge). The fixture runs the real
-// flow: artist /upload (server encrypts) -> URIs "registered" in the mock
-// chain -> owner /play, entitled /sample.
+// flow: artist encrypts LOCALLY (client-side, as the app does) -> /upload
+// ciphertext + wrapped key -> URIs "registered" in the mock chain ->
+// owner /play, entitled /sample. The server never receives plaintext.
 import assert from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ethers } from "ethers";
+import crypto from "node:crypto";
 import {
-  createRoutes, unlockChallenge, decryptBoltenc, sha256Hex, ABI
+  createRoutes, unlockChallenge, decryptBoltenc, encryptBoltenc, sha256Hex,
+  wrapTrackKey, ABI
 } from "../bav-key-server.mjs";
 
 const NUM_CHAINS = 67;
@@ -109,6 +112,29 @@ const routes = createRoutes({
   pinFn: async () => `bafyTEST${++pinCount}` // mock Pinata: returns a CID
 });
 
+// Client-side encryption exactly as app/index.html does it: per-track
+// AES-256-GCM key, .boltenc container, track key wrapped RSA-OAEP-256 to
+// the server public key with label BAV-KEY-WRAP-v1|<contentHash>|<role>.
+const serverPubPem = crypto.createPublicKey({
+  key: Buffer.from(routes.serverKey().json.publicKeySpki, "base64"),
+  format: "der", type: "spki"
+}).export({ type: "spki", format: "pem" });
+function clientEncrypt(plaintext, contentHash, role) {
+  const key = crypto.randomBytes(32);
+  const cipher = encryptBoltenc(plaintext, key);
+  return {
+    ciphertext: cipher.toString("base64"),
+    wrappedKey: wrapTrackKey(serverPubPem, key, contentHash,
+      role === "sample").toString("base64"),
+    keyHash: sha256Hex(key),
+    ciphertextHash: sha256Hex(cipher)
+  };
+}
+const masterHash = sha256Hex(master);
+const sampleHash = sha256Hex(sampleClip);
+const masterPart = () => clientEncrypt(master, masterHash, "master");
+const samplePart = () => ({ sampleHash, ...clientEncrypt(sampleClip, masterHash, "sample") });
+
 let nonce = 0;
 async function signed(wallet, action, id, extra = {}) {
   const message = `BAV|${action}|${id}|${Date.now()}|n${++nonce}`;
@@ -136,13 +162,63 @@ await ok("ABI uses real registry shapes (mediaURI/sampleURI, no cid/setContentCi
   assert.doesNotMatch(all, /\bcid\b|setContentCid|SampleHeard/);
 });
 
-// --- upload flow: server encrypts, returns URIs to register ---
+// --- upload flow: artist encrypts locally, server stores ciphertext ---
 let uploaded;
-await ok("artist upload (pre-registration) encrypts and returns contentHash + URIs", async () => {
-  const out = await routes.upload(await signed(artist, "upload", 0, {
-    trackId: 0,
-    plaintext: master.toString("base64"),
+await ok("GET /server-key serves RSA-OAEP-256 wrapping key + fingerprint", async () => {
+  const info = routes.serverKey().json;
+  assert.equal(info.algorithm, "RSA-OAEP-256");
+  assert.equal(info.fingerprint,
+    sha256Hex(Buffer.from(info.publicKeySpki, "base64")));
+});
+
+await rejects("plaintext master upload rejected outright",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, plaintext: master.toString("base64")
+  })), /plaintext uploads are rejected/);
+
+await rejects("plaintext sample upload rejected outright",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
     sample: sampleClip.toString("base64")
+  })), /plaintext uploads are rejected/);
+
+await rejects("non-container ciphertext rejected",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    ciphertext: Buffer.from("not a boltenc container at all.....").toString("base64")
+  })), /not a .boltenc v1 container/);
+
+await rejects("ciphertextHash mismatch rejected",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    ciphertextHash: sha256Hex(Buffer.from("other"))
+  })), /ciphertextHash does not match/);
+
+await rejects("unwrapped/raw track key rejected (wrappedKey wrong size)",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    wrappedKey: crypto.randomBytes(32).toString("base64")
+  })), /wrappedKey must be/);
+
+await rejects("garbage wrapped key (right size, wrong wrap) rejected at upload",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    wrappedKey: crypto.randomBytes(384).toString("base64")
+  })), /does not unwrap|does not match keyHash/);
+
+await rejects("wrapped key for a different track rejected at upload (label binding)",
+  async () => {
+    const otherHash = sha256Hex(Buffer.from("other master"));
+    return routes.upload(await signed(artist, "upload", 0, {
+      trackId: 0, contentHash: masterHash,
+      ...clientEncrypt(master, otherHash, "master")
+    }));
+  }, /does not unwrap|does not match keyHash/);
+
+await ok("artist upload (pre-registration) of ciphertext returns contentHash + URIs", async () => {
+  const out = await routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    sample: samplePart()
   }));
   uploaded = out.json;
   assert.equal(uploaded.contentHash, sha256Hex(master)); // SHA-256 of PLAINTEXT
@@ -162,28 +238,36 @@ await ok("artist upload (pre-registration) encrypts and returns contentHash + UR
 });
 
 await ok("re-upload by same artist returns existing record, key not rotated", async () => {
-  const keyBefore = fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.key`, "utf8");
+  const keyBefore = fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.wrapped.key`, "utf8");
+  // Even a fresh client encryption (new key/container) must not rotate.
   const out = await routes.upload(await signed(artist, "upload", 7, {
-    trackId: 7, plaintext: master.toString("base64")
+    trackId: 7, contentHash: masterHash, ...masterPart()
   }));
   assert.equal(out.json.alreadyStored, true);
   assert.equal(out.json.mediaURI, uploaded.mediaURI);
-  assert.equal(fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.key`, "utf8"), keyBefore);
+  assert.equal(fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.wrapped.key`, "utf8"), keyBefore);
+  assert.ok(!fs.existsSync(`${dataDir}/keys/${uploaded.contentHash}.key`),
+    "no raw track key stored");
 });
 
-await rejects("upload of different plaintext for existing track rejected (hash binding)",
-  async () => routes.upload(await signed(artist, "upload", 7, {
-    trackId: 7, plaintext: Buffer.from("swapped master").toString("base64")
-  })), /does not match on-chain contentHash/);
+await rejects("upload claiming different contentHash for existing track rejected",
+  async () => {
+    const other = Buffer.from("swapped master");
+    const otherHash = sha256Hex(other);
+    return routes.upload(await signed(artist, "upload", 7, {
+      trackId: 7, contentHash: otherHash,
+      ...clientEncrypt(other, otherHash, "master")
+    }));
+  }, /does not match on-chain contentHash/);
 
 await rejects("upload by non-artist for existing track rejected",
   async () => routes.upload(await signed(stranger, "upload", 7, {
-    trackId: 7, plaintext: master.toString("base64")
+    trackId: 7, contentHash: masterHash, ...masterPart()
   })), /no on-chain profile|not this track's artist/);
 
 await rejects("same master uploaded by a different artist rejected",
   async () => routes.upload(await signed(fan, "upload", 0, {
-    trackId: 0, plaintext: master.toString("base64")
+    trackId: 0, contentHash: masterHash, ...masterPart()
   })), /upload rejected/);
 
 // --- /play alignment gate ---
@@ -253,6 +337,16 @@ await ok("artist mediaURI swap after sales rejected (URI binding)", async () => 
   chain.track.mediaURI = saved;
 });
 
+await ok("tampered wrapped key releases nothing (unwrap/keyHash binding)", async () => {
+  const p = `${dataDir}/keys/${uploaded.contentHash}.wrapped.key`;
+  const wrapped = fs.readFileSync(p, "utf8");
+  const bad = Buffer.from(wrapped, "base64"); bad[10] ^= 0xff;
+  fs.writeFileSync(p, bad.toString("base64"));
+  await assert.rejects(async () => routes.play(await playBody(fan, fanLine())),
+    /unlock alignment failed/);
+  fs.writeFileSync(p, wrapped);
+});
+
 await ok("hash mismatch rejected: tampered stored ciphertext releases nothing", async () => {
   const p = `${dataDir}/media/${uploaded.contentHash}.boltenc`;
   const cipher = fs.readFileSync(p);
@@ -293,6 +387,7 @@ await ok("sample with hasHeardSample entitlement releases sample key", async () 
   chain.heard.add(`7:${fan.address.toLowerCase()}`); // hearSample paid once
   const out = await routes.sample(await sampleBody(fan));
   assert.equal(out.json.format, "boltenc-v1");
+  assert.equal(out.json.sampleHash, sampleHash); // player verifies decrypted sample
   assert.match(out.json.url, /^https:\/\/gw\.example\/ipfs\/bafyTEST/);
   const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.sample.boltenc`);
   const plain = decryptBoltenc(cipher, Buffer.from(out.json.key, "base64"));
@@ -321,4 +416,4 @@ await ok("public ciphertext route serves .boltenc, rejects traversal", async () 
 });
 
 fs.rmSync(dataDir, { recursive: true, force: true });
-console.log(`\nkey-server alignment + encryption: ${passed}/${passed} passed`);
+console.log(`\nkey-server alignment + client-side encryption: ${passed}/${passed} passed`);
