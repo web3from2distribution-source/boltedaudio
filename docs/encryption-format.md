@@ -11,35 +11,66 @@ The master registered on-chain is **ciphertext, never plaintext**.
 `.boltenc` container that is useless without the per-track key. The key is
 released only by the key server, only after the full alignment gate
 (fresh wallet signature + WOTS line vs the NFT's anchored pattern +
-`ownerOf` + `canPlay` + plaintext-hash binding). Non-owners and ex-owners
+`ownerOf` + `canPlay` + ciphertext/key/URI binding; the player then
+verifies the plaintext hash). Non-owners and ex-owners
 get ciphertext and nothing else.
 
 ## Who encrypts, and when
 
-**The key server encrypts, on upload.** The artist sends the plaintext
-master (and optionally a plaintext sample clip) to `POST /upload` over an
-authenticated request (fresh wallet signature, on-chain profile required).
-The server:
+**The artist encrypts, in the app, before upload.** The key server never
+receives plaintext and rejects plaintext uploads outright.
 
-1. computes `contentHash = SHA-256(plaintext master)`,
-2. generates a fresh per-track key (below) and encrypts,
-3. stores the ciphertext (and pins it to IPFS if Pinata is configured),
-4. returns `{ contentHash, mediaURI, sampleURI }` for the artist to
-   register themselves via `createTrack(...)` (pre-registration upload,
-   `trackId: 0`) or `updateTrackURIs(...)` (existing track; the server
-   first checks `tracks(trackId).artist == wallet` and
-   `SHA-256(plaintext) == tracks(trackId).contentHash`).
+1. The app fetches the server's wrapping key: `GET /server-key` →
+   `{ algorithm: "RSA-OAEP-256", publicKeySpki (base64 DER), fingerprint }`.
+   Artists should pin the fingerprint out-of-band — a fake server could
+   otherwise collect wrapped keys it can unwrap.
+2. The app generates a fresh per-track AES-256-GCM key, encrypts the
+   master (and optionally a sample clip, own key) into a `.boltenc`
+   container, computes `contentHash = SHA-256(plaintext master)`,
+   self-tests by decrypting and re-hashing, then wraps the track key to
+   the server public key (RSA-OAEP, SHA-256, label
+   `BAV-KEY-WRAP-v1|<contentHash>|master`; sample: same master
+   `contentHash`, role `|sample` — never the sampleHash).
+3. The app `POST /upload`s **ciphertext only** under a fresh wallet
+   signature (on-chain profile required):
+   `{ trackId, contentHash, ciphertext, wrappedKey, keyHash,
+   ciphertextHash, sample?: { sampleHash, ciphertext, wrappedKey,
+   keyHash, ciphertextHash } }` where `keyHash = SHA-256(track key)` and
+   `ciphertextHash = SHA-256(container)`. The server validates container
+   shape and every hash it can check without plaintext, stores/pins the
+   ciphertext, stores the wrapped key (never a raw key), and returns
+   `{ contentHash, mediaURI, sampleURI }`.
+4. The artist registers those URIs themselves via `createTrack(...)`
+   (pre-registration upload, `trackId: 0`) or `updateTrackURIs(...)`
+   (existing track; the server first checks
+   `tracks(trackId).artist == wallet` and the claimed `contentHash`
+   equals the on-chain one).
 
-The server never sends a chain transaction and never stores plaintext.
-Re-uploading the same master as the same artist returns the existing
-record and **does not rotate the key** — copies already sold must stay
-decryptable. A different artist uploading the same master is rejected.
+The server never sends a chain transaction and never stores plaintext or
+raw track keys. Re-uploading the same master as the same artist returns
+the existing record and **does not rotate the key** — copies already sold
+must stay decryptable. A different artist claiming the same
+`contentHash` is rejected.
 
-Server-side encryption means the server sees plaintext once, at upload,
-over TLS. That is the beta trade-off for a coherent format and a
-trustworthy `contentHash`; client-side encryption with a hash claim the
-server cannot verify would reopen the URI-swap hole (below). Run the key
-server behind HTTPS only.
+**What the server can and cannot do, honestly.** In normal operation the
+server never sees plaintext and never decrypts a master: it unwraps a
+track key only inside `/play` / `/sample`, after the full alignment gate,
+to release it session-bound to the aligned owner. But key custody is
+real trust: whoever holds the server private key (`SERVER_KEY_PEM` /
+`DATA/server-key.pem`) plus the public ciphertext could unwrap a track
+key and decrypt that master. Artist-side encryption removes plaintext
+exposure at upload and in transit; it does not remove server key
+custody. Protect and back up the server key with `DATA` (losing either
+loses every key), run behind HTTPS, and treat threshold/HSM custody as
+the later hardening that would remove the single-holder risk.
+
+**Hash attestation trade-off.** The server cannot verify
+`contentHash == SHA-256(plaintext)` without the plaintext — that is the
+point of artist-side encryption. The artist attests the hash by signed
+upload; the player verifies `SHA-256(decrypted) == on-chain
+contentHash` before playing. A wrong claim breaks only the artist's own
+track (it will not play), and the URI binding below still stops
+post-sale swaps.
 
 ## Cryptography
 
@@ -52,7 +83,8 @@ server behind HTTPS only.
 | AAD | The 20-byte container header |
 | `contentHash` | `SHA-256(plaintext master)`, `bytes32` on-chain |
 | `sampleHash` | `SHA-256(plaintext sample)`, server record only (not on-chain) |
-| Key on the wire | Base64 of the raw 32 bytes, in the `/play` / `/sample` JSON `key` field |
+| Key on the wire | Base64 of the raw 32 bytes, in the `/play` / `/sample` JSON `key` field (release only) |
+| Key wrapping (upload) | RSA-OAEP-256 to the server public key (`GET /server-key`), label `BAV-KEY-WRAP-v1|<contentHash>|master` or `|sample`; `keyHash = SHA-256(track key)` recorded for release-time verification |
 
 Never reuse a key/IV pair: keys are per-track and IVs are random per
 encryption, so a re-encrypted sample (new key) and the master never share
@@ -76,10 +108,10 @@ offset  size  field
 Total overhead: 36 bytes. Decryption: parse the header, AES-256-GCM
 decrypt `ciphertext` with the released key, the header IV, the trailing
 tag, and the 20 header bytes as AAD. Tag failure = wrong key or tampered
-ciphertext; refuse to play. After decrypting, the player should verify
+ciphertext; refuse to play. After decrypting, the player MUST verify
 `SHA-256(plaintext) == contentHash` from the chain before playing — the
-server already checks this before release (below), and the player check
-closes the loop against a swapped ciphertext host.
+server cannot check this without plaintext (by design), so the player
+check is what closes the loop against a swapped ciphertext host.
 
 **Chunking (later, for large video):** whole-file decrypt-then-play is
 acceptable for beta track sizes. When video masters outgrow memory, v2
@@ -92,7 +124,7 @@ ad hoc in the app.
 ## URIs
 
 - Pinned: `mediaURI = ipfs://<CID>?filename=<contentHash>.boltenc`
-  (sample: `...sample.boltenc`). The `?filename=` marker keeps the
+  (sample: `?filename=<contentHash>.sample.boltenc`). The `?filename=` marker keeps the
   `.boltenc` suffix visible so the app can tell encrypted masters from
   plain ones; gateways ignore or honour it as a download name.
 - Local hosting: `mediaURI = <PUBLIC_BASE_URL>/media/<contentHash>.boltenc`,
@@ -100,27 +132,35 @@ ad hoc in the app.
 - Either way the ciphertext is public by design. Secrecy lives in the
   key, not the URI.
 
-## Plaintext-hash binding (URI-swap protection)
+## Binding (URI-swap protection)
 
 `updateTrackURIs` lets the artist change `mediaURI` after sales, and
-nothing on-chain binds a URI to `contentHash`. The server binds them at
-key release, before returning anything:
+nothing on-chain binds a URI to `contentHash`. Binding is split between
+server and player, because the server must not decrypt masters:
+
+Server, before key release:
 
 1. the on-chain `mediaURI` must be the URI the server issued for that
    `contentHash` (same IPFS CID in any gateway form, or same `/media/`
-   path if the host moved), and
-2. decrypting the stored ciphertext with the stored key must hash
-   (SHA-256) to the on-chain `contentHash`. If the local ciphertext is
-   gone (Pinata-only recovery), the hash recorded at upload is compared
-   instead — still against the chain, never against a caller claim.
+   path if the host moved),
+2. the stored ciphertext must still hash to the recorded
+   `ciphertextHash`, and
+3. the wrapped key must unwrap to a key whose SHA-256 is the recorded
+   `keyHash`.
 
-Any mismatch: no key, one generic `unlock alignment failed`. The same
-binding applies to server-encrypted samples against the recorded
-`sampleHash` and issued `sampleURI`.
+Player, before playback:
+
+4. `SHA-256(decrypted plaintext)` must equal the on-chain
+   `contentHash` (samples: the recorded `sampleHash`, returned by
+   `/sample`).
+
+Any mismatch: no key (server) or no playback (player), one generic
+failure. Together these close the URI-swap hole without the server ever
+touching plaintext.
 
 ## Sample policy
 
-Samples uploaded through the key server are encrypted exactly like
+Samples are client-encrypted exactly like
 masters (own key, own `.boltenc`), so reading `tracks(trackId).sampleURI`
 directly yields ciphertext, not a free preview. `POST /sample` releases
 the sample key only with a fresh wallet signature, an on-chain profile,
@@ -159,11 +199,14 @@ transfer or freeze between sessions revokes playback.
   pull the key/plaintext from their own browser. No web player prevents
   this. The lock's job is that non-owners, ex-owners, and link-sharers
   get nothing but ciphertext.
-- **Server compromise:** the key server's filesystem holds per-track keys
-  (mode 0600) and sees plaintext at upload. Harden it, back it up
-  (losing `DATA` loses every key — ciphertext on IPFS becomes permanent
-  noise), and consider key wrapping/HSM later. There is no recovery path
-  that does not also become an attack path.
+- **Server compromise / custody:** the server never receives plaintext,
+  but its filesystem holds the server private key and every wrapped
+  track key (mode 0600). Whoever holds that private key plus the public
+  ciphertext can decrypt masters. Harden the host, back up `DATA` and
+  the server key (losing either loses every key — ciphertext on IPFS
+  becomes permanent noise), run behind HTTPS, and consider
+  threshold/HSM custody later. There is no recovery path that does not
+  also become an attack path.
 - **WOTS line:** a static bearer credential, one factor of four. A stolen
   wallet key can re-anchor a fresh pattern and bypass the file; seed
   theft alone grants nothing (wallet signature + ownership still

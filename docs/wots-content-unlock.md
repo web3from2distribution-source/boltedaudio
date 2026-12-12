@@ -1,6 +1,6 @@
 # WOTS content unlock — each NFT's own pattern, the .bolt key file
 
-Status: **test beta, deployment-ready pending final review, not deployed, unaudited** (121/121 Hardhat tests, 24/24 key-server tests). This document specifies how
+Status: **test beta, deployment-ready pending final review, not deployed, unaudited** (121/121 Hardhat tests, 33/33 key-server tests). This document specifies how
 Bolted Audio content unlock works. The registry contract anchors **each
 NFT's own independent WOTS pattern** on-chain (`tokenWotsPkHash[tokenId]`);
 the app (`app/index.html`) is only the printer/reader of the owner's
@@ -247,8 +247,8 @@ Lines for still-possessed NFTs are identical across printings.
       "pkHash": "0x…",          // this NFT's own pattern, as anchored on-chain
       "challenge": "0x…",       // the unlock challenge that was signed
       "signature": "0x…",       // 2,144-byte WOTS signature (hex)
-      "wrappedTrackKey": null,  // per-track AES key wrapped for this line,
-                                // filled by the key-delivery step (see below)
+      "wrappedTrackKey": null,  // always null: the per-track AES key is
+                                // never put in the key file (see below)
       "issuedAt": "2026-12-11T15:03:31.000Z"
     }
   ],
@@ -310,20 +310,21 @@ Three layers, each guaranteeing only what it can:
   `mediaURI`/`sampleURI` publicly, and `tokenURI` never embeds the
   media URI (no `animation_url`; cover art is required by the app).
   So the registered master must be **ciphertext only**.
-- **Key server = gate** (`bav-key-server.mjs`). It **encrypts on
-  upload**: the artist sends the plaintext master (and optionally a
-  sample clip) to `POST /upload` under a fresh wallet signature; the
-  server computes `contentHash = SHA-256(plaintext)`, encrypts with a
-  fresh per-track AES-256-GCM key into a `.boltenc` v1 container
-  ([encryption-format.md](encryption-format.md)), stores/pins only the
-  ciphertext, never stores plaintext, and returns the URIs for the
-  artist to register. `POST /play` releases the key only when **all**
-  hold: fresh single-use wallet signature; the token's WOTS line
-  verifying against its anchored pattern (zero/cleared pattern
-  hard-fails); `ownerOf` ownership; `canPlay`; and plaintext-hash
-  binding (stored ciphertext decrypts to the on-chain `contentHash`
-  and the on-chain `mediaURI` is the URI the server issued — an artist
-  URI swap after sales gets no key). `POST /sample` releases the
+- **Key server = gate** (`bav-key-server.mjs`). **The artist encrypts
+  in the app before upload**: fresh per-track AES-256-GCM key,
+  `.boltenc` v1 container ([encryption-format.md](encryption-format.md)),
+  `contentHash = SHA-256(plaintext)` computed locally, track key wrapped
+  (RSA-OAEP-256) to the server public key (`GET /server-key`). The
+  server receives **ciphertext only**, rejects plaintext uploads,
+  stores/pins the ciphertext and the wrapped key, and returns the URIs
+  for the artist to register. `POST /play` unwraps and releases the key
+  only when **all** hold: fresh single-use wallet signature; the token's
+  WOTS line verifying against its anchored pattern (zero/cleared
+  pattern hard-fails); `ownerOf` ownership; `canPlay`; and binding
+  (on-chain `mediaURI` is the URI the server issued, stored ciphertext
+  and wrapped key match their recorded hashes — an artist URI swap
+  after sales gets no key; the player verifies
+  `SHA-256(decrypted) == contentHash` before playing). `POST /sample` releases the
   encrypted sample's key only with a fresh signature, an on-chain
   profile, and entitlement — `hasHeardSample` (the once-paid $0.01
   record) or being the artist — so reading `sampleURI` directly yields
@@ -343,10 +344,11 @@ Honest limits: the analog hole (capture/re-record), a compromised
 device, and a legitimate owner deliberately extracting key/plaintext
 with dev tools — no web player prevents those. The lock's job is that
 **non-owners and ex-owners get nothing but ciphertext**, and casual
-link/file sharing yields ciphertext. The key server's filesystem holds
-per-track keys (mode 0600; back up `DATA` — losing it loses every key)
-and sees plaintext once at upload, so it runs behind HTTPS only;
-per-track key wrapping/HSM is a later hardening step.
+link/file sharing yields ciphertext. The server never receives
+plaintext, but key custody is real trust: its filesystem holds the
+server private key and every wrapped track key (mode 0600; back up
+`DATA` and the server key — losing either loses every key), so it runs
+behind HTTPS only; threshold/HSM custody is a later hardening step.
 
 ## What is implemented vs stubbed (test beta)
 
@@ -363,10 +365,11 @@ still-possessed lines kept verbatim, buy/sell/transfer/mint requiring
 the file to be presented, sync/reconcile with batch pattern anchoring
 for received NFTs, line count display, play-time
 signature-vs-anchored-pattern + `ownerOf`/`canPlay` verification,
-**server-side encryption on upload** (`.boltenc` v1), **session-bound
-key release** with plaintext-hash binding and sample-entitlement gate,
-and the **decrypt-in-memory player** (revoked blob URLs, no download
-path). Key-server tests: 24/24 against the registry's real ABI shape.
+**artist-side encryption in the app** (`.boltenc` v1, ciphertext-only
+upload, wrapped track keys), **session-bound key release** with
+ciphertext/key/URI binding and sample-entitlement gate, and the
+**decrypt-in-memory player** (revoked blob URLs, no download path).
+Key-server tests: 33/33 against the registry's real ABI shape.
 
 Pending, honestly:
 
@@ -377,9 +380,10 @@ Pending, honestly:
 - **Chunked streaming for large video** — `.boltenc` v1 is whole-file
   decrypt-then-play, acceptable for beta track sizes; v2 chunking is
   specified in [encryption-format.md](encryption-format.md), not built.
-- **Key wrapping/HSM and per-buyer watermarking** — later hardening;
-  today the server filesystem holds per-track keys and must be backed
-  up and hardened.
+- **Threshold/HSM key custody and per-buyer watermarking** — later
+  hardening; today track keys are wrapped to the server public key at
+  upload and the server filesystem holds the wrapped keys + server
+  private key, which must be backed up and hardened.
 
 ## Security properties, summarized
 

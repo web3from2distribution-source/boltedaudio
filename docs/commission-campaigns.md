@@ -182,21 +182,21 @@ The affiliate's $0.20 comes out of the seller's $2.00, nowhere else.
 ## Status and open questions
 
 Test beta, deployment-ready pending final review, not deployed,
-unaudited — same as the registry (121/121 Hardhat tests, 24/24
+unaudited — same as the registry (121/121 Hardhat tests, 33/33
 key-server tests; Slither 0 High, 3 benign Medium `unused-return` in
 this contract, 13 Low, 7 Info). Deployment needs both addresses
 configured in the app (`CONTRACT_ADDRESS`, `CAMPAIGNS_ADDRESS`,
 `KEY_SERVER_URL`) and the router wired set-once with the pre-checks in
 deploy/DEPLOYMENT-DIRECTIONS.md.
 
-Open for Mr. Redd / external review:
+Settled by Mr. Redd 2026-12-11: any seller may create campaigns;
+pinned sales only (not mint sales); sellers set their own prices and
+commission rates; affiliates pin on their profile. Rate cap is 50% as
+built.
 
-1. Rate cap 50% — right ceiling, or lower/higher?
-2. Who can create: any seller (as built), or artist-only for their own
-   tracks? As built, resellers can campaign their own listings, which
-   is the Gumroad shape.
-3. Campaigns on **mint** sales (affiliate earns when fans mint fresh
-   copies from the artist) would need a second registry hook — not
-   built; campaigns currently cover pinned-copy sales and slots.
-4. Slot grouping is app-level; an indexer should replace the client
+Still open:
+
+1. Campaigns on **mint** sales would need a second registry hook — not
+   built; campaigns cover pinned-copy sales and slots.
+2. Slot grouping is app-level; an indexer should replace the client
    scan at scale (same known limit as marketplace browse).
