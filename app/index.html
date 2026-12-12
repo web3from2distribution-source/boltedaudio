@@ -212,7 +212,7 @@
       <input id="contentHash" placeholder="0x…">
       <label for="hashFile">Master file — encrypted in this app before upload; the key server only ever receives ciphertext</label>
       <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
-      <p class="note" id="uploadNote">You encrypt the master yourself: creating the track encrypts it in this app (AES-256-GCM, .boltenc) and uploads only ciphertext to the key server, with the track key wrapped to the server's public key for release to aligned owners. The server never receives your plaintext master, and it is never registered on-chain. Honest custody note: the server holds the wrapped track key and the private key that unwraps it for aligned owners — whoever holds that server key plus the public ciphertext could decrypt, so the operator's key custody is part of the trust.</p>
+      <p class="note" id="uploadNote">You encrypt the master yourself: creating the track encrypts it in this app (AES-256-GCM, .boltenc) and uploads only ciphertext to the key server, with the track key wrapped to the server's post-quantum hybrid public key (ML-KEM-768 + X25519) for release to aligned owners — automatically, no extra step. The server never receives your plaintext master, and it is never registered on-chain. Honest custody note: the server holds the wrapped track key and the private key that unwraps it for aligned owners — whoever holds that server key plus the public ciphertext could decrypt, so the operator's key custody is part of the trust.</p>
       <label style="font-weight:400"><input type="checkbox" id="plainMasterTestOnly" style="width:auto"> Test only: I understand a plain (unencrypted) master URI is public and permanent on-chain, and I still want to register it. (Required to register any non-.boltenc master; never use for a real release.)</label>
       <div class="row" style="margin-top:18px">
         <button id="createTrackBtn" class="accent">Create track — free (+ gas)</button>
@@ -302,6 +302,11 @@ const CAMPAIGNS_ADDRESS = "0x0000000000000000000000000000000000000000";
    server. The server releases a track key only when the wallet signature,
    the token's WOTS line, ownership, and canPlay all align. */
 const KEY_SERVER_URL = "";
+/* Optional pinned key-server wrapping-key fingerprint (SHA-256 of the
+   hybrid public key, from GET /server-key). Set this at deploy time:
+   uploads then refuse any server key that does not match it exactly.
+   Empty = trust-on-first-use with the fingerprint displayed at upload. */
+const EXPECTED_SERVER_KEY_FINGERPRINT = "";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
 const POLYGON_CHAIN_ID = 137;
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
@@ -313,7 +318,7 @@ const REGISTRY_ABI = [
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
   "function createTrack(uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price) returns (uint256 trackId)",
-  "function buyCopy(uint256 trackId, bytes32 wotsPkHash) returns (uint256 tokenId)",
+  "function buyCopy(uint256 trackId, bytes32 wotsPkHash, uint256 expectedTokenId) returns (uint256 tokenId)",
   "function buyBatch(uint256 trackId, uint256 quantity, bytes32[] wotsPkHashes, uint256 expectedFirstTokenId) returns (uint256 firstTokenId)",
   "function transferFile(uint256 tokenId, address to)",
   "function transferBatch(uint256[] tokenIds, address to)",
@@ -495,7 +500,7 @@ async function saveProfile() {
   requireReady();
   const name = $("profileName").value.trim();
   const uri = $("profileURI").value.trim();
-  await confirmAndSend({
+  const receipt = await confirmAndSend({
     title: "Save profile — free (+ gas)",
     rows: [["Profile fee", "$0.00 USDC"]],
     usdcTotal: 0n,
@@ -503,6 +508,7 @@ async function saveProfile() {
   });
   profileCache.delete(account.toLowerCase());
   await refreshProfile();
+  return receipt;
 }
 
 /* ---------- Fee transparency: confirm modal + gas on hold ---------- */
@@ -587,7 +593,7 @@ async function confirmAndSend({ title, rows, usdcTotal, method, args, contract =
           " · total paid " + usdcFmt(parsed.args.totalPaid);
       }
       if (parsed && parsed.name === "FeeBreakdown") {
-        breakdown = "\nFeeBreakdown on-chain: artist " + usdcFmt(parsed.args.artistAmount) +
+        breakdown += "\nFeeBreakdown on-chain: artist " + usdcFmt(parsed.args.artistAmount) +
           " · seller " + usdcFmt(parsed.args.sellerAmount) +
           " · treasury " + usdcFmt(parsed.args.treasuryAmount) +
           " · total " + usdcFmt(parsed.args.total);
@@ -720,7 +726,7 @@ async function slotCard(slot, attribution = null) {
     <div class="meta">Per copy: + send fee 0.02 USDC split treasury/artist (0.01 if seller is the artist) + Polygon gas.
     Buy several and every copy settles at that same per-copy split, atomically in one transaction — exact totals shown before signing.</div>
     <div class="row">
-      <input type="number" min="1" max="${count}" value="1" aria-label="Quantity (1 to ${count})" style="max-width:110px">
+      <input type="number" min="1" max="${Math.min(count, 100)}" value="1" aria-label="Quantity (1 to ${Math.min(count, 100)} per checkout)" style="max-width:110px">
       <span class="meta">of ${count} available</span>
     </div>
     <div class="row">
@@ -744,8 +750,9 @@ async function buySlot(slot, qty, attribution = null) {
   requireReady();
   requireKeyFile();
   await requireTrackNotFrozen(slot.trackId, "buying copies");
-  if (!Number.isInteger(qty) || qty < 1 || qty > slot.tokenIds.length)
-    throw new Error("Quantity must be 1–" + slot.tokenIds.length + " (copies available in this slot).");
+  if (!Number.isInteger(qty) || qty < 1 || qty > Math.min(slot.tokenIds.length, 100))
+    throw new Error("Quantity must be 1–" + Math.min(slot.tokenIds.length, 100) +
+      " per checkout (copies available in this slot: " + slot.tokenIds.length + ").");
   const tokenIds = slot.tokenIds.slice(0, qty);
 
   let campaignId = 0n, affiliate = ethers.ZeroAddress, campaignNote = null;
@@ -891,7 +898,7 @@ async function mintCopy(trackId) {
     title: "Mint 1 copy",
     rows: [["Artist price", usdcFmt(q.artistAmount)], ["Creation fee to treasury (0.01/copy)", usdcFmt(q.treasuryAmount)],
            ["This NFT's own WOTS pattern", "anchored on-chain at mint (+ gas)"]],
-    usdcTotal: q.total, method: "buyCopy(uint256,bytes32)", args: [trackId, pkHash]
+    usdcTotal: q.total, method: "buyCopy(uint256,bytes32,uint256)", args: [trackId, pkHash, predictedTokenId]
   });
   if (receipt) {
     const pairs = [];
@@ -899,7 +906,7 @@ async function mintCopy(trackId) {
       addUnlockLine(ev.tokenId, ev.trackId);
       pairs.push({ tokenId: ev.tokenId, pkHash: tokenPatternPkHash(keyFile.seed, ev.tokenId, ev.trackId) });
     }
-    await ensureAnchored(pairs); // no-op unless another mint interleaved
+    await ensureAnchored(pairs); // no-op: expectedTokenId guard reverts on interleave
     await rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
     await loadLibrary();
   }
@@ -933,7 +940,7 @@ async function mintBatch(trackId, quantity) {
         addUnlockLine(ev.firstTokenId + i, ev.trackId);
         pairs.push({ tokenId: ev.firstTokenId + i, pkHash: tokenPatternPkHash(keyFile.seed, ev.firstTokenId + i, ev.trackId) });
       }
-    await ensureAnchored(pairs); // no-op unless another mint interleaved
+    await ensureAnchored(pairs); // no-op: expectedTokenId guard reverts on interleave
     await rewriteKeyFile(quantity + " copies minted — each with its own WOTS pattern anchored on-chain, " + quantity + " unlock lines printed.");
     await loadLibrary();
   }
@@ -983,7 +990,8 @@ async function pinFile(tokenId, priceText) {
 
 async function unpinFile(tokenId) {
   requireReady();
-  requireKeyFile();
+  // No key-file gate: unpinning must always be possible (mispriced or
+  // frozen listing, lost key file) — it changes no unlock lines.
   // Unpinning is FREE (gas only) — a seller can always pull a listing,
   // even with no USDC or allowance. Pinning still costs the pin fee.
   const receipt = await confirmAndSend({
@@ -1017,8 +1025,11 @@ async function sendFile(tokenId, toText) {
    before anything leaves the device: fresh per-track AES-256-GCM key,
    .boltenc v1 container (docs/encryption-format.md), contentHash =
    SHA-256(plaintext). Only ciphertext is uploaded, with the track key
-   wrapped (RSA-OAEP-256) to the key server's public key so the server
-   can release it to aligned owners later. The server never receives
+   hybrid-wrapped (ML-KEM-768 + X25519 -> HKDF-SHA256 -> AES-256-GCM,
+   wrap v2) to the key server's public key so the server can release it
+   to aligned owners later. Post-quantum custody: no RSA anywhere, so a
+   recorded wrap cannot be opened later by a quantum adversary. The wrap
+   is invisible — same upload flow, zero added artist steps. The server never receives
    plaintext and rejects plaintext uploads. If the server is absent or
    refuses, creation aborts — the app never silently falls back to
    registering a plain master. */
@@ -1026,16 +1037,73 @@ async function sha256HexOf(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+/* Post-quantum hybrid wrap (v2), mirroring bav-key-server.mjs exactly:
+   ML-KEM-768 (FIPS 203) + X25519 -> HKDF-SHA256 -> AES-256-GCM.
+   Wrapped = 0x02 || mlkemCt(1088) || ephX25519Pk(32) || iv(12) ||
+   AES-256-GCM(trackKey)(48) = 1181 bytes. KEK salt = SHA-256(server
+   public key), info = label, AAD = label || mlkemCt || ephX25519Pk.
+   Noble libraries are loaded lazily from the pinned CDN versions below
+   only when an artist uploads — fans never load them, and neither side
+   takes any extra step. Versions match package.json exactly. */
+const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
+let nobleWrapLibs = null;
+async function loadWrapLibs() {
+  if (!nobleWrapLibs) {
+    const [kem, curves] = await Promise.all([
+      import("https://cdn.jsdelivr.net/npm/@noble/post-quantum@0.8.0/ml-kem.js/+esm"),
+      import("https://cdn.jsdelivr.net/npm/@noble/curves@2.5.0/ed25519.js/+esm")
+    ]);
+    nobleWrapLibs = { ml_kem768: kem.ml_kem768, x25519: curves.x25519 };
+  }
+  return nobleWrapLibs;
+}
 async function fetchServerWrapKey() {
   const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/server-key");
   if (!r.ok) throw new Error("key server did not provide its wrapping key (GET /server-key failed)");
   const info = await r.json();
-  if (info.algorithm !== "RSA-OAEP-256" || !info.publicKeySpki)
-    throw new Error("key server wrapping key is not RSA-OAEP-256 — refusing to upload");
-  const key = await crypto.subtle.importKey(
-    "spki", base64ToBytes(info.publicKeySpki),
-    { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
-  return { key, fingerprint: info.fingerprint };
+  if (info.algorithm !== WRAP_ALGORITHM || !info.publicKey)
+    throw new Error("key server wrapping key is not " + WRAP_ALGORITHM + " — refusing to upload");
+  const publicKey = base64ToBytes(info.publicKey);
+  if (publicKey.length !== 1216)
+    throw new Error("key server hybrid public key has wrong length — refusing to upload");
+  const fingerprint = await sha256HexOf(publicKey);
+  if (info.fingerprint && info.fingerprint.toLowerCase() !== fingerprint)
+    throw new Error("key server fingerprint does not match its public key — refusing to upload");
+  if (EXPECTED_SERVER_KEY_FINGERPRINT &&
+      EXPECTED_SERVER_KEY_FINGERPRINT.toLowerCase() !== fingerprint)
+    throw new Error("key server fingerprint does not match the pinned fingerprint — refusing to upload");
+  return { publicKey, fingerprint };
+}
+async function hybridWrapTrackKey(serverPublicKey, trackKey, labelHash, role) {
+  const { ml_kem768, x25519 } = await loadWrapLibs();
+  const label = new TextEncoder().encode(
+    "BAV-KEY-WRAP-v2|" + labelHash.toLowerCase() + "|" + role);
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(serverPublicKey.subarray(0, 1184));
+  const ephSecret = x25519.utils.randomSecretKey();
+  const ephPublic = x25519.getPublicKey(ephSecret);
+  const xShared = x25519.getSharedSecret(ephSecret, serverPublicKey.subarray(1184));
+  if (xShared.every((b) => b === 0)) throw new Error("hybrid wrap failed (X25519 contributory check)");
+  const ikm = new Uint8Array(64);
+  ikm.set(sharedSecret, 0); ikm.set(xShared, 32);
+  const salt = new Uint8Array(await crypto.subtle.digest("SHA-256", serverPublicKey));
+  const hkdfKey = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const kek = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt, info: label }, hkdfKey, 256));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new Uint8Array(label.length + cipherText.length + ephPublic.length);
+  aad.set(label, 0); aad.set(cipherText, label.length);
+  aad.set(ephPublic, label.length + cipherText.length);
+  const kekKey = await crypto.subtle.importKey("raw", kek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const body = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: aad }, kekKey, trackKey));
+  const wrapped = new Uint8Array(1 + cipherText.length + ephPublic.length + iv.length + body.length);
+  wrapped[0] = 2;
+  wrapped.set(cipherText, 1);
+  wrapped.set(ephPublic, 1 + cipherText.length);
+  wrapped.set(iv, 1 + cipherText.length + ephPublic.length);
+  wrapped.set(body, 1 + cipherText.length + ephPublic.length + iv.length);
+  ikm.fill(0); kek.fill(0);
+  return wrapped;
 }
 /* Encrypt one file locally and wrap its key for the server. Returns the
    upload part plus the plaintext hash the artist attests by signing.
@@ -1062,10 +1130,8 @@ async function encryptForUpload(file, wrapKey, role, labelHash) {
       { name: "AES-GCM", iv, additionalData: header }, aesKey, body);
     if ((await sha256HexOf(new Uint8Array(check))) !== plainHash)
       throw new Error("local encryption self-test failed — nothing uploaded");
-    const label = new TextEncoder().encode(
-      "BAV-KEY-WRAP-v1|" + (labelHash || plainHash).toLowerCase() + "|" + role);
-    const wrapped = new Uint8Array(await crypto.subtle.encrypt(
-      { name: "RSA-OAEP", label }, wrapKey, trackKey));
+    const wrapped = await hybridWrapTrackKey(
+      wrapKey, trackKey, labelHash || plainHash, role);
     return {
       plainHash,
       part: {
@@ -1089,16 +1155,17 @@ async function uploadMasterToKeyServer(file, sampleFile) {
     const profile = await registry.profiles(account);
     if (!profile.exists) {
       setStatus("Creating your free on-chain profile first — the key server requires one before upload…");
-      await saveProfile();
+      if (!(await saveProfile()))
+        throw new Error("Profile creation cancelled — upload stopped before encryption or signing.");
     }
   } catch (e) {
     if (/profile/i.test(errText(e))) throw e;
     /* profile read failure surfaces at upload instead */
   }
-  const { key: wrapKey, fingerprint } = await fetchServerWrapKey();
+  const { publicKey: wrapKey, fingerprint } = await fetchServerWrapKey();
   setStatus("Key-server wrapping-key fingerprint: " + fingerprint +
-    " — pin this out-of-band; if it ever changes unexpectedly, do not upload.");
-  setStatus("Encrypting " + file.name + " in this app — only ciphertext will be uploaded…");
+    " — pin this out-of-band; if it ever changes unexpectedly, do not upload.\n" +
+    "Encrypting " + file.name + " in this app — only ciphertext will be uploaded…");
   const master = await encryptForUpload(file, wrapKey, "master");
   const body = {
     wallet: account,
@@ -1147,6 +1214,19 @@ async function createTrack() {
   let contentHash = $("contentHash").value.trim();
   const masterFile = $("hashFile").files && $("hashFile").files[0];
   const testOnlyPlain = $("plainMasterTestOnly").checked;
+  // Validate everything checkable BEFORE encrypting/uploading/signing,
+  // so a bad price or URI never wastes an upload signature.
+  let price;
+  try { price = ethers.parseUnits($("trackPrice").value || "0", 6); }
+  catch (_) { throw new Error("Per-copy price must be a valid USDC amount (0 or more)."); }
+  if (price < 0n) throw new Error("Per-copy price cannot be negative.");
+  for (const [label, uri] of [["Cover art URI", imageURI], ["Sample URI", sampleURI], ["Master media URI", mediaURI]])
+    if (uri && !/^(https:\/\/|ipfs:\/\/)/i.test(uri))
+      throw new Error(label + " must start with https:// or ipfs://.");
+  if (!masterFile && mediaURI && !isBoltEnc(mediaURI) && !testOnlyPlain)
+    throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent.");
+  if (!masterFile && contentHash && !/^0x[0-9a-fA-F]{64}$/.test(contentHash))
+    throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
 
   if (masterFile && KEY_SERVER_URL) {
     const uploaded = await uploadMasterToKeyServer(masterFile, sampleFile);
@@ -1166,7 +1246,6 @@ async function createTrack() {
     throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent — anyone can fetch it forever. " +
       "Encrypt the master in this app via the key-server upload, enter a .boltenc URI, or tick the test-only box if this is only a test.");
   if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
-  const price = ethers.parseUnits($("trackPrice").value || "0", 6);
   const receipt = await confirmAndSend({
     title: "Create track — free (+ gas)",
     rows: [["Track registration fee", "$0.00 USDC"],
@@ -1696,15 +1775,19 @@ async function checkAlignment() {
   const lineById = new Map(keyFile.lines.map((l) => [l.tokenId, l]));
   const matched = owned.filter((id) => lineById.has(id));
   const missing = owned.filter((id) => !lineById.has(id));
-  const extra = keyFile.lines.map((l) => l.tokenId).filter((id) => !owned.includes(id));
+  // Over the client scan cap we cannot prove a line is extra — never
+  // report (or sync away) lines for tokens we simply did not scan.
+  const truncated = balance > SCAN_LIMIT;
+  const extra = truncated ? [] :
+    keyFile.lines.map((l) => l.tokenId).filter((id) => !owned.includes(id));
   const mismatched = [];
   for (const id of matched) {
     const anchored = await registry.tokenWotsPkHash(id);
     if (anchored.toLowerCase() !== lineById.get(id).pkHash.toLowerCase()) mismatched.push(id);
   }
   const result = {
-    aligned: missing.length === 0 && extra.length === 0 && mismatched.length === 0,
-    owned, matched, missing, extra, mismatched
+    aligned: !truncated && missing.length === 0 && extra.length === 0 && mismatched.length === 0,
+    owned, matched, missing, extra, mismatched, truncated
   };
   renderAlignment(result);
   return result;
@@ -1878,6 +1961,10 @@ async function syncKeyFile() {
   if (keyFile.wallet.toLowerCase() !== account.toLowerCase())
     throw new Error("Loaded key file belongs to a different wallet.");
   const balance = Number(await registry.balanceOf(account));
+  if (balance > SCAN_LIMIT)
+    throw new Error("Library holds " + balance + " NFTs, over this app's " + SCAN_LIMIT +
+      "-token client scan cap. Sync is refused so lines for unscanned tokens are never edited out; " +
+      "use an indexer-backed client for libraries this size.");
   const owned = new Map(); // tokenId -> trackId
   for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) {
     const tokenId = await registry.tokenOfOwnerByIndex(account, i);
