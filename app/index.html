@@ -146,8 +146,12 @@
       <h3>Player</h3>
       <div id="nowPlaying" class="meta">Player locked. Upload your .bolt key file below; it starts only when the file's lines align with the NFTs your wallet owns.</div>
       <div id="alignmentStatus" class="meta">Alignment: no key file loaded — player locked.</div>
-      <audio id="audioPlayer" controls hidden></audio>
-      <video id="videoPlayer" controls hidden playsinline></video>
+      <audio id="audioPlayer" controls controlsList="nodownload" hidden></audio>
+      <video id="videoPlayer" controls controlsList="nodownload" disablepictureinpicture hidden playsinline></video>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost small" id="lockPlayerBtn">Stop &amp; lock player</button>
+        <span class="meta">Encrypted masters decrypt in memory only and play from a temporary blob — no download, no plain media URL in the page. Stopping, changing track, or locking clears the key and revokes the blob.</span>
+      </div>
     </div>
     <div class="card" style="margin-bottom:16px">
       <h3>.bolt key file — WOTS content unlock</h3>
@@ -168,6 +172,9 @@
       This file unlocks content only; it is separate from any vault spend keys and can never move your NFTs or
       money. Guard it like a house key: it contains your content seed.</p>
       <div id="keyFileStatus" class="meta">No key file loaded — player locked. Generate one, or upload your existing .bolt key file.</div>
+      <label for="keyFilePassphrase">Key-file passphrase (optional, recommended)</label>
+      <input id="keyFilePassphrase" type="password" autocomplete="new-password" placeholder="Leave blank to download the plain key file">
+      <p class="note">If set, every key-file download is encrypted at rest with this passphrase (PBKDF2-SHA256 + AES-256-GCM); enter the same passphrase here (or when prompted) to upload it back. Plain (unencrypted) key files still import. The passphrase is never stored or sent anywhere — lose it and that encrypted printing cannot be opened.</p>
       <div class="row" style="margin-top:12px">
         <button class="accent small" id="genKeyFileBtn">Generate key file</button>
         <label class="ghost small" style="cursor:pointer">Upload key file
@@ -193,20 +200,24 @@
       <select id="mediaType">
         <option value="0">MP3</option><option value="1">MP4</option><option value="2">WAV</option>
       </select>
-      <label for="imageURI">Cover art URI (optional, https:// or ipfs://)</label>
-      <input id="imageURI" placeholder="ipfs://… or https://…">
-      <label for="sampleURI">Sample URI (required)</label>
-      <input id="sampleURI" placeholder="ipfs://… or https://…">
-      <label for="mediaURI">Master media URI (required)</label>
-      <input id="mediaURI" placeholder="ipfs://… or https://…">
-      <label for="contentHash">Master content hash (SHA-256, 0x + 64 hex)</label>
+      <label for="imageURI">Cover art URI (required, https:// or ipfs://)</label>
+      <input id="imageURI" placeholder="ipfs://… or https://…" required>
+      <label for="sampleURI">Sample URI (required unless you upload a sample clip below)</label>
+      <input id="sampleURI" placeholder="ipfs://… or https://… (.boltenc = encrypted sample)">
+      <label for="sampleFile">…or sample clip file — uploaded with the master and encrypted by the key server</label>
+      <input id="sampleFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
+      <label for="mediaURI">Encrypted master media URI (.boltenc — filled by upload below)</label>
+      <input id="mediaURI" placeholder="ipfs://….boltenc or https://….boltenc">
+      <label for="contentHash">Master content hash (SHA-256 of the plaintext, 0x + 64 hex)</label>
       <input id="contentHash" placeholder="0x…">
-      <label for="hashFile">…or pick the master file to compute its SHA-256 locally</label>
+      <label for="hashFile">Master file — pick it to compute its SHA-256 locally and, when the key server is configured, upload it for encryption</label>
       <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
+      <p class="note" id="uploadNote">With a key server configured, creating the track first sends the master file to the key server over an authenticated request; the server encrypts it, hosts only the ciphertext (.boltenc), keeps the key, and returns the media URI + content hash registered on-chain. The plaintext master is never registered on-chain.</p>
+      <label style="font-weight:400"><input type="checkbox" id="plainMasterTestOnly" style="width:auto"> Test only: I understand a plain (unencrypted) master URI is public and permanent on-chain, and I still want to register it. (Required to register any non-.boltenc master; never use for a real release.)</label>
       <div class="row" style="margin-top:18px">
         <button id="createTrackBtn" class="accent">Create track — free (+ gas)</button>
       </div>
-      <p class="note">Chain state is public. For production releases, host the master encrypted (mediaURI = encrypted payload, contentHash = SHA-256 of the plaintext); each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay.</p>
+      <p class="note">Chain state is public — anything registered at a plain URI can be fetched by anyone, forever. Production masters must be encrypted (.boltenc) with contentHash = SHA-256 of the plaintext; cover art is required (token metadata carries the cover image only, never the master). A sample at a plain URI is a public marketing clip anyone can fetch; use an encrypted (.boltenc) sample if the sample itself must stay gated. Each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay, and the key server releases the decryption key only on that alignment.</p>
     </div>
 
     <div class="form" style="margin-top:18px">
@@ -247,7 +258,7 @@
       <div id="earningsBox" class="meta" style="margin-top:14px"></div>
     </div>
     <h3 style="margin-top:26px">Open campaigns — join as an affiliate</h3>
-    <p class="note">Joining is free (+ gas). Then <b>pin the campaign slot to your profile</b> —
+    <p class="note">Joining is free (+ gas). When you join you set your <b>minimum acceptable commission rate</b> — a sale through your profile reverts rather than pay you below that minimum if the seller later cuts the rate. Then <b>pin the campaign slot to your profile</b> —
     it displays on your storefront as a commission item, and purchases from your profile pay
     you automatically. Your share link is just a door to your profile. Unpin anytime; after
     unpinning, later sales earn you nothing. You cannot earn on your own purchase, and a
@@ -286,6 +297,11 @@ const CONTRACT_ADDRESS = "0x0000000000000000000000000000000000000000";
    checkout). Zero = not deployed: campaign/slot-quantity checkout stays
    disabled; single-copy buyPinned still works once the registry is set. */
 const CAMPAIGNS_ADDRESS = "0x0000000000000000000000000000000000000000";
+/* BAV key server base URL (bav-key-server.mjs). Empty = not configured:
+   encrypted masters cannot unlock until this points at the deployed
+   server. The server releases a track key only when the wallet signature,
+   the token's WOTS line, ownership, and canPlay all align. */
+const KEY_SERVER_URL = "";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
 const POLYGON_CHAIN_ID = 137;
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
@@ -297,15 +313,15 @@ const REGISTRY_ABI = [
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
   "function createTrack(uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price) returns (uint256 trackId)",
-  "function buyCopy(uint256 trackId) returns (uint256 tokenId)",
   "function buyCopy(uint256 trackId, bytes32 wotsPkHash) returns (uint256 tokenId)",
-  "function buyBatch(uint256 trackId, uint256 quantity) returns (uint256 firstTokenId)",
-  "function buyBatch(uint256 trackId, uint256 quantity, bytes32[] wotsPkHashes) returns (uint256 firstTokenId)",
+  "function buyBatch(uint256 trackId, uint256 quantity, bytes32[] wotsPkHashes, uint256 expectedFirstTokenId) returns (uint256 firstTokenId)",
   "function transferFile(uint256 tokenId, address to)",
   "function transferBatch(uint256[] tokenIds, address to)",
   "function pinForSale(uint256 tokenId, uint256 price)",
   "function unpinFromSale(uint256 tokenId)",
-  "function buyPinned(uint256 tokenId)",
+  "function buyPinned(uint256 tokenId, uint256 maxTotal)",
+  "function trackFrozen(uint256 trackId) view returns (bool)",
+  "function commissionRouter() view returns (address)",
   "function hearSample(uint256 trackId) returns (string sampleURI)",
   "function getSamplePlayback(uint256 trackId, address listener) view returns (bool unlocked, uint8 mediaType, bytes32 contentHash, string imageURI, string sampleURI)",
   "function canPlay(uint256 fileId, address wallet) view returns (bool)",
@@ -343,16 +359,14 @@ const CAMPAIGNS_ABI = [
   "function createCampaign(uint256 trackId, uint16 bps, uint64 expiry) returns (uint256 campaignId)",
   "function updateCampaignRate(uint256 campaignId, uint16 bps)",
   "function setCampaignActive(uint256 campaignId, bool active)",
-  "function joinCampaign(uint256 campaignId)",
+  "function joinCampaign(uint256 campaignId, uint16 minBps)",
   "function leaveCampaign(uint256 campaignId)",
   "function pinCampaignToProfile(uint256 campaignId)",
   "function unpinCampaignFromProfile(uint256 campaignId)",
-  "function buyViaAffiliateProfile(uint256 campaignId, uint256 tokenId, address affiliate)",
-  "function buySlotViaAffiliateProfile(uint256 campaignId, uint256[] tokenIds, address affiliate)",
+  "function buyViaAffiliateProfile(uint256 campaignId, uint256 tokenId, address affiliate, uint256 maxTotal)",
+  "function buySlotViaAffiliateProfile(uint256 campaignId, uint256[] tokenIds, address affiliate, uint256 maxTotal)",
   "function affiliatePins(uint256 campaignId, address affiliate) view returns (bool active, uint64 pinnedAt)",
-  "function buyViaCampaign(uint256 campaignId, uint256 tokenId, address affiliate)",
-  "function buySlotCopies(uint256 campaignId, uint256[] tokenIds, address affiliate)",
-  "function quoteCampaignBuy(uint256 campaignId, uint256 tokenId, address affiliate) view returns (uint256 price, uint256 commission, uint256 sellerNet, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
+  "function buySlotCopies(uint256[] tokenIds, uint256 maxTotal)",
   "function quoteSlotBuy(uint256 campaignId, uint256[] tokenIds, address affiliate) view returns (uint256 quantity, uint256 unitPrice, uint256 priceTotal, uint256 commissionTotal, uint256 sellerNetTotal, uint256 artistFeeTotal, uint256 treasuryFeeTotal, uint256 total)",
   "function campaigns(uint256) view returns (address seller, uint256 trackId, uint16 bps, bool active, uint64 expiry, uint256 sales, uint256 volume, uint256 commissionPaid)",
   "function nextCampaignId() view returns (uint256)",
@@ -360,7 +374,7 @@ const CAMPAIGNS_ABI = [
   "function affiliateEarnings(address affiliate) view returns (uint256)",
   "function campaignAffiliateEarnings(uint256 campaignId, address affiliate) view returns (uint256)",
   "event CampaignCreated(uint256 indexed campaignId, address indexed seller, uint256 indexed trackId, uint16 bps, uint64 expiry)",
-  "event AffiliateJoined(uint256 indexed campaignId, address indexed affiliate)",
+  "event AffiliateJoined(uint256 indexed campaignId, address indexed affiliate, uint16 minBps)",
   "event CommissionBreakdown(uint256 indexed campaignId, uint256 indexed tokenId, address indexed affiliate, address buyer, address seller, uint256 price, uint256 commission, uint256 sellerNet, uint256 artistAmount, uint256 treasuryAmount, uint256 total)",
   "event AffiliatePinnedToProfile(uint256 indexed campaignId, address indexed affiliate, uint256 indexed trackId, address seller, uint16 bps)",
   "event AffiliateUnpinnedFromProfile(uint256 indexed campaignId, address indexed affiliate)",
@@ -463,6 +477,11 @@ async function refreshProfile() {
         ". One free profile per wallet: library + player + storefront.";
       if (p.name) $("profileName").value = p.name;
       if (p.metadataURI) $("profileURI").value = p.metadataURI;
+      try {
+        const router = await registry.commissionRouter();
+        box.innerHTML += "<br>Commission router wired on-chain: " +
+          (router === ethers.ZeroAddress ? "not set yet" : esc(router)) + ".";
+      } catch (_) { /* display-only */ }
     } else {
       box.innerHTML = "<b>No profile yet.</b> Your free profile is created automatically on first interaction " +
         "(mint, sample, or track creation), or create it now — gas only, no fee. " +
@@ -590,10 +609,12 @@ async function getTrack(trackId) {
   const key = String(trackId);
   if (trackCache.has(key)) return trackCache.get(key);
   const t = await registry.tracks(trackId);
+  let frozen = false;
+  try { frozen = await registry.trackFrozen(trackId); } catch (_) { frozen = false; }
   const track = {
     trackId: BigInt(trackId), artist: t.artist, mediaType: Number(t.mediaType),
     description: t.description, imageURI: t.imageURI, sampleURI: t.sampleURI,
-    mediaURI: t.mediaURI, price: t.price, exists: t.exists
+    mediaURI: t.mediaURI, price: t.price, exists: t.exists, frozen
   };
   trackCache.set(key, track);
   return track;
@@ -607,6 +628,14 @@ async function artistLabel(address) {
     } catch (_) { profileCache.set(key, short(address)); }
   }
   return profileCache.get(key);
+}
+const frozenBadge = (track) => track && track.frozen
+  ? `<span class="pill warn">Track frozen by the platform — minting, pinning, buying, and playback are blocked</span>` : "";
+async function requireTrackNotFrozen(trackId, action) {
+  let frozen = false;
+  try { frozen = await registry.trackFrozen(trackId); } catch (_) { frozen = false; }
+  if (frozen) throw new Error("Track #" + trackId.toString() + " is frozen by the platform; " + action + " is blocked.");
+  return frozen;
 }
 function coverHtml(track) {
   return track.imageURI
@@ -684,6 +713,7 @@ async function slotCard(slot, attribution = null) {
     <h3>${esc(track.description)}</h3>
     <div class="row"><span class="pill">${count}x copies</span>
     ${attribution ? `<span class="pill warn">Commission item — affiliate earns ${(Number(attribution.bps) / 100).toFixed(2)}% from seller proceeds</span>` : ""}
+    ${frozenBadge(track)}
     <span class="meta">.bolt file · ${mediaName(track.mediaType)}</span></div>
     <div class="meta">Artist: ${esc(await artistLabel(track.artist))}<br>Seller: ${esc(await artistLabel(slot.seller))}</div>
     <div class="price">${usdcFmt(slot.price)} <span class="meta">per copy</span></div>
@@ -694,8 +724,8 @@ async function slotCard(slot, attribution = null) {
       <span class="meta">of ${count} available</span>
     </div>
     <div class="row">
-      <button class="ghost small" data-act="sample">Hear sample</button>
-      <button class="accent small grow" data-act="buy">Buy copies</button>
+      <button class="ghost small" data-act="sample" ${track.frozen ? "disabled" : ""}>Hear sample</button>
+      <button class="accent small grow" data-act="buy" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — sales blocked" : "Buy copies"}</button>
     </div>`;
   el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
   el.querySelector('[data-act="buy"]').onclick = () => {
@@ -713,6 +743,7 @@ async function slotCard(slot, attribution = null) {
 async function buySlot(slot, qty, attribution = null) {
   requireReady();
   requireKeyFile();
+  await requireTrackNotFrozen(slot.trackId, "buying copies");
   if (!Number.isInteger(qty) || qty < 1 || qty > slot.tokenIds.length)
     throw new Error("Quantity must be 1–" + slot.tokenIds.length + " (copies available in this slot).");
   const tokenIds = slot.tokenIds.slice(0, qty);
@@ -748,7 +779,8 @@ async function buySlot(slot, qty, attribution = null) {
     return buyPinned(tokenIds[0]);
   }
 
-  const q = await campaigns.quoteSlotBuy(campaignId, tokenIds, affiliate);
+  const q = await campaigns.quoteSlotBuy(campaignId, tokenIds,
+    viaProfile ? affiliate : ethers.ZeroAddress);
   const rows = [
     ["Copies", qty + "x at " + usdcFmt(q.unitPrice) + " per copy"],
     ["Listed price total", usdcFmt(q.priceTotal)],
@@ -762,12 +794,26 @@ async function buySlot(slot, qty, attribution = null) {
   rows.push(["Send-fee share to artist (" + qty + "x per-copy)", usdcFmt(q.artistFeeTotal)]);
   rows.push(["Send-fee share to treasury (" + qty + "x per-copy)", usdcFmt(q.treasuryFeeTotal)]);
   if (campaignNote) rows.push(["Campaign", campaignNote]);
+  rows.push(["Price guard (maxTotal)", "exactly " + usdcFmt(q.total) + " — the purchase reverts if the price moves before it settles"]);
 
+  // Commission is paid ONLY through the affiliate-profile pin paths.
+  // Direct slot checkout names no affiliate and pays no commission.
+  // maxTotal is the exact quoted total in every path.
+  let method, args;
+  if (viaProfile && qty === 1) {
+    method = "buyViaAffiliateProfile(uint256,uint256,address,uint256)";
+    args = [campaignId, tokenIds[0], affiliate, q.total];
+  } else if (viaProfile) {
+    method = "buySlotViaAffiliateProfile(uint256,uint256[],address,uint256)";
+    args = [campaignId, tokenIds, affiliate, q.total];
+  } else {
+    method = "buySlotCopies(uint256[],uint256)";
+    args = [tokenIds, q.total];
+  }
   const receipt = await confirmAndSend({
     title: "Buy " + qty + "x copies",
     rows, usdcTotal: q.total,
-    method: viaProfile ? "buySlotViaAffiliateProfile" : "buySlotCopies",
-    args: [campaignId, tokenIds, affiliate],
+    method, args,
     contract: campaigns
   });
   if (receipt) {
@@ -777,7 +823,7 @@ async function buySlot(slot, qty, attribution = null) {
       pairs.push({ tokenId, pkHash: tokenPatternPkHash(keyFile.seed, tokenId, slot.trackId) });
     }
     const anchored = await ensureAnchored(pairs);
-    rewriteKeyFile(anchored
+    await rewriteKeyFile(anchored
       ? qty + " copies bought — your WOTS patterns anchored on-chain, unlock lines printed."
       : qty + " copies bought — unlock lines printed, but patterns are not anchored yet. Use Sync / Anchor token patterns; the player stays locked until they are.");
     await loadMarketplace(); await loadLibrary();
@@ -792,15 +838,16 @@ async function trackCard(track) {
     <h3>${esc(track.description)}</h3>
     <div class="meta">Track #${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
     Artist: ${esc(await artistLabel(track.artist))}</div>
+    ${track.frozen ? `<div class="row">${frozenBadge(track)}</div>` : ""}
     <div class="price">${usdcFmt(track.price)} <span class="meta">per copy</span></div>
     <div class="meta">+ 0.01 USDC creation fee per copy + Polygon gas.</div>
     <div class="row">
-      <button class="ghost small" data-act="sample">Hear sample</button>
-      <button class="accent small grow" data-act="mint">Mint 1 copy</button>
+      <button class="ghost small" data-act="sample" ${track.frozen ? "disabled" : ""}>Hear sample</button>
+      <button class="accent small grow" data-act="mint" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — minting blocked" : "Mint 1 copy"}</button>
     </div>
     <div class="row">
-      <input type="number" min="10" max="100" value="10" aria-label="Batch quantity (10 to 100)" style="max-width:110px">
-      <button class="ghost small grow" data-act="batch">Mint batch (10–100)</button>
+      <input type="number" min="10" max="100" value="10" aria-label="Batch quantity (10 to 100)" style="max-width:110px" ${track.frozen ? "disabled" : ""}>
+      <button class="ghost small grow" data-act="batch" ${track.frozen ? "disabled" : ""}>Mint batch (10–100)</button>
     </div>`;
   el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
   el.querySelector('[data-act="mint"]').onclick = () => mintCopy(track.trackId).catch(reportErr);
@@ -814,6 +861,7 @@ async function trackCard(track) {
 /* ---------- Actions ---------- */
 async function hearSample(track) {
   requireReady();
+  await requireTrackNotFrozen(track.trackId, "sample playback");
   const before = await registry.getSamplePlayback(track.trackId, account);
   if (!before.unlocked) {
     const q = await registry.quoteSample(track.trackId, account);
@@ -825,12 +873,13 @@ async function hearSample(track) {
   }
   const data = await registry.getSamplePlayback(track.trackId, account);
   if (!data.unlocked || !data.sampleURI) { setStatus("Sample is still locked."); return; }
-  playMedia(data.sampleURI, data.mediaType, "Sample — " + track.description);
+  await playSample(track, data);
 }
 
 async function mintCopy(trackId) {
   requireReady();
   requireKeyFile();
+  await requireTrackNotFrozen(trackId, "minting");
   const q = await registry.quoteMint(trackId);
   // The NFT is programmed with its OWN WOTS pattern at mint: derive the
   // pattern for the tokenId about to be minted and anchor its pkHash in
@@ -851,7 +900,7 @@ async function mintCopy(trackId) {
       pairs.push({ tokenId: ev.tokenId, pkHash: tokenPatternPkHash(keyFile.seed, ev.tokenId, ev.trackId) });
     }
     await ensureAnchored(pairs); // no-op unless another mint interleaved
-    rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
+    await rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
     await loadLibrary();
   }
 }
@@ -859,6 +908,7 @@ async function mintCopy(trackId) {
 async function mintBatch(trackId, quantity) {
   requireReady();
   requireKeyFile();
+  await requireTrackNotFrozen(trackId, "minting");
   if (!Number.isInteger(quantity) || quantity < 10 || quantity > 100) throw new Error("Batch quantity must be 10–100 copies.");
   const q = await registry.quoteBatchMint(trackId, quantity);
   // Each copy is programmed with its OWN independent WOTS pattern,
@@ -871,8 +921,10 @@ async function mintBatch(trackId, quantity) {
     title: "Mint batch of " + quantity + " copies",
     rows: [["Artist price × " + quantity, usdcFmt(q.artistAmount)],
            ["Creation fee to treasury (0.01 × " + quantity + ")", usdcFmt(q.treasuryAmount)],
-           ["Each NFT's own WOTS pattern", "anchored on-chain at mint (+ gas)"]],
-    usdcTotal: q.total, method: "buyBatch(uint256,uint256,bytes32[])", args: [trackId, quantity, pkHashes]
+           ["Each NFT's own WOTS pattern", "anchored on-chain at mint (+ gas)"],
+           ["First token ID guard", "#" + firstPredicted.toString() + " — the mint reverts (nothing charged) if another mint interleaves and shifts the IDs, instead of mis-anchoring patterns"]],
+    usdcTotal: q.total, method: "buyBatch(uint256,uint256,bytes32[],uint256)",
+    args: [trackId, quantity, pkHashes, firstPredicted]
   });
   if (receipt) {
     const pairs = [];
@@ -882,7 +934,7 @@ async function mintBatch(trackId, quantity) {
         pairs.push({ tokenId: ev.firstTokenId + i, pkHash: tokenPatternPkHash(keyFile.seed, ev.firstTokenId + i, ev.trackId) });
       }
     await ensureAnchored(pairs); // no-op unless another mint interleaved
-    rewriteKeyFile(quantity + " copies minted — each with its own WOTS pattern anchored on-chain, " + quantity + " unlock lines printed.");
+    await rewriteKeyFile(quantity + " copies minted — each with its own WOTS pattern anchored on-chain, " + quantity + " unlock lines printed.");
     await loadLibrary();
   }
 }
@@ -890,13 +942,15 @@ async function mintBatch(trackId, quantity) {
 async function buyPinned(tokenId) {
   requireReady();
   requireKeyFile();
+  await requireTrackNotFrozen(await registry.fileTrack(tokenId), "buying this copy");
   const q = await registry.quoteBuyPinned(tokenId);
   const receipt = await confirmAndSend({
     title: "Buy pinned copy #" + tokenId.toString(),
     rows: [["Listed price to seller", usdcFmt(q.sellerAmount)],
            ["Send-fee share to artist", usdcFmt(q.artistAmount)],
-           ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)]],
-    usdcTotal: q.total, method: "buyPinned", args: [tokenId]
+           ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)],
+           ["Price guard (maxTotal)", "exactly " + usdcFmt(q.total) + " — the purchase reverts if the seller re-pins higher before it settles"]],
+    usdcTotal: q.total, method: "buyPinned(uint256,uint256)", args: [tokenId, q.total]
   });
   if (receipt) {
     // The sale cleared the seller's anchored pattern on-chain. Anchor
@@ -904,7 +958,7 @@ async function buyPinned(tokenId) {
     const trackId = await registry.fileTrack(tokenId);
     addUnlockLine(tokenId, trackId);
     const anchored = await ensureAnchored([{ tokenId, pkHash: tokenPatternPkHash(keyFile.seed, tokenId, trackId) }]);
-    rewriteKeyFile(anchored
+    await rewriteKeyFile(anchored
       ? "Pinned copy bought — your WOTS pattern for this NFT anchored on-chain, unlock line printed."
       : "Pinned copy bought — unlock line printed, but your pattern is not anchored yet. Use Sync / Anchor token patterns; the player stays locked until it is.");
     await loadMarketplace(); await loadLibrary();
@@ -914,6 +968,7 @@ async function buyPinned(tokenId) {
 async function pinFile(tokenId, priceText) {
   requireReady();
   requireKeyFile();
+  await requireTrackNotFrozen(await registry.fileTrack(tokenId), "pinning");
   const price = ethers.parseUnits(String(priceText || "0"), 6);
   if (price <= 0n) throw new Error("Pin price must be above zero.");
   const pinFee = await registry.PIN_FEE();
@@ -929,11 +984,12 @@ async function pinFile(tokenId, priceText) {
 async function unpinFile(tokenId) {
   requireReady();
   requireKeyFile();
-  const pinFee = await registry.PIN_FEE();
+  // Unpinning is FREE (gas only) — a seller can always pull a listing,
+  // even with no USDC or allowance. Pinning still costs the pin fee.
   const receipt = await confirmAndSend({
     title: "Unpin copy #" + tokenId.toString() + " from the sales page",
-    rows: [["Unpin fee to treasury", usdcFmt(pinFee)]],
-    usdcTotal: pinFee, method: "unpinFromSale", args: [tokenId]
+    rows: [["Unpinning", "Free — gas only, no USDC charged"]],
+    usdcTotal: 0n, method: "unpinFromSale", args: [tokenId]
   });
   if (receipt) { await loadLibrary(); await loadMarketplace(); }
 }
@@ -952,9 +1008,55 @@ async function sendFile(tokenId, toText) {
   });
   if (receipt) {
     removeUnlockLine(tokenId);
-    rewriteKeyFile("Copy sent — its unlock line was removed from your key file, since you don't own that NFT anymore.");
+    await rewriteKeyFile("Copy sent — its unlock line was removed from your key file, since you don't own that NFT anymore.");
     await loadLibrary();
   }
+}
+
+/* Send the plaintext master to the key server (authenticated by wallet
+   signature). The server encrypts it (AES-256-GCM, .boltenc), hosts only
+   the ciphertext, keeps the per-track key, and returns the mediaURI +
+   plaintext contentHash to register on-chain. If the server is absent or
+   refuses, creation aborts — the app never silently falls back to
+   registering a plain master. */
+async function uploadMasterToKeyServer(file, sampleFile) {
+  if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
+  if (file.size > 100 * 1024 * 1024) throw new Error("Master file is over 100 MB — too large for the key-server upload.");
+  if (sampleFile && sampleFile.size > 100 * 1024 * 1024) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
+  // The key server requires an on-chain profile before it accepts an
+  // upload; create the free profile first if this wallet has none.
+  try {
+    const profile = await registry.profiles(account);
+    if (!profile.exists) {
+      setStatus("Creating your free on-chain profile first — the key server requires one before upload…");
+      await saveProfile();
+    }
+  } catch (e) {
+    if (/profile/i.test(errText(e))) throw e;
+    /* profile read failure surfaces at upload instead */
+  }
+  const { message, signature } = await signedServerMessage("upload", 0);
+  setStatus("Uploading master to the key server for encryption (" + file.name + ")…");
+  const masterBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+  const body = {
+    wallet: account, signature, message,
+    trackId: 0, // pre-registration upload; the artist registers the returned URIs
+    plaintext: masterBase64,
+    fileBase64: masterBase64,
+    fileName: file.name,
+    mediaType: Number($("mediaType").value)
+  };
+  if (sampleFile) body.sample = bytesToBase64(new Uint8Array(await sampleFile.arrayBuffer()));
+  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (!r.ok) throw new Error("key server refused the upload: " + (await r.text()));
+  const out = await r.json(); // { mediaURI, contentHash }
+  if (!out.mediaURI || !/^0x[0-9a-fA-F]{64}$/.test(out.contentHash || ""))
+    throw new Error("key server upload returned no usable mediaURI/contentHash — track not registered.");
+  return out;
 }
 
 async function createTrack() {
@@ -962,37 +1064,265 @@ async function createTrack() {
   const description = $("trackDescription").value.trim();
   const byteLen = new TextEncoder().encode(description).length;
   if (byteLen < 1 || byteLen > 200) throw new Error("Description must be 1–200 bytes (currently " + byteLen + ").");
-  const contentHash = $("contentHash").value.trim();
-  if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the master).");
+  const imageURI = $("imageURI").value.trim();
+  if (!imageURI) throw new Error("Cover art URI is required — token metadata carries the cover image, so a track without cover art has no image.");
+  let sampleURI = $("sampleURI").value.trim();
+  const sampleFile = $("sampleFile").files && $("sampleFile").files[0];
+  if (!sampleURI && !(sampleFile && KEY_SERVER_URL))
+    throw new Error("Sample URI is required (or pick a sample clip file to upload encrypted with the master).");
+  let mediaURI = $("mediaURI").value.trim();
+  let contentHash = $("contentHash").value.trim();
+  const masterFile = $("hashFile").files && $("hashFile").files[0];
+  const testOnlyPlain = $("plainMasterTestOnly").checked;
+
+  if (masterFile && KEY_SERVER_URL) {
+    const uploaded = await uploadMasterToKeyServer(masterFile, sampleFile);
+    mediaURI = uploaded.mediaURI;
+    contentHash = uploaded.contentHash;
+    if (uploaded.sampleURI) { sampleURI = uploaded.sampleURI; $("sampleURI").value = sampleURI; }
+    $("mediaURI").value = mediaURI;
+    $("contentHash").value = contentHash;
+  }
+  if (!sampleURI) throw new Error("Sample URI is required — the key server returned no sample URI; enter one or pick a sample clip file."); else if (masterFile && !KEY_SERVER_URL && !testOnlyPlain) {
+    throw new Error("No key server is configured (KEY_SERVER_URL is empty), so this master cannot be encrypted. " +
+      "Registering it at a plain URI would make the master public and permanent on-chain. " +
+      "Configure the key server, register an already-encrypted .boltenc URI, or tick the test-only box to proceed anyway.");
+  }
+  if (!mediaURI) throw new Error("Master media URI is required — pick the master file for key-server upload, or enter an encrypted .boltenc URI.");
+  if (!isBoltEnc(mediaURI) && !testOnlyPlain)
+    throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent — anyone can fetch it forever. " +
+      "Upload the master through the key server, enter a .boltenc URI, or tick the test-only box if this is only a test.");
+  if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
   const price = ethers.parseUnits($("trackPrice").value || "0", 6);
   const receipt = await confirmAndSend({
     title: "Create track — free (+ gas)",
     rows: [["Track registration fee", "$0.00 USDC"],
-           ["Your per-copy price (paid by fans at mint)", usdcFmt(price)]],
+           ["Your per-copy price (paid by fans at mint)", usdcFmt(price)],
+           ["Cover art", imageURI],
+           ["Master", isBoltEnc(mediaURI) ? "encrypted (.boltenc) — key held by the key server, released only to aligned owners"
+                                           : "PLAIN URI (test only) — public and permanent on-chain"]],
     usdcTotal: 0n, method: "createTrack",
     args: [Number($("mediaType").value), contentHash, description,
-           $("imageURI").value.trim(), $("sampleURI").value.trim(), $("mediaURI").value.trim(), price]
+           imageURI, sampleURI, mediaURI, price]
   });
   if (receipt) { trackCache.clear(); await loadMarketplace(); await loadStorefront(account); }
 }
 
 /* ---------- Library + player ---------- */
-function playMedia(uri, mediaType, label) {
-  const url = mediaUrl(uri);
+/* Fortified player. Encrypted masters (.boltenc: IV 12 bytes prepended,
+   then AES-256-GCM ciphertext+tag) are fetched as ciphertext, decrypted
+   IN MEMORY via WebCrypto, and played from a blob URL that is revoked on
+   stop / track change / lock / session expiry. No download button, no
+   plain media URL in the DOM, no persistent plaintext cache. The released
+   key lives only in a memory variable, is zeroed as soon as WebCrypto has
+   imported it, and is cleared on lock/track change. Honest limit: this
+   stops non-owners and casual link-sharing; it cannot stop a legitimate
+   owner capturing audio from their own device. */
+const MIME_BY_TYPE = ["audio/mpeg", "video/mp4", "audio/wav"];
+const isBoltEnc = (uri) => /\.boltenc($|\?)/i.test(uri || "");
+let currentBlobUrl = null;
+let currentKeyBytes = null; // memory only; zeroed after import / on lock
+let playerLockTimer = null;
+
+function bytesToBase64(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(out);
+}
+function base64ToBytes(b64) {
+  const bin = atob(String(b64).trim());
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function clearCurrentKey() {
+  if (currentKeyBytes) { currentKeyBytes.fill(0); currentKeyBytes = null; }
+}
+function stopPlayer(reason) {
+  if (playerLockTimer) { clearTimeout(playerLockTimer); playerLockTimer = null; }
+  for (const el of [$("audioPlayer"), $("videoPlayer")]) {
+    try { el.pause(); } catch (_) { /* not playing */ }
+    el.removeAttribute("src");
+    el.hidden = true;
+    try { el.load(); } catch (_) { /* reset */ }
+  }
+  if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }
+  clearCurrentKey();
+  if (reason) $("nowPlaying").textContent = reason;
+}
+function playBlobUrl(url, mediaType, label) {
+  stopPlayer(); // track change: revoke previous blob + clear previous key
+  currentBlobUrl = url;
   const audio = $("audioPlayer"), video = $("videoPlayer");
   $("nowPlaying").textContent = label;
-  if (Number(mediaType) === 1) {
-    audio.hidden = true; audio.pause();
-    video.hidden = false; video.src = url; video.play().catch(() => {});
-  } else {
-    video.hidden = true; video.pause();
-    audio.hidden = false; audio.src = url; audio.play().catch(() => {});
-  }
+  const el = Number(mediaType) === 1 ? video : audio;
+  el.hidden = false;
+  el.src = url;
+  el.play().catch(() => {});
   document.querySelector('[data-tab="library"]').click();
+}
+/* Plain URIs exist only as test-only masters and public marketing
+   samples. Fetch to a blob so the URL is not sitting in the DOM when the
+   host allows CORS; fall back to direct playback with an honest warning. */
+async function playPlainUri(uri, mediaType, label) {
+  try {
+    const r = await fetch(mediaUrl(uri));
+    if (!r.ok) throw new Error("fetch failed: " + r.status);
+    const blob = await r.blob();
+    playBlobUrl(URL.createObjectURL(blob), mediaType, label);
+  } catch (_) {
+    stopPlayer();
+    const el = Number(mediaType) === 1 ? $("videoPlayer") : $("audioPlayer");
+    $("nowPlaying").textContent = label;
+    el.hidden = false;
+    el.src = mediaUrl(uri);
+    el.play().catch(() => {});
+    document.querySelector('[data-tab="library"]').click();
+  }
+}
+function sessionExpiryMs(released) {
+  const raw = released && (released.expiresAt ??
+    (released.session && released.session.expiresAt) ?? released.sessionExpiresAt);
+  if (!raw) return null;
+  const n = typeof raw === "number" ? raw : Date.parse(raw);
+  if (!Number.isFinite(n)) return null;
+  return n < 1e12 ? n * 1000 : n; // accept epoch seconds or milliseconds
+}
+/* Decrypt a .boltenc payload in memory and play it. `released` is the key
+   server's { key (base64, 32 bytes), url, expiresAt/session } response;
+   the ciphertext URL itself is never written into the DOM or status.
+   Two container layouts are accepted: the key server's .boltenc v1
+   (20-byte "BOLT" header, IV at offset 8, header as AAD, tag appended)
+   and the bare layout (12-byte IV prepended, then ciphertext+tag). When
+   expectedHash is given, SHA-256(plaintext) must match it before playing. */
+async function playEncrypted(released, fallbackUri, mediaType, label, expectedHash) {
+  stopPlayer();
+  const expiry = sessionExpiryMs(released);
+  if (expiry && expiry <= Date.now())
+    throw new Error("key-server session already expired — press Play again to re-check alignment.");
+  if (!released || !released.key) throw new Error("key server released no key.");
+  currentKeyBytes = base64ToBytes(released.key);
+  if (currentKeyBytes.length !== 32) { clearCurrentKey(); throw new Error("released key is not 32 bytes (AES-256)."); }
+  let cryptoKey;
+  try {
+    cryptoKey = await crypto.subtle.importKey("raw", currentKeyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
+  } finally {
+    clearCurrentKey(); // raw key bytes zeroed; only the non-extractable CryptoKey remains, briefly
+  }
+  const cipherUrl = mediaUrl(released.url || fallbackUri);
+  const r = await fetch(cipherUrl);
+  if (!r.ok) throw new Error("ciphertext fetch failed: " + r.status);
+  const buf = new Uint8Array(await r.arrayBuffer());
+  let plain;
+  if (buf.length >= 20 && buf[0] === 0x42 && buf[1] === 0x4f && buf[2] === 0x4c && buf[3] === 0x54) {
+    // .boltenc v1: "BOLT" | version | reserved | headerLen(20, BE) | IV(12)
+    const headerLen = (buf[6] << 8) | buf[7];
+    if (buf[4] !== 1 || headerLen !== 20 || buf.length < headerLen + 16)
+      throw new Error("unsupported .boltenc container version/header.");
+    plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: buf.subarray(8, 20), additionalData: buf.subarray(0, headerLen) },
+      cryptoKey, buf.subarray(headerLen));
+  } else {
+    if (buf.length < 13) throw new Error("encrypted payload too short (expected 12-byte IV + ciphertext).");
+    plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: buf.subarray(0, 12) }, cryptoKey, buf.subarray(12));
+  }
+  cryptoKey = null;
+  if (expectedHash) {
+    const digest = await crypto.subtle.digest("SHA-256", plain);
+    const hex = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (hex.toLowerCase() !== String(expectedHash).toLowerCase()) {
+      stopPlayer("Player locked.");
+      throw new Error("decrypted master does not match the on-chain contentHash — refusing to play (possible URI swap).");
+    }
+  }
+  const blob = new Blob([plain], { type: MIME_BY_TYPE[Number(mediaType)] || "application/octet-stream" });
+  playBlobUrl(URL.createObjectURL(blob), mediaType, label);
+  if (expiry) {
+    playerLockTimer = setTimeout(
+      () => stopPlayer("Player locked — key-server session expired. Press Play to re-check alignment and unlock again."),
+      Math.min(Math.max(0, expiry - Date.now()), 2147483647));
+  }
+}
+/* Fresh, single-use wallet signature for a key-server request:
+   message = "BAV|<action>|<id>|<timestampMs>|<nonce>". */
+async function signedServerMessage(action, id) {
+  const nonce = ethers.hexlify(ethers.randomBytes(16)).slice(2);
+  const message = "BAV|" + action + "|" + Number(id) + "|" + Date.now() + "|" + nonce;
+  const signature = await signer.signMessage(message);
+  return { message, signature };
+}
+/* Sample playback. An encrypted (.boltenc) sample goes through the key
+   server's /sample (wallet signature + on-chain sample entitlement checked
+   server-side) and decrypts in memory exactly like a master. A plain
+   sample URI is a public marketing clip — anyone can fetch it — and plays
+   directly; that is stated, not hidden. */
+async function playSample(track, data) {
+  const label = "Sample — " + track.description;
+  if (isBoltEnc(data.sampleURI)) {
+    if (!KEY_SERVER_URL)
+      throw new Error("This sample is encrypted (.boltenc) but no key server is configured (KEY_SERVER_URL is empty), so it cannot unlock here.");
+    const { message, signature } = await signedServerMessage("sample", track.trackId);
+    const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/sample", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wallet: account, trackId: Number(track.trackId), message, signature })
+    });
+    if (!r.ok) throw new Error("key server refused the sample: " + (await r.text()));
+    const type = r.headers.get("content-type") || "";
+    if (type.includes("application/json")) {
+      const released = await r.json();
+      if (!released.key) {
+        // Artist-hosted plain sample: server returns it as-is (key: null).
+        setStatus("Playing sample. Note: this sample is at a plain URI, so it is a public marketing clip anyone can fetch.");
+        await playPlainUri(released.url || data.sampleURI, data.mediaType, label);
+      } else {
+        await playEncrypted(released, data.sampleURI, data.mediaType, label, released.sampleHash);
+      }
+    } else {
+      // Server streamed the clip itself: play from a blob, expose no URL.
+      const blob = await r.blob();
+      playBlobUrl(URL.createObjectURL(blob), data.mediaType, label);
+    }
+    return;
+  }
+  setStatus("Playing sample. Note: this sample is at a plain URI, so it is a public marketing clip anyone can fetch — only encrypted (.boltenc) samples stay gated.");
+  await playPlainUri(data.sampleURI, data.mediaType, label);
+}
+
+/* Ask the key server to release this track's decryption key. The token's
+   WOTS line from the loaded .bolt key file rides with the request — the
+   server verifies it against the NFT's anchored pattern before releasing
+   anything, so calling /play without the key file gets no key. The seed
+   never leaves this device; only the one line is presented. */
+async function requestPlayKey(tokenId, line) {
+  if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
+  const { message, signature } = await signedServerMessage("play", tokenId);
+  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/play", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      wallet: account,
+      tokenId: Number(tokenId),
+      message,
+      signature,
+      wots: {
+        tokenId: line.tokenId,
+        trackId: line.trackId,
+        pkHash: line.pkHash,
+        challenge: line.challenge,
+        signature: line.signature // 2,144-byte WOTS signature, hex
+      }
+    })
+  });
+  if (!r.ok) throw new Error("key server refused key release: " + (await r.text()));
+  return r.json(); // { key, url, expiresAt/session } — per-track key + ciphertext URL, session-bound
 }
 
 async function playFile(tokenId) {
   requireReady();
+  stopPlayer(); // changing track clears the previous key + blob first
   // 0) Player start gate: the player does not start unless BOTH the key
   //    file is uploaded AND its lines align with NFTs currently owned.
   if (!keyFile) {
@@ -1022,6 +1352,10 @@ async function playFile(tokenId) {
       "with your free profile, unfrozen, can play here — an old key file cannot unlock music you no longer own.");
     return;
   }
+  if (await registry.trackFrozen(data.trackId).catch(() => false)) {
+    setStatus("Cannot play file #" + tokenId.toString() + ": its track is frozen by the platform — playback is blocked.");
+    return;
+  }
   // 2) WOTS unlock line for this token, read (not consumed) and verified
   //    in-browser. Reading a line to permit a play is free and leaves the
   //    file unchanged — lines are standing credentials, never rotating.
@@ -1040,14 +1374,27 @@ async function playFile(tokenId) {
       "Sync your key file to anchor your pattern, then play.");
     return;
   }
-  // 3) Encrypted masters decrypt via the key-delivery step (pending);
-  //    plain media plays now that signature + ownership checks passed.
-  if (/\.boltenc($|\?)/.test(data.mediaURI)) {
-    setStatus("Unlock verified (line signature = NFT anchored pattern + ownerOf + canPlay). This master is encrypted; " +
-      "decryption lands with the key-delivery step — see docs/wots-content-unlock.md.");
+  // 3) Encrypted masters: present this token's WOTS line to the key
+  //    server, which re-verifies alignment at key release. Plain media
+  //    plays now that signature + ownership checks passed.
+  if (isBoltEnc(data.mediaURI)) {
+    try {
+      const released = await requestPlayKey(tokenId, line);
+      await playEncrypted(released, data.mediaURI, data.mediaType,
+        data.description + " — .bolt file #" + tokenId.toString(), data.contentHash);
+      setStatus("Playing .bolt file #" + tokenId.toString() +
+        " — key released on full alignment (wallet signature + WOTS line vs anchored pattern + ownerOf + canPlay), " +
+        "decrypted in memory only. No download, no plain URL; stopping or changing track clears the key.");
+    } catch (e) {
+      stopPlayer("Player locked.");
+      setStatus("Player locked: playback did not unlock for .bolt file #" + tokenId.toString() +
+        " — " + (e.message || e) + ". Both keys must align: your .bolt key file line for this NFT and the NFT still in your wallet.");
+    }
     return;
   }
-  playMedia(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
+  setStatus("Playing .bolt file #" + tokenId.toString() +
+    ". Warning: this master is at a plain URI (test-only registration) — it is public on-chain and not locked content.");
+  await playPlainUri(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
 }
 
 async function loadLibrary() {
@@ -1091,19 +1438,20 @@ async function libraryCard(tokenId) {
       <span class="pill">${playable ? "canPlay ✓" : "cannot play"}</span>
       <span class="pill">${pattern.anchored ? "own WOTS pattern anchored ✓" : "pattern not anchored"}</span>
       ${pinned ? `<span class="pill warn">Pinned at ${usdcFmt(listing.price)}</span>` : ""}
+      ${frozenBadge(track)}
     </div>
-    <div class="row"><button class="accent small grow" data-act="play">Play</button></div>
+    <div class="row"><button class="accent small grow" data-act="play" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — playback blocked" : "Play"}</button></div>
     <label>Send / gift to wallet (fee shown exactly before signing)</label>
     <div class="row">
       <input class="grow" data-field="to" placeholder="0x… recipient">
       <button class="ghost small" data-act="send">Send</button>
     </div>
     ${pinned
-      ? `<div class="row"><button class="ghost small grow" data-act="unpin">Unpin from sales page — 0.01 USDC + gas</button></div>`
+      ? `<div class="row"><button class="ghost small grow" data-act="unpin">Unpin from sales page — free (+ gas)</button></div>`
       : `<label>Pin onto sales page at price (USDC)</label>
          <div class="row">
-           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="0.50">
-           <button class="ghost small" data-act="pin">Pin — 0.01 USDC + gas</button>
+           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="0.50" ${track.frozen ? "disabled" : ""}>
+           <button class="ghost small" data-act="pin" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — pinning blocked" : "Pin — 0.01 USDC + gas"}</button>
          </div>`}`;
   el.querySelector('[data-act="play"]').onclick = () => playFile(tokenId).catch(reportErr);
   el.querySelector('[data-act="send"]').onclick = () =>
@@ -1312,21 +1660,66 @@ function keyFileStatus(msg) {
     "</b> · wallet " + esc(short(keyFile.wallet)) + " · each NFT's own pattern anchored on-chain" +
     " · updated " + esc(keyFile.updatedAt) + (msg ? "<br>" + esc(msg) : "");
 }
-function downloadKeyFile() {
+/* Optional passphrase at rest. When the passphrase field is filled, every
+   printing of the key file is encrypted with it (PBKDF2-SHA256, 310k
+   iterations, random salt + IV, AES-256-GCM) and importing that printing
+   asks for the same passphrase. Plain printings still import. The
+   passphrase is held only in the input field / memory — never stored,
+   never sent anywhere. */
+const KEY_FILE_PBKDF2_ITERATIONS = 310000;
+async function keyFilePassphraseKey(passphrase, salt, iterations) {
+  const base = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function encryptKeyFileJson(jsonText, passphrase) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await keyFilePassphraseKey(passphrase, salt, KEY_FILE_PBKDF2_ITERATIONS);
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv }, key, new TextEncoder().encode(jsonText));
+  return JSON.stringify({
+    format: "bolt-key-file-encrypted", version: 1,
+    kdf: "PBKDF2-SHA256", iterations: KEY_FILE_PBKDF2_ITERATIONS,
+    salt: bytesToBase64(salt), iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(ciphertext))
+  }, null, 2);
+}
+async function decryptKeyFileJson(wrapper, passphrase) {
+  if (!passphrase) throw new Error("This key file is passphrase-encrypted. Enter its passphrase in the passphrase field (or at the prompt) and upload it again.");
+  const key = await keyFilePassphraseKey(
+    passphrase, base64ToBytes(wrapper.salt), Number(wrapper.iterations) || KEY_FILE_PBKDF2_ITERATIONS);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: base64ToBytes(wrapper.iv) }, key, base64ToBytes(wrapper.ciphertext));
+  } catch (_) {
+    throw new Error("Could not open that key file — wrong passphrase, or the file is damaged.");
+  }
+  return new TextDecoder().decode(plain);
+}
+async function downloadKeyFile() {
   if (!keyFile) return;
   keyFile.version = 2;
   delete keyFile.nextWotsIndex; // v1 field; patterns are per-token now
   keyFile.lineCount = keyFile.lines.length;
   keyFile.updatedAt = new Date().toISOString();
-  const blob = new Blob([JSON.stringify(keyFile, null, 2)], { type: "application/json" });
+  const passphrase = ($("keyFilePassphrase") && $("keyFilePassphrase").value) || "";
+  const jsonText = JSON.stringify(keyFile, null, 2);
+  const payload = passphrase ? await encryptKeyFileJson(jsonText, passphrase) : jsonText;
+  const blob = new Blob([payload], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "bolted-key-file.json";
+  a.download = passphrase ? "bolted-key-file.encrypted.json" : "bolted-key-file.json";
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  keyFileStatus("Newly printed and downloaded — same file, never rotating. Keep this newest printing; it replaces the old one.");
+  keyFileStatus("Newly printed and downloaded" + (passphrase ? " (passphrase-encrypted)" : "") +
+    " — same file, never rotating. Keep this newest printing; it replaces the old one." +
+    (passphrase ? " You will need the passphrase to upload it back." : ""));
 }
-function newKeyFile() {
+async function newKeyFile() {
   if (!account) throw new Error("Connect your wallet first — the key file belongs to a wallet.");
   const seedBytes = new Uint8Array(32);
   crypto.getRandomValues(seedBytes);
@@ -1337,13 +1730,21 @@ function newKeyFile() {
     lineCount: 0, lines: [],
     updatedAt: new Date().toISOString()
   };
-  downloadKeyFile();
+  await downloadKeyFile();
   renderAlignment(null);
   setStatus("New .bolt key file generated and downloaded. It holds your content seed — guard it like a house key. " +
     "This file never rotates; catalog changes are printed into it. Use Sync with library to write unlock lines for files you already own.");
 }
 async function importKeyFile(file) {
-  const parsed = JSON.parse(await file.text());
+  let parsed = JSON.parse(await file.text());
+  if (parsed.format === "bolt-key-file-encrypted") {
+    const passphrase = ($("keyFilePassphrase") && $("keyFilePassphrase").value) ||
+      window.prompt("This key file is passphrase-encrypted. Enter its passphrase:") || "";
+    parsed = JSON.parse(await decryptKeyFileJson(parsed, passphrase));
+    // Keep the passphrase in the (masked) field so every later reprint of
+    // this file stays encrypted — never silently downgrade to plain.
+    if ($("keyFilePassphrase")) $("keyFilePassphrase").value = passphrase;
+  }
   if (parsed.format !== "bolt-key-file" || !Array.isArray(parsed.lines) || !parsed.seed)
     throw new Error("That is not a .bolt key file.");
   if (account && parsed.wallet.toLowerCase() !== account.toLowerCase())
@@ -1387,12 +1788,12 @@ function removeUnlockLine(tokenId) {
   keyFile.lines = keyFile.lines.filter((l) => l.tokenId !== Number(tokenId));
   return keyFile.lines.length !== before;
 }
-function rewriteKeyFile(reason) {
+async function rewriteKeyFile(reason) {
   if (!keyFile) {
     setStatus(reason + " No .bolt key file loaded — generate or upload one in My library, then Sync to write your unlock lines.");
     return;
   }
-  downloadKeyFile();
+  await downloadKeyFile();
   checkAlignment().catch(() => {});
   setStatus(reason + " Key file newly printed and downloaded (same file, never rotating): " + keyFile.lines.length +
     " unlock line" + (keyFile.lines.length === 1 ? "" : "s") +
@@ -1421,7 +1822,7 @@ async function syncKeyFile() {
   // chain pattern does not match its line — gas only, one batch call.
   const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash }));
   const anchored = await ensureAnchored(pairs);
-  downloadKeyFile();
+  await downloadKeyFile();
   await checkAlignment().catch(() => {});
   setStatus("Key file synced with your library and newly printed: " + added + " line(s) added, " + removed +
     " edited out, " + keyFile.lines.length + " total — lines for NFTs you still possess kept exactly. Same file, never rotating." +
@@ -1538,6 +1939,12 @@ async function loadCampaigns() {
     const earned = await campaigns.affiliateEarnings(account);
     earnings.innerHTML = "<b>Your affiliate earnings (lifetime):</b> " + usdcFmt(earned) +
       " — paid instantly per sale, straight to your wallet. Nothing to withdraw.";
+    try {
+      const router = await registry.commissionRouter();
+      earnings.innerHTML += "<br>Commission router wired on-chain: " +
+        (router === ethers.ZeroAddress ? "not set yet" : esc(router)) +
+        (router.toLowerCase() === CAMPAIGNS_ADDRESS.toLowerCase() ? " (matches this app's campaigns contract)" : " (does NOT match this app's campaigns contract — do not buy through campaigns until this is resolved)") + ".";
+    } catch (_) { /* display-only */ }
     const next = await campaigns.nextCampaignId();
     grid.innerHTML = "";
     let shown = 0;
@@ -1582,8 +1989,12 @@ async function campaignCard(id, c) {
               : `<button class="accent small" data-act="pinProfile">Pin slot to my profile</button>`}
              <button class="ghost small" data-act="leave">Leave campaign</button>
              <button class="accent small grow" data-act="share">Copy my profile link</button>`
-          : `<button class="accent small grow" data-act="join">Join as affiliate — free (+ gas)</button>`}
+          : `<label style="margin:0">Your minimum acceptable rate %
+               <input type="number" data-field="minRate" min="0" max="50" step="0.01" value="${(Number(c.bps) / 100).toFixed(2)}" style="max-width:110px">
+             </label>
+             <button class="accent small grow" data-act="join">Join as affiliate — free (+ gas)</button>`}
     </div>
+    ${!mine && !joined ? `<div class="meta">Your minimum is recorded on-chain at join: if the seller later cuts the rate below it, sales through your profile revert instead of paying you less.</div>` : ""}
     ${joined && !mine ? `<div class="meta">${pinned
       ? "Pinned on your profile — purchases from your profile slot pay you automatically."
       : "Not pinned yet — pin the slot to your profile so purchases there pay you."}</div>
@@ -1591,11 +2002,16 @@ async function campaignCard(id, c) {
   const on = (act, fn) => { const b = el.querySelector('[data-act="' + act + '"]'); if (b) b.onclick = () => fn().catch(reportErr); };
   on("join", async () => {
     requireCampaigns();
+    const minRatePct = Number(el.querySelector('[data-field="minRate"]').value);
+    if (!Number.isFinite(minRatePct) || minRatePct < 0 || minRatePct > 50)
+      throw new Error("Minimum acceptable rate must be 0–50%.");
+    const minBps = Math.round(minRatePct * 100);
     const receipt = await confirmAndSend({
       title: "Join campaign #" + id.toString() + " as affiliate",
       rows: [["Commission you earn per copy sold", (Number(c.bps) / 100).toFixed(2) + "% of listed price, from seller proceeds"],
+             ["Your minimum acceptable rate", minRatePct.toFixed(2) + "% — sales through your profile revert rather than pay below this"],
              ["Join fee", "$0.00 USDC"]],
-      usdcTotal: 0n, method: "joinCampaign", args: [id], contract: campaigns
+      usdcTotal: 0n, method: "joinCampaign(uint256,uint16)", args: [id, minBps], contract: campaigns
     });
     if (receipt) await loadCampaigns();
   });
@@ -1671,9 +2087,10 @@ document.querySelectorAll("nav.tabs button").forEach((btn) => {
 });
 $("connectBtn").onclick = () => connect().catch(reportErr);
 $("refreshMarket").onclick = () => { trackCache.clear(); loadMarketplace().catch(reportErr); };
-$("refreshLibrary").onclick = () => loadLibrary().catch(reportErr);
+$("refreshLibrary").onclick = () => { trackCache.clear(); loadLibrary().catch(reportErr); };
 $("loadStorefront").onclick = () => loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
-$("genKeyFileBtn").onclick = () => { try { newKeyFile(); } catch (e) { reportErr(e); } };
+$("genKeyFileBtn").onclick = () => newKeyFile().catch(reportErr);
+$("lockPlayerBtn").onclick = () => { stopPlayer("Player locked. Key cleared, playback stopped."); setStatus("Player stopped and locked — decryption key cleared, blob revoked."); };
 $("importKeyFile").onchange = async (ev) => {
   const file = ev.target.files[0];
   if (file) importKeyFile(file).catch(reportErr);
@@ -1681,7 +2098,7 @@ $("importKeyFile").onchange = async (ev) => {
 };
 $("downloadKeyFileBtn").onclick = () => {
   if (!keyFile) { setStatus("No key file loaded to download."); return; }
-  downloadKeyFile();
+  downloadKeyFile().catch(reportErr);
 };
 $("syncKeyFileBtn").onclick = () => syncKeyFile().catch(reportErr);
 $("anchorKeyFileBtn").onclick = () => anchorKeyFile().catch(reportErr);
@@ -1694,14 +2111,20 @@ $("hashFile").onchange = async (ev) => {
   if (!file) return;
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   $("contentHash").value = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  setStatus("SHA-256 computed locally for " + file.name + " and filled in. The file itself was not uploaded anywhere.");
+  setStatus("SHA-256 computed locally for " + file.name + " and filled in." + (KEY_SERVER_URL
+    ? " When you create the track, this master file will be sent to the key server for encryption; only the ciphertext URI is registered on-chain."
+    : " No key server is configured, so it cannot be encrypted here — registering a plain master URI would make it public and permanent (test-only box required)."));
 };
 if (window.ethereum) {
-  window.ethereum.on && window.ethereum.on("accountsChanged", () => location.reload());
-  window.ethereum.on && window.ethereum.on("chainChanged", () => location.reload());
+  window.ethereum.on && window.ethereum.on("accountsChanged", () => { stopPlayer(); location.reload(); });
+  window.ethereum.on && window.ethereum.on("chainChanged", () => { stopPlayer(); location.reload(); });
 }
 
 $("deployBanner").hidden = deployed;
+if (!KEY_SERVER_URL) $("uploadNote").textContent =
+  "No key server is configured in this app (KEY_SERVER_URL is empty), so masters cannot be encrypted here. " +
+  "Registering a plain master URI would make the master public and permanent on-chain — the app blocks that unless you tick the test-only box. " +
+  "For a real release, configure the key server or register an already-encrypted .boltenc URI.";
 loadMarketplace().catch(reportErr);
 loadCampaigns().catch(reportErr);
 if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
