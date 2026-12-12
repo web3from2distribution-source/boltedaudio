@@ -1,6 +1,6 @@
 # WOTS content unlock — each NFT's own pattern, the .bolt key file
 
-Status: **test beta, not deployed, unaudited.** This document specifies how
+Status: **test beta, deployment-ready pending final review, not deployed, unaudited** (121/121 Hardhat tests, 24/24 key-server tests). This document specifies how
 Bolted Audio content unlock works. The registry contract anchors **each
 NFT's own independent WOTS pattern** on-chain (`tokenWotsPkHash[tokenId]`);
 the app (`app/index.html`) is only the printer/reader of the owner's
@@ -63,8 +63,15 @@ anchored pattern **and** on-chain ownership (`ownerOf` + `canPlay`).
   hold valid unlock lines. They cannot move your NFTs or spend your money
   with it (see "separate from vault keys" below), but treat the file like
   a house key for your library. Mitigations: the file never leaves your
-  device except as your own download; the app never uploads it; a future
-  version can encrypt the file at rest under a passphrase. If a file is
+  device except as your own download; the app never uploads it to any
+  server; downloads can be **encrypted at rest under a passphrase**
+  (PBKDF2-SHA256 + AES-256-GCM — set it in the app before downloading,
+  enter the same passphrase to upload the file back; plain key files
+  still import, and the passphrase is never stored or sent anywhere).
+  Note the honest limit: a stolen *wallet* key can simply re-anchor a
+  fresh pattern and bypass the file, so the file is a second factor
+  only while wallet and file stay separate; seed theft alone grants
+  nothing (wallet signature + ownership are still required). If a file is
   compromised, generate a fresh seed (compromise recovery, not rotation),
   reprint all lines, and re-anchor every token's pattern
   (`anchorTokenWotsBatch`) — old lines then fail the anchored-pattern
@@ -127,24 +134,31 @@ signature is internally valid.
 | Function | Who | Cost | Effect |
 |---|---|---|---|
 | `buyCopy(trackId, wotsPkHash)` | buyer | price + $0.01 + gas | Mints and anchors the NFT's own pattern in the same transaction |
-| `buyBatch(trackId, quantity, wotsPkHashes[])` | buyer | qty × (price + $0.01) + gas | Mints 10–100, anchoring each copy's own pattern |
-| `anchorTokenWots(tokenId, wotsPkHash)` | current owner only | gas only | Anchor/re-anchor one token's pattern (after buy/receive, unanchored mint, compromise recovery) |
+| `buyBatch(trackId, quantity, wotsPkHashes[], expectedFirstTokenId)` | buyer | qty × (price + $0.01) + gas | Mints 10–100, anchoring each copy's own pattern; reverts if `nextTokenId` moved since the patterns were derived |
+| `anchorTokenWots(tokenId, wotsPkHash)` | current owner only | gas only | Anchor/re-anchor one token's pattern (after buy/receive clears it, or compromise recovery) |
 | `anchorTokenWotsBatch(tokenIds[], wotsPkHashes[])` | current owner only | gas only | Same, up to 100 tokens in one call |
 | `tokenWotsPkHash(tokenId)` | anyone | view | The token's anchored pattern (zero = none anchored; owner via `ownerOf`) |
 | any transfer (`transferFile`, `transferBatch`, `buyPinned`, campaign/slot sale) | — | — | **Clears** the token's pattern (`TokenWotsCleared`); new owner anchors theirs |
 
 Notes:
 
-- The plain `buyCopy(trackId)` / `buyBatch(trackId, quantity)` forms mint
-  **unanchored** (pattern = zero) for direct contract use; the player
-  stays locked for that token until the owner anchors. The app always
-  uses the anchoring forms.
-- **Mint-time tokenId prediction:** the pattern is derived for the
-  tokenId about to be minted (`nextTokenId`). If another mint lands first,
-  the supplied pkHash is anchored to the actual tokenId regardless; the
-  app's alignment check detects the mismatch and re-anchors the correctly
-  derived pattern (gas only). No funds or rights are at risk in the gap —
-  the token simply won't play until the pattern matches.
+- **Anchored mints only.** There are no unanchored mint forms: every
+  mint anchors a non-zero pattern in the mint transaction itself (a
+  zero `wotsPkHash` reverts), so a copy is never born playable-by-
+  nobody or pattern-less. `anchorTokenWots` / `anchorTokenWotsBatch`
+  exist for re-anchoring after a buy/receive (transfer clears the
+  pattern) and for compromise recovery.
+- **Mint-time tokenId prediction:** patterns are derived for the
+  tokenIds about to be minted (`nextTokenId`, `nextTokenId + 1`, …).
+  Batch mints carry `expectedFirstTokenId` and **revert**
+  (`ExpectedTokenIdMismatch`) if another mint landed first, instead of
+  mis-anchoring every copy — the buyer re-derives and retries; no
+  funds move on the reverted call. For a single `buyCopy`, a
+  front-running mint anchors the supplied pattern to the actual
+  tokenId; the app's alignment check detects the mismatch and
+  re-anchors the correctly derived pattern (gas only). No funds or
+  rights are at risk in the gap — the token simply won't play until
+  the pattern matches.
 - Anchoring grants no playback right by itself. Signature-vs-anchored-
   pattern + `ownerOf` + `canPlay` still decide, every play.
 - **Gas:** anchoring at mint adds one storage write + event per copy
@@ -248,10 +262,11 @@ Notes:
   the seed can print valid lines — which is why the anchored-pattern +
   ownership checks at play time, not the file, are the real gate, and why
   the seed must be guarded like a key.
-- `wrappedTrackKey` is `null` in the current test-beta build: the line's
-  signature is the key-release credential, and wrapping/delivery of the
-  per-track AES key against that credential is the key-service step that
-  lands with encrypted-master hosting (see "What is stubbed" below).
+- `wrappedTrackKey` stays `null`: the per-track AES key is **never**
+  put in the key file. The line's signature is the key-release
+  credential, and the key server releases the key per session only
+  after the full alignment gate (below) — a copied key file alone
+  therefore carries no decryption key.
 - Legacy v1 files (index-based lines) still upload; their lines show as
   pattern-mismatched and Sync reprints them in v2 per-token form and
   anchors the patterns.
@@ -285,34 +300,86 @@ never be merged with one:
   every catalog change, never rotating) so the ceremony feels identical —
   but the blast radius of either file never touches the other.
 
+## Encryption and key delivery — the fortified lock
+
+Three layers, each guaranteeing only what it can:
+
+- **Contract = law.** Ownership, per-token pattern anchor/clear,
+  `canPlay` (including track-level `freezeTrack` takedown), fees,
+  pause. It cannot keep anything secret: `tracks()` exposes
+  `mediaURI`/`sampleURI` publicly, and `tokenURI` never embeds the
+  media URI (no `animation_url`; cover art is required by the app).
+  So the registered master must be **ciphertext only**.
+- **Key server = gate** (`bav-key-server.mjs`). It **encrypts on
+  upload**: the artist sends the plaintext master (and optionally a
+  sample clip) to `POST /upload` under a fresh wallet signature; the
+  server computes `contentHash = SHA-256(plaintext)`, encrypts with a
+  fresh per-track AES-256-GCM key into a `.boltenc` v1 container
+  ([encryption-format.md](encryption-format.md)), stores/pins only the
+  ciphertext, never stores plaintext, and returns the URIs for the
+  artist to register. `POST /play` releases the key only when **all**
+  hold: fresh single-use wallet signature; the token's WOTS line
+  verifying against its anchored pattern (zero/cleared pattern
+  hard-fails); `ownerOf` ownership; `canPlay`; and plaintext-hash
+  binding (stored ciphertext decrypts to the on-chain `contentHash`
+  and the on-chain `mediaURI` is the URI the server issued — an artist
+  URI swap after sales gets no key). `POST /sample` releases the
+  encrypted sample's key only with a fresh signature, an on-chain
+  profile, and entitlement — `hasHeardSample` (the once-paid $0.01
+  record) or being the artist — so reading `sampleURI` directly yields
+  ciphertext, and once entitled is always entitled. Key release is
+  **session-bound**: a short-lived HMAC session token (default 10
+  minutes) rides with the key, and re-play after expiry re-runs the
+  full gate, so a transfer or freeze between sessions revokes playback.
+- **App player = presentation.** Encrypted masters are fetched as
+  ciphertext, **decrypted in memory** (WebCrypto AES-GCM, verifying
+  `SHA-256(plaintext) == contentHash` before playing), and played from
+  a temporary blob URL that is revoked on stop/track-change/lock. No
+  download path, no plain media URL in the page, no persistent
+  plaintext cache, key held in memory only and cleared on lock,
+  logout, track change, and expiry.
+
+Honest limits: the analog hole (capture/re-record), a compromised
+device, and a legitimate owner deliberately extracting key/plaintext
+with dev tools — no web player prevents those. The lock's job is that
+**non-owners and ex-owners get nothing but ciphertext**, and casual
+link/file sharing yields ciphertext. The key server's filesystem holds
+per-track keys (mode 0600; back up `DATA` — losing it loses every key)
+and sees plaintext once at upload, so it runs behind HTTPS only;
+per-track key wrapping/HSM is a later hardening step.
+
 ## What is implemented vs stubbed (test beta)
 
 Implemented: per-token pattern derivation (app + reference tests,
-cross-checked), anchor-at-mint for single and batch, pattern clearing on
-every transfer path, owner-only re-anchor (single + batch),
-`tokenWotsPkHash` view, key-file generate/upload/download (v2), player start
-gate (no file or any misalignment — missing/extra/pattern-mismatched =
-player locked, counts displayed, Sync/reprint path), full WOTS w=16
-signing and verification in the browser (no stub signer), line add/remove
-on mint/buy/send with still-possessed lines kept verbatim, buy/sell/
-transfer/mint requiring the file to be presented, sync/reconcile with
-batch pattern anchoring for received NFTs, line count display, play-time
-signature-vs-anchored-pattern + `ownerOf`/`canPlay` verification.
+cross-checked), anchored-only minting for single and batch (batch with
+`expectedFirstTokenId`), pattern clearing on every transfer path,
+owner-only re-anchor (single + batch), `tokenWotsPkHash` view, key-file
+generate/upload/download (v2) with **optional passphrase encryption at
+rest**, player start gate (no file or any misalignment —
+missing/extra/pattern-mismatched = player locked, counts displayed,
+Sync/reprint path), full WOTS w=16 signing and verification in the
+browser (no stub signer), line add/remove on mint/buy/send with
+still-possessed lines kept verbatim, buy/sell/transfer/mint requiring
+the file to be presented, sync/reconcile with batch pattern anchoring
+for received NFTs, line count display, play-time
+signature-vs-anchored-pattern + `ownerOf`/`canPlay` verification,
+**server-side encryption on upload** (`.boltenc` v1), **session-bound
+key release** with plaintext-hash binding and sample-entitlement gate,
+and the **decrypt-in-memory player** (revoked blob URLs, no download
+path). Key-server tests: 24/24 against the registry's real ABI shape.
 
-Stubbed / pending, honestly:
+Pending, honestly:
 
-- **Encrypted-master hosting + key delivery.** `wrappedTrackKey` is
-  `null`; no key service exists yet. Until masters are hosted encrypted
-  and track keys are wrapped/released against line credentials, playback
-  of a plain (unencrypted) `mediaURI` proceeds after the pattern +
-  ownership checks, and an encrypted payload (`.boltenc`) reports that
-  decryption is pending the key-delivery step rather than pretending to
-  play. The anchored pattern is what the key service will check: release
-  the track key only when the presented line verifies against
-  `tokenWotsPkHash[tokenId]` and `ownerOf` + `canPlay` pass.
-- **Sample unlock** still uses the on-chain `hearSample` entitlement;
-  WOTS patterns are for owned copies.
-- **File encryption at rest** (passphrase) is a future hardening step.
+- **Deployment itself** — contracts, app addresses
+  (`CONTRACT_ADDRESS` / `CAMPAIGNS_ADDRESS` / `KEY_SERVER_URL`), and a
+  hosted key server behind HTTPS are not live yet; minting is not live
+  publicly. Public release January 15, 2027.
+- **Chunked streaming for large video** — `.boltenc` v1 is whole-file
+  decrypt-then-play, acceptable for beta track sizes; v2 chunking is
+  specified in [encryption-format.md](encryption-format.md), not built.
+- **Key wrapping/HSM and per-buyer watermarking** — later hardening;
+  today the server filesystem holds per-track keys and must be backed
+  up and hardened.
 
 ## Security properties, summarized
 
@@ -338,4 +405,8 @@ Stubbed / pending, honestly:
 8. Honest limit: file/seed theft + still owning the NFT = content access
    until a fresh seed is issued (compromise recovery) and every token's
    pattern re-anchored. The NFTs and funds themselves are never at risk
-   from this file.
+   from this file. Conversely, a stolen wallet key can re-anchor a
+   fresh pattern and bypass the file entirely — the file is a second
+   factor only while wallet and file stay separate, and recovery-by-
+   re-anchor collapses it by design. The honest claim is
+   possession-of-file + ownership alignment, enforced at key release.

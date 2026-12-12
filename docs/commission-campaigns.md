@@ -10,7 +10,7 @@ through them.
 
 ## Architecture — separate contract, minimal registry hook
 
-- **`contracts/BoltedCommissionCampaigns.sol`** (7,796 bytes) — campaigns,
+- **`contracts/BoltedCommissionCampaigns.sol`** (10,451 bytes deployed) — campaigns,
   affiliates, earnings accounting, and atomic product-slot checkout.
   It never holds USDC or NFTs.
 - **`contracts/BoltedAudioValueRegistry.sol`** stays the platform law.
@@ -19,27 +19,35 @@ through them.
   need a second transfer (a second send fee, breaking the settled fee
   schedule) plus a broad seller allowance to claw commission back. So
   the registry gained ONE minimal hook instead:
-  - `buyPinnedViaCampaign(tokenId, buyer, affiliate, commissionAmount)`
+  - `buyPinnedViaCampaign(tokenId, buyer, affiliate, commissionAmount, maxTotal)`
     — callable only by the commission router; settles exactly like
-    `buyPinned` (buyer pays price + send fee on top of gas, NFT to
-    buyer, anchored WOTS pattern cleared) except `commissionAmount` of
-    the price goes to the affiliate instead of the seller.
-  - `setCommissionRouter(router)` — owner-only and **set-once**. Deploy
-    order: registry → campaigns(registry) → `setCommissionRouter`.
-    Once wired it can never be repointed, so no one — owner included —
-    can redirect seller proceeds later.
+    `buyPinned(tokenId, maxTotal)` (buyer pays price + send fee on top
+    of gas, NFT to buyer, anchored WOTS pattern cleared) except
+    `commissionAmount` of the price goes to the affiliate instead of
+    the seller. `maxTotal` is the buyer's price guard on this copy's
+    total charge, exactly as in a plain pinned buy.
+  - `setCommissionRouter(router)` — owner-only and **set-once**, with
+    guards: `commissionRouter` is a public getter, a
+    `CommissionRouterSet` event is emitted, and the call reverts unless
+    the router is a deployed contract (`code.length > 0`) whose
+    `registry()` returns this registry — an EOA or a campaigns contract
+    wired to a different registry cannot be set. Deploy order:
+    registry → campaigns(registry) → `setCommissionRouter`, then read
+    `commissionRouter()` back on-chain. Once wired it can never be
+    repointed, so no one — owner included — can redirect seller
+    proceeds later.
   - Hard cap inside the registry: commission can never exceed half the
     listed price, so even a compromised router cannot divert more than
     that, and only on a real sale the buyer pays for in full.
-  - Byte cost: the hook is 774 bytes. The registry had only 431 bytes
-    of headroom (24,145 / 24,576), so six redundant view wrappers were
-    removed to fit it — `hasProfile`, `getProfile`, `isPinned`,
-    `canWalletPlay`, `quotePin`, `wotsPatternOf` — each fully covered
-    by a public getter (`profiles()`, `listings()`, `canPlay()`,
-    `PIN_FEE()`, `tokenWotsPkHash()` + `ownerOf()`). Registry is now
-    **24,524 bytes, 52 bytes of headroom**. Any future registry addition
-    requires trimming first (e.g. the unanchored mint forms) — a
-    pre-deploy decision, flagged for external review.
+  - Sizes after the fix pass (solc 0.8.24 pinned, cancun, viaIR,
+    optimizer 200): registry **22,334 bytes deployed, 2,242 bytes of
+    headroom** under the 24,576 limit; campaigns **10,451 bytes**. The
+    headroom was reclaimed by removing the on-chain SVG metadata
+    helpers and the unanchored mint forms (mints are anchored-only;
+    cover art is required by the app and `tokenURI` never embeds the
+    media URI), which paid for the `maxTotal` guards, router
+    getter/event/checks, `freezeTrack`, the renounce block, and
+    `expectedFirstTokenId`.
   - `FeeBreakdown` on a campaign sale keeps `sellerAmount` = gross
     price, so the event still sums to the buyer's total. The exact
     commission split is emitted by the campaigns contract as
@@ -55,7 +63,12 @@ through them.
   including every copy in a product slot. Creating a campaign for a
   track you don't sell is harmless; it simply never settles.
 - **Affiliates pin to their profile (deliberate, on-chain):** join free
-  (+ gas) with `joinCampaign`, then `pinCampaignToProfile(campaignId)`
+  (+ gas) with `joinCampaign(campaignId, minBps)`, setting a personal
+  **`minBps` rate floor** (0 = no floor; changeable anytime with
+  `updateAffiliateMinBps`, cleared on leave) — a purchase through that
+  affiliate reverts (`RateBelowAffiliateMin`) while the campaign rate
+  is below the floor, so nobody promotes at one rate and settles at
+  another. Then `pinCampaignToProfile(campaignId)`
   pins the campaign's product slot(s) onto the affiliate's own
   profile/storefront — an on-chain pin record (`affiliatePins`), not
   linkshare-only attribution. The pinned commission assets display on
@@ -72,21 +85,35 @@ through them.
   nothing and the profile checkout reverts. Leaving a campaign clears
   the pin. Buying direct from the seller pays no commission. The
   seller cannot affiliate (or pin) their own campaign.
-- **Sale:** `buyViaCampaign(campaignId, tokenId, affiliate)` or slot
-  checkout below. Buyer approves the **registry** for the USDC total —
-  exactly as in a plain `buyPinned`. Settlement is atomic: NFT, price
-  split, and fee split in one transaction or not at all. Commission is
-  paid instantly to the affiliate wallet; there is nothing to withdraw.
+- **Sale — pin-required attribution, no exceptions:**
+  `buyViaAffiliateProfile(campaignId, tokenId, affiliate, maxTotal)`
+  for one copy, or `buySlotViaAffiliateProfile(campaignId, tokenIds,
+  affiliate, maxTotal)` for a slot quantity. Both require the
+  affiliate's **active profile pin** and respect their `minBps` floor.
+  There is no caller-named-affiliate purchase path: attribution is
+  always the deliberate pin record. Buyer approves the **registry**
+  for the USDC total — exactly as in a plain `buyPinned` — and
+  `maxTotal` guards the whole checkout total (all copies, price +
+  fees); settlement reverts above it, with no "0 = no guard" mode.
+  Settlement is atomic: NFT, price split, and fee split in one
+  transaction or not at all. Commission is paid instantly to the
+  affiliate wallet; there is nothing to withdraw.
 - **Money:** commission = `floor(price × bps / 10000)` per copy, out of
   the seller's proceeds. Seller net = price − commission. Never added
   on top for the buyer; never taken from the artist/treasury fee cents.
   Rounding dust stays with the seller.
 - **Anti-abuse:** self-referral blocked (affiliate ≠ buyer), seller
-  cannot be their own affiliate, affiliate must have joined (and, for
-  profile checkout, must currently pin the campaign), campaign
+  cannot be their own affiliate, affiliate must have joined **and**
+  must currently pin the campaign to their profile, campaign
   must be active and unexpired, listing seller + track must match the
-  campaign. Deactivation stops future commissions immediately. Rate
-  changes apply only going forward — there is no escrow to re-price.
+  campaign, and the rate must meet the affiliate's `minBps` floor.
+  Deactivation stops future commissions immediately. Rate changes
+  apply only going forward — there is no escrow to re-price — and a
+  cut below an affiliate's floor stops their sales rather than
+  settling them cheaper. Accepted and documented: a buyer using a
+  second wallet as their own affiliate can rebate themselves up to the
+  seller's chosen rate; the cost falls only on the seller's own
+  commission, which is the Gumroad model too.
 - **Transparency:** `quoteCampaignBuy` / `quoteSlotBuy` return the exact
   split before signing (price, commission, seller net, artist fee,
   treasury fee, total). Gas is a separate line, shown estimated / on
@@ -102,8 +129,12 @@ listings (no slot state on-chain to go stale); the app shows the live
 count as an "Nx copies" badge in marketplace browse and storefronts,
 with a quantity selector (1..available).
 
-Checkout is `buySlotCopies(campaignId, tokenIds, affiliate)` in the
-campaigns contract — campaignId 0 buys without a campaign:
+Direct checkout is `buySlotCopies(tokenIds, maxTotal)` in the
+campaigns contract — **no campaign, no affiliate, no commission**,
+ever. The affiliate-profile form is
+`buySlotViaAffiliateProfile(campaignId, tokenIds, affiliate, maxTotal)`
+(pin-required, `minBps`-floored, commission per copy). Both carry the
+buyer's `maxTotal` guard on the whole checkout:
 
 - **Atomic quantity purchase:** all copies settle in one transaction or
   none do. If any copy was sold/unpinned/repriced since the page
@@ -122,6 +153,9 @@ campaigns contract — campaignId 0 buys without a campaign:
 - **Partial depletion is normal:** buy 5 of 30 and 25 remain pinned;
   the slot count updates on next load and the slot disappears at zero.
 - Quantity cap 100 per checkout (matches the registry batch size).
+  Measured gas: `buySlotViaAffiliateProfile` for 100 copies =
+  10,195,519 — far under Polygon's block gas limit; batch cost is a
+  gas-on-hold display matter, not a safety cap.
 - Each bought copy's anchored WOTS pattern is cleared by the registry,
   as in any sale; the app prints unlock lines and anchors the buyer's
   patterns after checkout, as for a single buy.
@@ -147,9 +181,13 @@ The affiliate's $0.20 comes out of the seller's $2.00, nowhere else.
 
 ## Status and open questions
 
-Test beta, not deployed, unaudited — same as the registry. Deployment
-needs both addresses configured in the app (`CONTRACT_ADDRESS`,
-`CAMPAIGNS_ADDRESS`) and the router wired set-once.
+Test beta, deployment-ready pending final review, not deployed,
+unaudited — same as the registry (121/121 Hardhat tests, 24/24
+key-server tests; Slither 0 High, 3 benign Medium `unused-return` in
+this contract, 13 Low, 7 Info). Deployment needs both addresses
+configured in the app (`CONTRACT_ADDRESS`, `CAMPAIGNS_ADDRESS`,
+`KEY_SERVER_URL`) and the router wired set-once with the pre-checks in
+deploy/DEPLOYMENT-DIRECTIONS.md.
 
 Open for Mr. Redd / external review:
 
@@ -160,7 +198,5 @@ Open for Mr. Redd / external review:
 3. Campaigns on **mint** sales (affiliate earns when fans mint fresh
    copies from the artist) would need a second registry hook — not
    built; campaigns currently cover pinned-copy sales and slots.
-4. Registry headroom is 52 bytes after the hook. Trim further before
-   deploy (unanchored mint forms are the candidate), or accept?
-5. Slot grouping is app-level; an indexer should replace the client
+4. Slot grouping is app-level; an indexer should replace the client
    scan at scale (same known limit as marketplace browse).
