@@ -204,15 +204,15 @@
       <input id="imageURI" placeholder="ipfs://… or https://…" required>
       <label for="sampleURI">Sample URI (required unless you upload a sample clip below)</label>
       <input id="sampleURI" placeholder="ipfs://… or https://… (.boltenc = encrypted sample)">
-      <label for="sampleFile">…or sample clip file — uploaded with the master and encrypted by the key server</label>
+      <label for="sampleFile">…or sample clip file — encrypted in this app, uploaded with the master as ciphertext</label>
       <input id="sampleFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
       <label for="mediaURI">Encrypted master media URI (.boltenc — filled by upload below)</label>
       <input id="mediaURI" placeholder="ipfs://….boltenc or https://….boltenc">
       <label for="contentHash">Master content hash (SHA-256 of the plaintext, 0x + 64 hex)</label>
       <input id="contentHash" placeholder="0x…">
-      <label for="hashFile">Master file — pick it to compute its SHA-256 locally and, when the key server is configured, upload it for encryption</label>
+      <label for="hashFile">Master file — encrypted in this app before upload; the key server only ever receives ciphertext</label>
       <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
-      <p class="note" id="uploadNote">With a key server configured, creating the track first sends the master file to the key server over an authenticated request; the server encrypts it, hosts only the ciphertext (.boltenc), keeps the key, and returns the media URI + content hash registered on-chain. The plaintext master is never registered on-chain.</p>
+      <p class="note" id="uploadNote">You encrypt the master yourself: creating the track encrypts it in this app (AES-256-GCM, .boltenc) and uploads only ciphertext to the key server, with the track key wrapped to the server's public key for release to aligned owners. The server never receives your plaintext master, and it is never registered on-chain. Honest custody note: the server holds the wrapped track key and the private key that unwraps it for aligned owners — whoever holds that server key plus the public ciphertext could decrypt, so the operator's key custody is part of the trust.</p>
       <label style="font-weight:400"><input type="checkbox" id="plainMasterTestOnly" style="width:auto"> Test only: I understand a plain (unencrypted) master URI is public and permanent on-chain, and I still want to register it. (Required to register any non-.boltenc master; never use for a real release.)</label>
       <div class="row" style="margin-top:18px">
         <button id="createTrackBtn" class="accent">Create track — free (+ gas)</button>
@@ -1013,16 +1013,76 @@ async function sendFile(tokenId, toText) {
   }
 }
 
-/* Send the plaintext master to the key server (authenticated by wallet
-   signature). The server encrypts it (AES-256-GCM, .boltenc), hosts only
-   the ciphertext, keeps the per-track key, and returns the mediaURI +
-   plaintext contentHash to register on-chain. If the server is absent or
+/* Artist-side encryption. The master is encrypted HERE, in the app,
+   before anything leaves the device: fresh per-track AES-256-GCM key,
+   .boltenc v1 container (docs/encryption-format.md), contentHash =
+   SHA-256(plaintext). Only ciphertext is uploaded, with the track key
+   wrapped (RSA-OAEP-256) to the key server's public key so the server
+   can release it to aligned owners later. The server never receives
+   plaintext and rejects plaintext uploads. If the server is absent or
    refuses, creation aborts — the app never silently falls back to
    registering a plain master. */
+async function sha256HexOf(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function fetchServerWrapKey() {
+  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/server-key");
+  if (!r.ok) throw new Error("key server did not provide its wrapping key (GET /server-key failed)");
+  const info = await r.json();
+  if (info.algorithm !== "RSA-OAEP-256" || !info.publicKeySpki)
+    throw new Error("key server wrapping key is not RSA-OAEP-256 — refusing to upload");
+  const key = await crypto.subtle.importKey(
+    "spki", base64ToBytes(info.publicKeySpki),
+    { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
+  return { key, fingerprint: info.fingerprint };
+}
+/* Encrypt one file locally and wrap its key for the server. Returns the
+   upload part plus the plaintext hash the artist attests by signing.
+   Wrap label binds contentHash + role (sample wraps bind the MASTER
+   contentHash, matching the server unwrap). Self-test: decrypt the
+   container and re-hash before uploading, so a
+   malformed container or wrap never reaches the server. */
+async function encryptForUpload(file, wrapKey, role, labelHash) {
+  const plain = new Uint8Array(await file.arrayBuffer());
+  const plainHash = await sha256HexOf(plain);
+  const trackKey = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const header = new Uint8Array(20);
+    header.set([0x42, 0x4f, 0x4c, 0x54, 1, 0, 0, 20], 0); // "BOLT" v1, headerLen 20 BE
+    header.set(iv, 8);
+    const aesKey = await crypto.subtle.importKey("raw", trackKey, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    const body = new Uint8Array(await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: header }, aesKey, plain));
+    const container = new Uint8Array(header.length + body.length);
+    container.set(header, 0); container.set(body, header.length);
+    // Self-test decrypt + hash before anything is uploaded.
+    const check = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: header }, aesKey, body);
+    if ((await sha256HexOf(new Uint8Array(check))) !== plainHash)
+      throw new Error("local encryption self-test failed — nothing uploaded");
+    const label = new TextEncoder().encode(
+      "BAV-KEY-WRAP-v1|" + (labelHash || plainHash).toLowerCase() + "|" + role);
+    const wrapped = new Uint8Array(await crypto.subtle.encrypt(
+      { name: "RSA-OAEP", label }, wrapKey, trackKey));
+    return {
+      plainHash,
+      part: {
+        ciphertext: bytesToBase64(container),
+        wrappedKey: bytesToBase64(wrapped),
+        keyHash: await sha256HexOf(trackKey),
+        ciphertextHash: await sha256HexOf(container)
+      }
+    };
+  } finally {
+    trackKey.fill(0); // raw key zeroed; only the wrapped copy leaves the device
+  }
+}
 async function uploadMasterToKeyServer(file, sampleFile) {
   if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
-  if (file.size > 100 * 1024 * 1024) throw new Error("Master file is over 100 MB — too large for the key-server upload.");
-  if (sampleFile && sampleFile.size > 100 * 1024 * 1024) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
+  if (file.size > 100_000_000) throw new Error("Master file is over 100 MB — too large for the key-server upload.");
+  if (sampleFile && sampleFile.size > 100_000_000) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
   // The key server requires an on-chain profile before it accepts an
   // upload; create the free profile first if this wallet has none.
   try {
@@ -1035,18 +1095,27 @@ async function uploadMasterToKeyServer(file, sampleFile) {
     if (/profile/i.test(errText(e))) throw e;
     /* profile read failure surfaces at upload instead */
   }
-  const { message, signature } = await signedServerMessage("upload", 0);
-  setStatus("Uploading master to the key server for encryption (" + file.name + ")…");
-  const masterBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+  const { key: wrapKey, fingerprint } = await fetchServerWrapKey();
+  setStatus("Key-server wrapping-key fingerprint: " + fingerprint +
+    " — pin this out-of-band; if it ever changes unexpectedly, do not upload.");
+  setStatus("Encrypting " + file.name + " in this app — only ciphertext will be uploaded…");
+  const master = await encryptForUpload(file, wrapKey, "master");
   const body = {
-    wallet: account, signature, message,
+    wallet: account,
     trackId: 0, // pre-registration upload; the artist registers the returned URIs
-    plaintext: masterBase64,
-    fileBase64: masterBase64,
+    contentHash: master.plainHash,
+    ...master.part,
     fileName: file.name,
     mediaType: Number($("mediaType").value)
   };
-  if (sampleFile) body.sample = bytesToBase64(new Uint8Array(await sampleFile.arrayBuffer()));
+  if (sampleFile) {
+    const sample = await encryptForUpload(sampleFile, wrapKey, "sample", master.plainHash);
+    body.sample = { sampleHash: sample.plainHash, ...sample.part };
+  }
+  // Sign after encryption so the fresh signature covers the upload window.
+  const { message, signature } = await signedServerMessage("upload", 0);
+  body.message = message; body.signature = signature;
+  setStatus("Uploading ciphertext to the key server (plaintext never leaves this device)…");
   const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1056,6 +1125,8 @@ async function uploadMasterToKeyServer(file, sampleFile) {
   const out = await r.json(); // { mediaURI, contentHash }
   if (!out.mediaURI || !/^0x[0-9a-fA-F]{64}$/.test(out.contentHash || ""))
     throw new Error("key server upload returned no usable mediaURI/contentHash — track not registered.");
+  if (out.contentHash.toLowerCase() !== master.plainHash.toLowerCase())
+    throw new Error("key server returned a different contentHash than the locally computed one — track not registered.");
   return out;
 }
 
@@ -1068,6 +1139,8 @@ async function createTrack() {
   if (!imageURI) throw new Error("Cover art URI is required — token metadata carries the cover image, so a track without cover art has no image.");
   let sampleURI = $("sampleURI").value.trim();
   const sampleFile = $("sampleFile").files && $("sampleFile").files[0];
+  if (sampleFile && !$("hashFile").files[0])
+    throw new Error("A sample clip uploads encrypted together with the master — pick the master file too, or enter a sample URI instead.");
   if (!sampleURI && !(sampleFile && KEY_SERVER_URL))
     throw new Error("Sample URI is required (or pick a sample clip file to upload encrypted with the master).");
   let mediaURI = $("mediaURI").value.trim();
@@ -1086,12 +1159,12 @@ async function createTrack() {
   if (!sampleURI) throw new Error("Sample URI is required — the key server returned no sample URI; enter one or pick a sample clip file."); else if (masterFile && !KEY_SERVER_URL && !testOnlyPlain) {
     throw new Error("No key server is configured (KEY_SERVER_URL is empty), so this master cannot be encrypted. " +
       "Registering it at a plain URI would make the master public and permanent on-chain. " +
-      "Configure the key server, register an already-encrypted .boltenc URI, or tick the test-only box to proceed anyway.");
+      "Configure the key server so the master can be encrypted in this app and uploaded as ciphertext, register an already-encrypted .boltenc URI, or tick the test-only box to proceed anyway.");
   }
   if (!mediaURI) throw new Error("Master media URI is required — pick the master file for key-server upload, or enter an encrypted .boltenc URI.");
   if (!isBoltEnc(mediaURI) && !testOnlyPlain)
     throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent — anyone can fetch it forever. " +
-      "Upload the master through the key server, enter a .boltenc URI, or tick the test-only box if this is only a test.");
+      "Encrypt the master in this app via the key-server upload, enter a .boltenc URI, or tick the test-only box if this is only a test.");
   if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
   const price = ethers.parseUnits($("trackPrice").value || "0", 6);
   const receipt = await confirmAndSend({
@@ -1099,7 +1172,9 @@ async function createTrack() {
     rows: [["Track registration fee", "$0.00 USDC"],
            ["Your per-copy price (paid by fans at mint)", usdcFmt(price)],
            ["Cover art", imageURI],
-           ["Master", isBoltEnc(mediaURI) ? "encrypted (.boltenc) — key held by the key server, released only to aligned owners"
+           ["Master", isBoltEnc(mediaURI) ? (masterFile && KEY_SERVER_URL
+              ? "encrypted by you in this app (.boltenc) — server holds only ciphertext + wrapped key, released only to aligned owners"
+              : "encrypted (.boltenc) URI entered manually — playable only if this key server holds its wrapped key from your upload")
                                            : "PLAIN URI (test only) — public and permanent on-chain"]],
     usdcTotal: 0n, method: "createTrack",
     args: [Number($("mediaType").value), contentHash, description,
@@ -1109,7 +1184,7 @@ async function createTrack() {
 }
 
 /* ---------- Library + player ---------- */
-/* Fortified player. Encrypted masters (.boltenc: IV 12 bytes prepended,
+/* Fortified player. Encrypted masters (.boltenc v1: 20-byte header, IV at offset 8,
    then AES-256-GCM ciphertext+tag) are fetched as ciphertext, decrypted
    IN MEMORY via WebCrypto, and played from a blob URL that is revoked on
    stop / track change / lock / session expiry. No download button, no
@@ -1192,10 +1267,11 @@ function sessionExpiryMs(released) {
 /* Decrypt a .boltenc payload in memory and play it. `released` is the key
    server's { key (base64, 32 bytes), url, expiresAt/session } response;
    the ciphertext URL itself is never written into the DOM or status.
-   Two container layouts are accepted: the key server's .boltenc v1
-   (20-byte "BOLT" header, IV at offset 8, header as AAD, tag appended)
-   and the bare layout (12-byte IV prepended, then ciphertext+tag). When
-   expectedHash is given, SHA-256(plaintext) must match it before playing. */
+   Only the .boltenc v1 container is accepted (20-byte "BOLT" header, IV
+   at offset 8, header as AAD, tag appended) — docs/encryption-format.md
+   is the spec. When expectedHash is given, SHA-256(plaintext) must match
+   it before playing; this player-side check is what binds the decrypted
+   master to the on-chain contentHash. */
 async function playEncrypted(released, fallbackUri, mediaType, label, expectedHash) {
   stopPlayer();
   const expiry = sessionExpiryMs(released);
@@ -1214,20 +1290,14 @@ async function playEncrypted(released, fallbackUri, mediaType, label, expectedHa
   const r = await fetch(cipherUrl);
   if (!r.ok) throw new Error("ciphertext fetch failed: " + r.status);
   const buf = new Uint8Array(await r.arrayBuffer());
-  let plain;
-  if (buf.length >= 20 && buf[0] === 0x42 && buf[1] === 0x4f && buf[2] === 0x4c && buf[3] === 0x54) {
-    // .boltenc v1: "BOLT" | version | reserved | headerLen(20, BE) | IV(12)
-    const headerLen = (buf[6] << 8) | buf[7];
-    if (buf[4] !== 1 || headerLen !== 20 || buf.length < headerLen + 16)
-      throw new Error("unsupported .boltenc container version/header.");
-    plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: buf.subarray(8, 20), additionalData: buf.subarray(0, headerLen) },
-      cryptoKey, buf.subarray(headerLen));
-  } else {
-    if (buf.length < 13) throw new Error("encrypted payload too short (expected 12-byte IV + ciphertext).");
-    plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: buf.subarray(0, 12) }, cryptoKey, buf.subarray(12));
-  }
+  if (!(buf.length >= 36 && buf[0] === 0x42 && buf[1] === 0x4f && buf[2] === 0x4c && buf[3] === 0x54))
+    throw new Error("not a .boltenc v1 container — refusing to play.");
+  const headerLen = (buf[6] << 8) | buf[7];
+  if (buf[4] !== 1 || buf[5] !== 0 || headerLen !== 20)
+    throw new Error("unsupported .boltenc container version/header.");
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: buf.subarray(8, 20), additionalData: buf.subarray(0, headerLen) },
+    cryptoKey, buf.subarray(headerLen));
   cryptoKey = null;
   if (expectedHash) {
     const digest = await crypto.subtle.digest("SHA-256", plain);
@@ -1537,7 +1607,7 @@ async function loadStorefront(addressText) {
    is presented to permit buy/sell/transfer (gas + platform fees).
    Catalog changes are presented in a newly printed download of the same
    file: lines for NFTs still possessed kept verbatim, lines for NFTs
-   no longer possessed edited out, fresh indexes only for new lines.
+   no longer possessed edited out, fresh patterns only for new lines.
    Player start gate: no key file, or lines out of alignment with owned
    NFTs, means the player does not start. Content keys only: separate
    seed/file from any vault spend keys; never moves NFTs or money. */
@@ -2112,7 +2182,7 @@ $("hashFile").onchange = async (ev) => {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
   $("contentHash").value = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
   setStatus("SHA-256 computed locally for " + file.name + " and filled in." + (KEY_SERVER_URL
-    ? " When you create the track, this master file will be sent to the key server for encryption; only the ciphertext URI is registered on-chain."
+    ? " When you create the track, this master will be encrypted in this app and only ciphertext uploaded; the server never receives the plaintext."
     : " No key server is configured, so it cannot be encrypted here — registering a plain master URI would make it public and permanent (test-only box required)."));
 };
 if (window.ethereum) {
@@ -2122,7 +2192,7 @@ if (window.ethereum) {
 
 $("deployBanner").hidden = deployed;
 if (!KEY_SERVER_URL) $("uploadNote").textContent =
-  "No key server is configured in this app (KEY_SERVER_URL is empty), so masters cannot be encrypted here. " +
+  "No key server is configured in this app (KEY_SERVER_URL is empty), so encrypted masters cannot be uploaded or unlocked here. " +
   "Registering a plain master URI would make the master public and permanent on-chain — the app blocks that unless you tick the test-only box. " +
   "For a real release, configure the key server or register an already-encrypted .boltenc URI.";
 loadMarketplace().catch(reportErr);
