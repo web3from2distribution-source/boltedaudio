@@ -84,7 +84,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
   describe("tokenURI — file tokens", function () {
     it("file tokenURI uses the custom imageURI and never embeds the media URI", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const fileId = 1n; // first token minted in this test
       const meta = decodeTokenURI(await reg.tokenURI(fileId));
       expect(meta.name).to.equal("Range #1");
@@ -112,7 +112,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
 
     it("empty imageURI gives a blank image, still no animation_url", async function () {
       const trackId = await createTrack(reg, artist, { imageURI: "" });
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const meta = decodeTokenURI(await reg.tokenURI(1n));
       expect(meta.image).to.equal("");
       expect(meta.animation_url).to.equal(undefined);
@@ -126,7 +126,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
         imageURI: "",
         contentHash: ethers.zeroPadValue("0x01", 32),
       });
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const meta = decodeTokenURI(await reg.tokenURI(1n));
       expect(meta.attributes).to.deep.include({
         trait_type: "Content Hash",
@@ -136,7 +136,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
 
     it("Frozen attribute shows Yes when the file or its track is frozen", async function () {
       const trackId = await createTrack(reg, artist, { imageURI: "" });
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(owner).freezeFile(1n);
       let meta = decodeTokenURI(await reg.tokenURI(1n));
       expect(meta.attributes).to.deep.include(
@@ -155,8 +155,8 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
       const t2 = await createTrack(reg, artist, {
         mediaType: 2, imageURI: "", description: "Song",
       });
-      await reg.connect(fan).buyCopy(t1, DUMMY_PK);
-      await reg.connect(fan).buyCopy(t2, DUMMY_PK);
+      await reg.connect(fan).buyCopy(t1, DUMMY_PK, await reg.nextTokenId());
+      await reg.connect(fan).buyCopy(t2, DUMMY_PK, await reg.nextTokenId());
       expect(decodeTokenURI(await reg.tokenURI(1n)).attributes).to.deep.include(
         { trait_type: "Media Type", value: "MP4" });
       expect(decodeTokenURI(await reg.tokenURI(2n)).attributes).to.deep.include(
@@ -168,7 +168,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
     it("a description with quotes and backslashes still parses as valid JSON", async function () {
       const description = 'Say "hi" \\ test';
       const trackId = await createTrack(reg, artist, { description });
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const meta = decodeTokenURI(await reg.tokenURI(1n)); // JSON.parse must not throw
       expect(meta.description).to.equal(description);
       expect(meta.name).to.equal(`${description} #1`);
@@ -179,7 +179,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
       const trackId = await createTrack(reg, artist, {
         description, imageURI: "",
       });
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const meta = decodeTokenURI(await reg.tokenURI(1n));
       expect(meta.description).to.equal(description);
       expect(meta.name).to.equal(`${description} #1`);
@@ -235,7 +235,7 @@ describe("BoltedAudioValueRegistry v3 — metadata, samples, playback", function
     let trackId, fileId;
     beforeEach(async function () {
       trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK); // auto-creates free profile
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()); // auto-creates free profile
       fileId = 1n;
     });
     it("canPlay true for owner with profile, file minted here", async function () {

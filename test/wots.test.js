@@ -128,7 +128,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("buyCopy with pkHash anchors the NFT's own pattern at mint", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1); // nextTokenId = 1
-    await expect(reg.connect(fan).buyCopy(1, pkHash))
+    await expect(reg.connect(fan).buyCopy(1, pkHash, await reg.nextTokenId()))
       .to.emit(reg, "TokenWotsAnchored").withArgs(1, fan.address, pkHash);
     expect(await reg.tokenWotsPkHash(1)).to.equal(pkHash);
     expect(await reg.tokenWotsPkHash(1)).to.equal(pkHash);
@@ -140,7 +140,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("buyCopy with zero pkHash reverts; unanchored form is gone", async function () {
-    await expect(reg.connect(fan).buyCopy(1, ethers.ZeroHash))
+    await expect(reg.connect(fan).buyCopy(1, ethers.ZeroHash, await reg.nextTokenId()))
       .to.be.revertedWithCustomError(reg, "ZeroWotsPkHash");
     expect(reg.interface.hasFunction("buyCopy(uint256)")).to.equal(false);
     expect(reg.interface.hasFunction("buyBatch(uint256,uint256)")).to.equal(false);
@@ -167,7 +167,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("anchorTokenWots: only current owner, nonzero, real file; auto-creates profile", async function () {
-    await reg.connect(fan).buyCopy(1, DUMMY_PK); // placeholder pattern, re-anchored below
+    await reg.connect(fan).buyCopy(1, DUMMY_PK, await reg.nextTokenId()); // placeholder pattern, re-anchored below
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
     await expect(reg.connect(other).anchorTokenWots(1, pkHash))
       .to.be.revertedWithCustomError(reg, "NotTokenOwner");
@@ -196,7 +196,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("transfer clears the pattern: seller's line no longer matches the chain", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
-    await reg.connect(fan).buyCopy(1, pkHash);
+    await reg.connect(fan).buyCopy(1, pkHash, await reg.nextTokenId());
     await expect(reg.connect(fan).transferFile(1, other.address))
       .to.emit(reg, "TokenWotsCleared").withArgs(1, fan.address, other.address);
     expect(await reg.tokenWotsPkHash(1)).to.equal(ethers.ZeroHash);
@@ -215,7 +215,7 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
 
   it("buyPinned clears seller pattern; buyer re-anchors their own", async function () {
     const pkHash = tokenPkHash(seed, regAddr, 1, 1);
-    await reg.connect(fan).buyCopy(1, pkHash);
+    await reg.connect(fan).buyCopy(1, pkHash, await reg.nextTokenId());
     await reg.connect(fan).pinForSale(1, 500_000n);
     await expect(reg.connect(other).buyPinned(1, MAX_TOTAL))
       .to.emit(reg, "TokenWotsCleared").withArgs(1, fan.address, other.address);
@@ -237,14 +237,14 @@ describe("WOTS per-token pattern — derivation + on-chain anchor", function () 
   });
 
   it("re-anchor with a fresh seed rotates the pattern (compromise recovery)", async function () {
-    await reg.connect(fan).buyCopy(1, tokenPkHash(seed, regAddr, 1, 1));
+    await reg.connect(fan).buyCopy(1, tokenPkHash(seed, regAddr, 1, 1), await reg.nextTokenId());
     const fresh = tokenPkHash(seed2, regAddr, 1, 1);
     await reg.connect(fan).anchorTokenWots(1, fresh);
     expect(await reg.tokenWotsPkHash(1)).to.equal(fresh);
   });
 
   it("anchoring reverts while paused", async function () {
-    await reg.connect(fan).buyCopy(1, DUMMY_PK);
+    await reg.connect(fan).buyCopy(1, DUMMY_PK, await reg.nextTokenId());
     await reg.connect(owner).pause();
     await expect(reg.connect(fan).anchorTokenWots(1, tokenPkHash(seed, regAddr, 1, 1)))
       .to.be.revertedWithCustomError(reg, "EnforcedPause");

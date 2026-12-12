@@ -1,5 +1,5 @@
 // Standalone key-server tests. NOT a Hardhat test:
-//   npm i ethers && node test/key-server-wots.test.mjs
+//   npm install && node test/key-server-wots.test.mjs
 // Chain reads are mocked with the REAL BoltedAudioValueRegistry shapes:
 //   tracks(id)        -> {artist, mediaType, contentHash, description,
 //                         imageURI, sampleURI, mediaURI, price, exists}
@@ -22,8 +22,11 @@ import { ethers } from "ethers";
 import crypto from "node:crypto";
 import {
   createRoutes, unlockChallenge, decryptBoltenc, encryptBoltenc, sha256Hex,
-  wrapTrackKey, ABI
+  wrapTrackKey, unwrapTrackKey, generateServerKeypair, parseServerKeypair,
+  serializeServerKeypair, WRAP_ALGORITHM, WRAPPED_KEY_BYTES, ABI
 } from "../bav-key-server.mjs";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
+import { x25519 } from "@noble/curves/ed25519.js";
 
 const NUM_CHAINS = 67;
 const chainStep = (x, n) => { let v = x; for (let i = 0; i < n; i++) v = ethers.keccak256(v); return v; };
@@ -113,18 +116,16 @@ const routes = createRoutes({
 });
 
 // Client-side encryption exactly as app/index.html does it: per-track
-// AES-256-GCM key, .boltenc container, track key wrapped RSA-OAEP-256 to
-// the server public key with label BAV-KEY-WRAP-v1|<contentHash>|<role>.
-const serverPubPem = crypto.createPublicKey({
-  key: Buffer.from(routes.serverKey().json.publicKeySpki, "base64"),
-  format: "der", type: "spki"
-}).export({ type: "spki", format: "pem" });
+// AES-256-GCM key, .boltenc container, track key hybrid-wrapped
+// (ML-KEM-768 + X25519, wrap v2) to the server public key, label
+// BAV-KEY-WRAP-v2|<contentHash>|<role>.
+const serverPublicKey = Buffer.from(routes.serverKey().json.publicKey, "base64");
 function clientEncrypt(plaintext, contentHash, role) {
   const key = crypto.randomBytes(32);
   const cipher = encryptBoltenc(plaintext, key);
   return {
     ciphertext: cipher.toString("base64"),
-    wrappedKey: wrapTrackKey(serverPubPem, key, contentHash,
+    wrappedKey: wrapTrackKey(serverPublicKey, key, contentHash,
       role === "sample").toString("base64"),
     keyHash: sha256Hex(key),
     ciphertextHash: sha256Hex(cipher)
@@ -164,11 +165,51 @@ await ok("ABI uses real registry shapes (mediaURI/sampleURI, no cid/setContentCi
 
 // --- upload flow: artist encrypts locally, server stores ciphertext ---
 let uploaded;
-await ok("GET /server-key serves RSA-OAEP-256 wrapping key + fingerprint", async () => {
+await ok("GET /server-key serves ML-KEM-768+X25519 hybrid wrapping key + fingerprint", async () => {
   const info = routes.serverKey().json;
-  assert.equal(info.algorithm, "RSA-OAEP-256");
+  assert.equal(info.algorithm, WRAP_ALGORITHM);
+  assert.equal(Buffer.from(info.publicKey, "base64").length, 1216);
   assert.equal(info.fingerprint,
-    sha256Hex(Buffer.from(info.publicKeySpki, "base64")));
+    sha256Hex(Buffer.from(info.publicKey, "base64")));
+});
+
+await ok("hybrid wrap round-trips; wrong label and tampering fail; RSA-sized wrap rejected", async () => {
+  const kp = generateServerKeypair();
+  const trackKey = crypto.randomBytes(32);
+  const wrapped = wrapTrackKey(kp.publicKey, trackKey, masterHash, false);
+  assert.equal(wrapped.length, WRAPPED_KEY_BYTES);
+  assert.equal(wrapped[0], 2);
+  assert.ok(unwrapTrackKey(kp, wrapped, masterHash, false).equals(trackKey));
+  assert.throws(() => unwrapTrackKey(kp, wrapped, sampleHash, false));
+  assert.throws(() => unwrapTrackKey(kp, wrapped, masterHash, true));
+  const tampered = Buffer.from(wrapped); tampered[100] ^= 1;
+  assert.throws(() => unwrapTrackKey(kp, tampered, masterHash, false));
+  // Serialized server keypair reloads to the same public key and unwraps.
+  const kp2 = parseServerKeypair(serializeServerKeypair(kp));
+  assert.ok(kp2.publicKey.equals(kp.publicKey));
+  assert.ok(unwrapTrackKey(kp2, wrapped, masterHash, false).equals(trackKey));
+  // Legacy RSA-era key material is refused, not silently accepted.
+  assert.throws(() => parseServerKeypair(JSON.stringify({ version: 1 })), /not a v2/);
+});
+
+await ok("app hybridWrapTrackKey code path interops with server unwrap", async () => {
+  // Extract the exact function from app/index.html and run it with the
+  // same pinned noble libraries the app loads from CDN, so the browser
+  // encapsulate path is proven against the server decapsulate path.
+  const html = fs.readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
+  const start = html.indexOf("async function hybridWrapTrackKey");
+  const end = html.indexOf("/* Encrypt one file locally", start);
+  assert.ok(start > 0 && end > start, "hybridWrapTrackKey not found in app");
+  const src = html.slice(start, end)
+    .replace("const { ml_kem768, x25519 } = await loadWrapLibs();", "");
+  const hybridWrapTrackKey = new Function("ml_kem768", "x25519",
+    `${src}; return hybridWrapTrackKey;`)(ml_kem768, x25519);
+  const kp = generateServerKeypair();
+  const trackKey = crypto.randomBytes(32);
+  const wrapped = await hybridWrapTrackKey(
+    new Uint8Array(kp.publicKey), new Uint8Array(trackKey), masterHash, "master");
+  assert.equal(wrapped.length, WRAPPED_KEY_BYTES);
+  assert.ok(unwrapTrackKey(kp, Buffer.from(wrapped), masterHash, false).equals(trackKey));
 });
 
 await rejects("plaintext master upload rejected outright",
@@ -203,8 +244,14 @@ await rejects("unwrapped/raw track key rejected (wrappedKey wrong size)",
 await rejects("garbage wrapped key (right size, wrong wrap) rejected at upload",
   async () => routes.upload(await signed(artist, "upload", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
-    wrappedKey: crypto.randomBytes(384).toString("base64")
+    wrappedKey: (() => { const g = crypto.randomBytes(WRAPPED_KEY_BYTES); g[0] = 2; return g.toString("base64"); })()
   })), /does not unwrap|does not match keyHash/);
+
+await rejects("legacy RSA-sized wrapped key rejected at upload (no RSA compat)",
+  async () => routes.upload(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: masterHash, ...masterPart(),
+    wrappedKey: crypto.randomBytes(384).toString("base64")
+  })), /hybrid-wrapped|RSA wraps are rejected/);
 
 await rejects("wrapped key for a different track rejected at upload (label binding)",
   async () => {
@@ -286,6 +333,14 @@ await ok("valid owner + WOTS line + canPlay releases key that decrypts to the ma
   assert.equal(s.json.valid, true);
   assert.equal(s.json.scope, "play");
 });
+
+await rejects("copycat track registration cannot obtain key release (artist binding)",
+  async () => {
+    const realArtist = chain.track.artist;
+    chain.track.artist = stranger.address; // copycat re-registers same URI/hash
+    try { return await routes.play(await playBody(fan, fanLine())); }
+    finally { chain.track.artist = realArtist; }
+  }, /unlock alignment failed/);
 
 await rejects("missing WOTS line rejected (ECDSA-only request)",
   async () => routes.play(await playBody(fan, undefined)), /unlock alignment failed/);

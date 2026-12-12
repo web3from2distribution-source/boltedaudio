@@ -53,9 +53,9 @@ async function createTrack(reg, artist, price = 250_000n) {
 async function pinSlot(reg, seller, trackId, count, price = PRICE) {
   const first = await reg.nextTokenId();
   if (count === 1) {
-    await reg.connect(seller).buyCopy(trackId, DUMMY_PK);
+    await reg.connect(seller).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
   } else if (count < 10) {
-    for (let i = 0; i < count; i++) await reg.connect(seller).buyCopy(trackId, DUMMY_PK);
+    for (let i = 0; i < count; i++) await reg.connect(seller).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
   } else {
     await reg.connect(seller).buyBatch(trackId, count, dummyHashes(count), first);
   }
@@ -263,7 +263,7 @@ describe("BoltedCommissionCampaigns — commission campaigns + product slots", f
 
     it("sale clears anchored WOTS pattern, same as plain buyPinned", async function () {
       const pkHash = ethers.keccak256(ethers.toUtf8Bytes("pattern"));
-      await reg.connect(seller)["buyCopy(uint256,bytes32)"](trackId, pkHash);
+      await reg.connect(seller)["buyCopy(uint256,bytes32,uint256)"](trackId, pkHash, await reg.nextTokenId());
       await reg.connect(seller).pinForSale(1n, PRICE);
       await camp.connect(seller).createCampaign(trackId, 1000, 0);
       await camp.connect(affiliate).joinCampaign(1n, 0);
@@ -669,6 +669,18 @@ describe("BoltedCommissionCampaigns — commission campaigns + product slots", f
       console.log(`    GAS buySlotViaAffiliateProfile(100) = ${rc.gasUsed}`);
       expect(await reg.balanceOf(buyer.address)).to.equal(100n);
       expect(await camp.affiliateEarnings(affiliate.address)).to.equal(100n * 50_000n);
+    });
+  });
+
+  describe("ownership safety (full-review fix)", function () {
+    it("renounceOwnership reverts; ownership transfer is two-step", async function () {
+      await expect(camp.connect(owner).renounceOwnership())
+        .to.be.revertedWith("renounce disabled");
+      await camp.connect(owner).transferOwnership(buyer.address);
+      expect(await camp.owner()).to.equal(owner.address); // pending only
+      expect(await camp.pendingOwner()).to.equal(buyer.address);
+      await camp.connect(buyer).acceptOwnership();
+      expect(await camp.owner()).to.equal(buyer.address);
     });
   });
 });

@@ -216,13 +216,13 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       const trackId = await createTrack(reg, artist);
       expect((await reg.profiles(artist.address)).exists).to.equal(true);
       expect((await reg.profiles(fan.address)).exists).to.equal(false);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       expect((await reg.profiles(fan.address)).exists).to.equal(true);
     });
     it("library is enumerable owned files", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       expect(await reg.balanceOf(fan.address)).to.equal(2n);
       expect(await reg.tokenOfOwnerByIndex(fan.address, 0)).to.equal(1n);
       expect(await reg.tokenOfOwnerByIndex(fan.address, 1)).to.equal(2n);
@@ -235,7 +235,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       const trackId = await createTrack(reg, artist);
       const artistBefore = await usdc.balanceOf(artist.address);
       const treasuryBefore = await usdc.balanceOf(treasury.address);
-      await expect(reg.connect(fan).buyCopy(trackId, DUMMY_PK))
+      await expect(reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()))
         .to.emit(reg, "FileMinted")
         .withArgs(trackId, 1n, fan.address, 250_000n);
       expect(await usdc.balanceOf(artist.address)).to.equal(
@@ -251,7 +251,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
     it("buyCopy of a free track charges only the $0.01 fee", async function () {
       const trackId = await createTrack(reg, artist, { price: 0n });
       const artistBefore = await usdc.balanceOf(artist.address);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       expect(await usdc.balanceOf(artist.address)).to.equal(artistBefore);
     });
 
@@ -275,7 +275,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("buyCopy / buyBatch revert for a nonexistent track", async function () {
       await expect(
-        reg.connect(fan).buyCopy(999, DUMMY_PK)
+        reg.connect(fan).buyCopy(999, DUMMY_PK, await reg.nextTokenId())
       ).to.be.revertedWithCustomError(reg, "TrackNotFound");
       await expect(
         reg.connect(fan).buyBatch(999, 100, dummyHashes(100), await reg.nextTokenId())
@@ -286,7 +286,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
   describe("direct-transfer blocks", function () {
     it("direct transferFrom / safeTransferFrom on a file token reverts", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan).transferFrom(fan.address, fan2.address, 1n)
       ).to.be.revertedWithCustomError(reg, "DirectTransferBlocked");
@@ -304,7 +304,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("transferFile by a non-owner reverts", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan2).transferFile(1n, fan2.address)
       ).to.be.revertedWithCustomError(reg, "NotTokenOwner");
@@ -314,7 +314,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
   describe("transferFile + transferBatch", function () {
     it("transferFile moves the token for a $0.02 split fee", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const artistBefore = await usdc.balanceOf(artist.address);
       const treasuryBefore = await usdc.balanceOf(treasury.address);
       await expect(reg.connect(fan).transferFile(1n, fan2.address))
@@ -331,7 +331,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("transferFile unpins a pinned token first", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await reg.connect(fan).transferFile(1n, fan2.address);
       expect((await reg.listings(1n)).active).to.equal(false);
@@ -360,8 +360,8 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
     it("transferBatch reverts on mixed tracks", async function () {
       const t1 = await createTrack(reg, artist, { description: "A" });
       const t2 = await createTrack(reg, artist, { description: "B" });
-      await reg.connect(fan).buyCopy(t1, DUMMY_PK);
-      await reg.connect(fan).buyCopy(t2, DUMMY_PK);
+      await reg.connect(fan).buyCopy(t1, DUMMY_PK, await reg.nextTokenId());
+      await reg.connect(fan).buyCopy(t2, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan).transferBatch([1n, 2n], fan2.address)
       ).to.be.revertedWithCustomError(reg, "BatchTrackMismatch");
@@ -392,7 +392,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
   describe("sales page pin/unpin", function () {
     it("pinForSale charges $0.01 to treasury, locks onto sales page", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const treasuryBefore = await usdc.balanceOf(treasury.address);
       await expect(reg.connect(fan).pinForSale(1n, 500_000n))
         .to.emit(reg, "Pinned")
@@ -408,7 +408,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("pinForSale reverts on zero price or double pin", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan).pinForSale(1n, 0n)
       ).to.be.revertedWithCustomError(reg, "ZeroPrice");
@@ -420,7 +420,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("unpin works for seller only and is FREE", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await expect(
         reg.connect(fan2).unpinFromSale(1n)
@@ -436,7 +436,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("buyPinned settles: price to seller + $0.02 split, token moves", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       const sellerBefore = await usdc.balanceOf(fan.address);
       const artistBefore = await usdc.balanceOf(artist.address);
@@ -459,7 +459,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("the seller cannot buy their own pinned copy", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await expect(
         reg.connect(fan).buyPinned(1n, MAX_TOTAL)
@@ -468,7 +468,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("buyPinned on a frozen file reverts", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await reg.connect(owner).freezeFile(1n);
       await expect(
@@ -480,7 +480,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
   describe("admin: freeze, treasury, pause, ownership", function () {
     it("freeze/unfreeze is owner-only and only for files", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan).freezeFile(1n)
       ).to.be.revertedWithCustomError(reg, "OwnableUnauthorizedAccount");
@@ -515,11 +515,11 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       await reg.connect(owner).pause();
       expect(await reg.paused()).to.equal(true);
       await expect(
-        reg.connect(fan).buyCopy(trackId, DUMMY_PK)
+        reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId())
       ).to.be.revertedWithCustomError(reg, "EnforcedPause");
       await reg.connect(owner).unpause();
       expect(await reg.paused()).to.equal(false);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       expect(await reg.ownerOf(1n)).to.equal(fan.address);
     });
 
@@ -564,7 +564,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("the registry holds no USDC after a full round trip", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).buyBatch(trackId, 100, dummyHashes(100), await reg.nextTokenId());
       await reg.connect(fan).pinForSale(2n, 500_000n);
       await reg.connect(fan2).buyPinned(2n, MAX_TOTAL);
@@ -582,7 +582,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       q = await reg.quoteBatchMint(trackId, 100);
       expect(q.artistAmount).to.equal(25_000_000n); expect(q.treasuryAmount).to.equal(1_000_000n);
       expect(q.artistAmount + q.treasuryAmount).to.equal(q.total);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       q = await reg.quoteTransfer(1n, fan.address);
       expect(q.artist).to.equal(artist.address);
       expect(q.artistAmount + q.treasuryAmount).to.equal(q.total);
@@ -604,7 +604,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
         }
         expect(found).to.be.greaterThan(0);
       };
-      await check(reg.connect(fan).buyCopy(trackId, DUMMY_PK));
+      await check(reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()));
       await check(reg.connect(fan).pinForSale(1n, 500_000n));
       await check(reg.connect(fan2).buyPinned(1n, MAX_TOTAL));
       await check(reg.connect(fan2).transferFile(1n, fan.address));
@@ -635,7 +635,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
     });
     it("artist sending own file pays only $0.01 (treasury cent)", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(artist).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(artist).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       const artistBefore = await usdc.balanceOf(artist.address);
       const treasuryBefore = await usdc.balanceOf(treasury.address);
       await reg.connect(artist).transferFile(1n, fan.address);
@@ -653,7 +653,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
     });
     it("buyPinned from artist-seller: buyer pays price + $0.01 only", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(artist).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(artist).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(artist).pinForSale(1n, 500_000n);
       const q = await reg.quoteBuyPinned(1n);
       expect(q.artistAmount).to.equal(0n); expect(q.treasuryAmount).to.equal(10_000n);
@@ -684,14 +684,29 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
     it("unanchored buyCopy/buyBatch forms are gone", async function () {
       expect(reg.interface.hasFunction("buyCopy(uint256)")).to.equal(false);
       expect(reg.interface.hasFunction("buyBatch(uint256,uint256)")).to.equal(false);
-      expect(reg.interface.hasFunction("buyCopy(uint256,bytes32)")).to.equal(true);
+      expect(reg.interface.hasFunction("buyCopy(uint256,bytes32)")).to.equal(false);
+      expect(reg.interface.hasFunction("buyCopy(uint256,bytes32,uint256)")).to.equal(true);
       expect(reg.interface.hasFunction(
         "buyBatch(uint256,uint256,bytes32[],uint256)")).to.equal(true);
     });
 
+    it("buyCopy expectedTokenId guard reverts on interleave; unpin works while paused", async function () {
+      const trackId = await createTrack(reg, artist);
+      const next = await reg.nextTokenId();
+      await expect(reg.connect(fan).buyCopy(trackId, DUMMY_PK, next + 1n))
+        .to.be.revertedWithCustomError(reg, "ExpectedTokenIdMismatch");
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
+      const tokenId = (await reg.nextTokenId()) - 1n;
+      await reg.connect(fan).pinForSale(tokenId, 500_000n);
+      await reg.pause();
+      await reg.connect(fan).unpinFromSale(tokenId); // exit never blocked
+      expect((await reg.listings(tokenId)).active).to.equal(false);
+      await reg.unpause();
+    });
+
     it("maxTotal guard: exact total settles, below-total and 0 revert", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       const q = await reg.quoteBuyPinned(1n);
       expect(q.total).to.equal(520_000n);
@@ -706,7 +721,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("maxTotal guard: unpin + re-pin higher cannot exceed buyer's guard", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       const quoted = (await reg.quoteBuyPinned(1n)).total; // 520_000
       // Seller reprices between quote and execution.
@@ -728,7 +743,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
         reg.connect(fan).buyBatch(trackId, 10, dummyHashes(10), 999n)
       ).to.be.revertedWithCustomError(reg, "ExpectedTokenIdMismatch");
       // Stale expectation: patterns derived for id 1, another mint lands first.
-      await reg.connect(fan2).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan2).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await expect(
         reg.connect(fan).buyBatch(trackId, 10, dummyHashes(10), 1n)
       ).to.be.revertedWithCustomError(reg, "ExpectedTokenIdMismatch");
@@ -741,7 +756,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("unpin is free even with zero balance allowance", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await usdc.connect(fan).approve(await reg.getAddress(), 0n);
       const fanBefore = await usdc.balanceOf(fan.address);
@@ -754,8 +769,8 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
 
     it("freezeTrack blocks mint/play/pin/sale/sample; exit paths stay open; unfreeze restores", async function () {
       const trackId = await createTrack(reg, artist);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK); // token 1
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK); // token 2
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()); // token 1
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()); // token 2
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await reg.connect(fan2).hearSample(trackId);
       expect(await reg.canPlay(2n, fan.address)).to.equal(true);
@@ -769,7 +784,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       expect(await reg.trackFrozen(trackId)).to.equal(true);
 
       // Blocked: mint (single + batch), pin, pinned sale, sample, play.
-      await expect(reg.connect(fan2).buyCopy(trackId, DUMMY_PK))
+      await expect(reg.connect(fan2).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId()))
         .to.be.revertedWithCustomError(reg, "TrackIsFrozen");
       await expect(reg.connect(fan2).buyBatch(
         trackId, 10, dummyHashes(10), await reg.nextTokenId()))
@@ -802,7 +817,7 @@ describe("BoltedAudioValueRegistry v3 — lifecycle, transfers, market, admin", 
       expect(await reg.canPlay(2n, fan2.address)).to.equal(true);
       await reg.connect(fan).pinForSale(1n, 500_000n);
       await reg.connect(fan2).buyPinned(1n, MAX_TOTAL);
-      await reg.connect(fan).buyCopy(trackId, DUMMY_PK);
+      await reg.connect(fan).buyCopy(trackId, DUMMY_PK, await reg.nextTokenId());
     });
 
     it("renounceOwnership always reverts, including while paused", async function () {
