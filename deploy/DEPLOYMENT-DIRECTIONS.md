@@ -27,7 +27,7 @@ Both are compile-verified standalone with the exact tested settings and
 reproduce the tested deployed sizes: registry **22,334 bytes** (limit
 24,576 — 2,242 bytes of headroom; Remix may still warn the contract is
 large, that warning is expected), campaigns **10,451 bytes**. Test state
-behind this kit: 121/121 Hardhat tests, 24/24 key-server tests; Slither
+behind this kit: 121/121 Hardhat tests, 33/33 key-server tests; Slither
 0 High, 3 Medium `unused-return` (benign, campaigns), 13 Low, 7 Info.
 
 **Never deploy `contracts/MockUSDC.sol`.** It is test-only.
@@ -35,8 +35,9 @@ behind this kit: 121/121 Hardhat tests, 24/24 key-server tests; Slither
 **Encrypted masters only.** Chain state is public: `tracks()` exposes
 `mediaURI`/`sampleURI` to anyone, forever. A plain (unencrypted) master
 registered on-chain is public and permanent, and nothing can unpublish it.
-Production tracks go through the key server upload flow, which encrypts the
-master (`.boltenc` v1) and returns a ciphertext URI to register — see
+Production tracks are encrypted by the artist in the app (`.boltenc` v1)
+and uploaded as ciphertext only; the key server returns a ciphertext
+URI to register — see
 Step 8 and `docs/encryption-format.md`.
 
 ---
@@ -74,7 +75,7 @@ Step 8 and `docs/encryption-format.md`.
 - Fee constants, the golden rule, WOTS pattern rules, the `maxTotal` price
   guards, and the set-once router are baked into the bytecode. They cannot
   be edited after deployment — only a new deployment changes them, and a new
-  deployment starts token/track IDs from zero.
+  deployment starts token/track IDs from 1.
 
 ## Step 0 — Get the files into Remix
 
@@ -204,17 +205,19 @@ const KEY_SERVER_URL    = "https://<your key server host>";  // Step 8, no trail
 
 Until the addresses are set, the app shows its "test beta — not yet
 deployed" banner and keeps transactions disabled. That is by design.
-Without `KEY_SERVER_URL`, the app cannot encrypt masters on upload or
-release decryption keys, so encrypted playback will not work — do not
-work around that by registering plain masters.
+Without `KEY_SERVER_URL`, the app cannot fetch the server wrapping key
+to upload artist-encrypted masters, and decryption keys cannot be
+released, so encrypted playback will not work — do not work around
+that by registering plain masters.
 
 ## Step 8 — Key server
 
 The key server (`bav-key-server.mjs`, repo root; Node 18+, `npm i ethers`)
-encrypts masters/samples on upload, hosts/pins only ciphertext, and
+receives ciphertext only (the artist encrypts in the app before upload;
+plaintext uploads are rejected), hosts/pins only ciphertext, and
 releases per-track keys only on full alignment (fresh wallet signature +
 WOTS line vs the token's anchored pattern + `ownerOf` + `canPlay` +
-plaintext-hash binding; samples require on-chain entitlement). It never
+ciphertext/key/URI binding; samples require on-chain entitlement). It never
 sends a chain transaction. Full format: `docs/encryption-format.md`.
 
 Environment:
@@ -231,27 +234,35 @@ Environment:
 | `SESSION_TTL_SECONDS` | optional | default `600` (10 minutes) |
 | `PINATA_GATEWAY` | optional | default `https://gateway.pinata.cloud` |
 | `MAX_UPLOAD_BYTES` | optional | default `100000000` |
+| `SERVER_KEY_PEM` / `SERVER_KEY_PATH` | optional | server wrapping private key (RSA-3072); unset = generated at `DATA/server-key.pem` on first boot. **Back up with `DATA`; rotating it orphans every wrapped key.** Artists wrap track keys to the public half served at `GET /server-key` |
 
 Rules that are not optional:
 
-- **HTTPS only.** Artists send plaintext masters to `POST /upload` and
-  owners receive decryption keys from `POST /play` — both must travel
-  over TLS (reverse proxy in front of the Node process). Never expose
-  the raw port publicly.
-- **Back up `DATA` — mandatory.** It holds every per-track decryption
-  key (files mode 0600). Losing it loses every key: ciphertext pinned
+- **HTTPS only.** Artists upload ciphertext and wrapped keys to
+  `POST /upload` and owners receive decryption keys from `POST /play` —
+  key release must travel over TLS (reverse proxy in front of the Node
+  process). Never expose the raw port publicly. The server never
+  receives plaintext masters; the app encrypts before upload and the
+  server rejects plaintext.
+- **Back up `DATA` and the server key — mandatory.** Together they hold
+  every wrapped per-track key and the private key that unwraps them
+  (files mode 0600). Losing either loses every key: ciphertext pinned
   to IPFS becomes permanent noise and sold copies can never play again.
-  Back it up encrypted, off-host, before the first real track, and
-  after every new upload. There is no recovery path that does not also
-  become an attack path.
+  Whoever holds the server private key plus the public ciphertext could
+  decrypt masters, so guard it like money. Back up encrypted, off-host,
+  before the first real track, and after every new upload. There is no
+  recovery path that does not also become an attack path.
 - Set at least one of `PINATA_JWT` / `PUBLIC_BASE_URL`, or uploads
   return `/media` paths that cannot be registered on-chain.
-- The server sees plaintext once, at upload. Harden the host like it
-  holds the catalog — because it holds the keys to it.
+- Publish the `GET /server-key` fingerprint where artists can pin it;
+  a swapped server key would let a fake server collect wrapped keys.
+- Harden the host like it holds the catalog — because it holds the
+  keys to it.
 
 Smoke test after Step 7, small and your own: create your free profile in
-the app → upload a test master through the app (server encrypts, returns
-`.boltenc` URI + content hash) → register the track with cover art →
+the app → upload a test master through the app (app encrypts locally,
+uploads ciphertext only, returns `.boltenc` URI + content hash) →
+register the track with cover art →
 mint one copy → play it (key file aligned, decrypt-in-memory) → pin it
 ($0.01) → buy it from a second wallet with the quoted `maxTotal` → play
 from the second wallet. Only then consider real catalog.
