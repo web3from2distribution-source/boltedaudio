@@ -44,7 +44,8 @@ interface IBoltedRegistry {
         uint256 tokenId,
         address buyer,
         address affiliate,
-        uint256 commissionAmount
+        uint256 commissionAmount,
+        uint256 maxTotal
     ) external;
 }
 
@@ -66,7 +67,19 @@ interface IBoltedRegistry {
 ///         attribute commission to that affiliate automatically.
 ///         Share links still exist, but they are only a door to the
 ///         affiliate's profile — attribution lives in the pin record
-///         plus the sale events, never in link parameters.
+///         plus the sale events, never in link parameters. This is
+///         enforced, not just documented: commission is ONLY paid via
+///         buyViaAffiliateProfile / buySlotViaAffiliateProfile, which
+///         require the affiliate's active profile pin. There is no
+///         caller-named-affiliate path. buySlotCopies is the direct
+///         no-affiliate slot checkout and pays no commission.
+///         Affiliates set a personal minBps floor when joining; a
+///         purchase reverts if the seller has since cut the campaign
+///         rate below that floor, so nobody promotes at one rate and
+///         settles at another. Every purchase carries a buyer-set
+///         maxTotal guard on the whole checkout total (price + fees,
+///         all copies); settlement reverts above it. No "0 = no
+///         guard" mode.
 ///
 ///         Money rules (settled BAV schedule, unchanged):
 ///         - Buyer pays, PER COPY: listed price + send fee on top of
@@ -117,6 +130,11 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     uint256 public nextCampaignId = 1; // 0 means "none / no campaign"
     mapping(uint256 => Campaign) public campaigns;
     mapping(uint256 => mapping(address => bool)) public isAffiliate;
+    /// @notice Affiliate's personal rate floor (bps) per campaign, set
+    ///         at join, changeable by the affiliate alone. A commission
+    ///         purchase reverts while campaign bps < this floor.
+    ///         0 = no floor. Cleared on leave.
+    mapping(uint256 => mapping(address => uint16)) public affiliateMinBps;
     /// @notice Lifetime commission earned per affiliate wallet.
     mapping(address => uint256) public affiliateEarnings;
     /// @notice Commission earned per affiliate within one campaign.
@@ -152,6 +170,12 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     error InvalidQuantity(uint256 quantity);
     error NotPinnedToProfile(uint256 campaignId, address affiliate);
     error AlreadyPinnedToProfile(uint256 campaignId, address affiliate);
+    error RateBelowAffiliateMin(
+        uint256 campaignId,
+        uint16 campaignBps,
+        uint16 affiliateMinBps
+    );
+    error TotalExceedsMax(uint256 total, uint256 maxTotal);
 
     // --- Events ---------------------------------------------------------
     event CampaignCreated(
@@ -170,7 +194,13 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     event CampaignExpiryUpdated(uint256 indexed campaignId, uint64 expiry);
     event AffiliateJoined(
         uint256 indexed campaignId,
-        address indexed affiliate
+        address indexed affiliate,
+        uint16 minBps
+    );
+    event AffiliateMinBpsUpdated(
+        uint256 indexed campaignId,
+        address indexed affiliate,
+        uint16 minBps
     );
     event AffiliateLeft(
         uint256 indexed campaignId,
@@ -206,7 +236,8 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     );
     /// @notice One product-slot checkout: `quantity` copies of one
     ///         track from one seller at one unit price, settled
-    ///         atomically. campaignId 0 = bought without a campaign.
+    ///         atomically. campaignId 0 = direct buySlotCopies checkout
+    ///         (no affiliate, no commission).
     ///         totalPaid == priceTotal + artistFeeTotal +
     ///         treasuryFeeTotal; priceTotal == commissionTotal +
     ///         sellerNetTotal. Gas is separate, shown by the interface.
@@ -308,23 +339,44 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
 
     // --- Affiliates ------------------------------------------------------
     /// @notice Join a campaign as an affiliate. Your wallet is your
-    ///         affiliate identity; share links encode campaignId +
-    ///         your wallet. The seller cannot affiliate their own
-    ///         campaign.
-    function joinCampaign(uint256 campaignId) external whenNotPaused {
+    ///         affiliate identity. `minBps` is your personal rate
+    ///         floor (0..5000; 0 = no floor): commission purchases
+    ///         revert while the campaign rate is below it, so a seller
+    ///         rate cut cannot silently re-price your promotion. The
+    ///         seller cannot affiliate their own campaign.
+    function joinCampaign(uint256 campaignId, uint16 minBps)
+        external
+        whenNotPaused
+    {
         Campaign storage c = _campaign(campaignId);
         _requireLive(campaignId, c);
+        if (minBps > MAX_COMMISSION_BPS) revert InvalidRate(minBps);
         if (msg.sender == c.seller) revert SellerCannotAffiliate(campaignId);
         if (isAffiliate[campaignId][msg.sender])
             revert AlreadyAffiliate(campaignId, msg.sender);
         isAffiliate[campaignId][msg.sender] = true;
-        emit AffiliateJoined(campaignId, msg.sender);
+        affiliateMinBps[campaignId][msg.sender] = minBps;
+        emit AffiliateJoined(campaignId, msg.sender, minBps);
+    }
+
+    /// @notice Change your own minBps floor for a campaign you have
+    ///         joined. Only the affiliate themselves; takes effect on
+    ///         the next purchase.
+    function updateAffiliateMinBps(uint256 campaignId, uint16 minBps)
+        external
+    {
+        if (!isAffiliate[campaignId][msg.sender])
+            revert NotAffiliate(campaignId, msg.sender);
+        if (minBps > MAX_COMMISSION_BPS) revert InvalidRate(minBps);
+        affiliateMinBps[campaignId][msg.sender] = minBps;
+        emit AffiliateMinBpsUpdated(campaignId, msg.sender, minBps);
     }
 
     function leaveCampaign(uint256 campaignId) external {
         if (!isAffiliate[campaignId][msg.sender])
             revert NotAffiliate(campaignId, msg.sender);
         isAffiliate[campaignId][msg.sender] = false;
+        affiliateMinBps[campaignId][msg.sender] = 0;
         if (affiliatePins[campaignId][msg.sender].active) {
             affiliatePins[campaignId][msg.sender].active = false;
             emit AffiliateUnpinnedFromProfile(campaignId, msg.sender);
@@ -370,7 +422,9 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     }
 
     // --- Quotes (show the exact split before signing) -------------------
-    /// @notice Exact split for ONE copy bought through a campaign.
+    /// @notice Exact split for ONE copy bought through an affiliate's
+    ///         profile slot (reverts unless that affiliate has an
+    ///         active profile pin and the rate meets their minBps).
     function quoteCampaignBuy(
         uint256 campaignId,
         uint256 tokenId,
@@ -390,6 +444,8 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
         Campaign storage c = _campaign(campaignId);
         _requireLive(campaignId, c);
         _requireAffiliate(campaignId, c, affiliate, address(0));
+        _requireProfilePin(campaignId, affiliate);
+        _requireMinBps(campaignId, c, affiliate);
         (address seller, uint256 unitPrice, , ) = _slotTerms(tokenId);
         if (seller != c.seller || registry.fileTrack(tokenId) != c.trackId)
             revert ListingMismatch(tokenId);
@@ -403,7 +459,10 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
 
     /// @notice Exact split for a whole product-slot checkout:
     ///         `tokenIds` are the copies (one seller + track + price —
-    ///         the slot), campaignId 0 buys without a campaign.
+    ///         the slot). campaignId 0 quotes the direct no-affiliate
+    ///         checkout (pass affiliate = address(0)); a non-zero
+    ///         campaignId quotes the affiliate-profile checkout and
+    ///         requires that affiliate's active profile pin.
     ///         Fees apply PER COPY, exactly as in single buyPinned.
     function quoteSlotBuy(
         uint256 campaignId,
@@ -423,7 +482,7 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
             uint256 total
         )
     {
-        SlotTerms memory t = _validateSlot(campaignId, tokenIds, affiliate, address(0), false);
+        SlotTerms memory t = _validateSlot(campaignId, tokenIds, affiliate, address(0));
         quantity = tokenIds.length;
         unitPrice = t.unitPrice;
         priceTotal = unitPrice * quantity;
@@ -435,59 +494,53 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     }
 
     // --- Purchases --------------------------------------------------------
-    /// @notice Buy ONE pinned copy through a campaign. Buyer approves
-    ///         the REGISTRY for `total` (see quoteCampaignBuy); this
-    ///         contract holds nothing. Atomic: NFT, price split, and
-    ///         fee split settle in one transaction or not at all.
-    function buyViaCampaign(
-        uint256 campaignId,
-        uint256 tokenId,
-        address affiliate
-    ) external nonReentrant whenNotPaused {
-        uint256[] memory ids = new uint256[](1);
-        ids[0] = tokenId;
-        _buySlot(campaignId, ids, affiliate, false);
-    }
-
     /// @notice Buy `tokenIds.length` copies from one product slot
-    ///         (same seller + track + price) in ONE atomic transaction.
-    ///         campaignId 0 = no campaign (affiliate ignored, pass
-    ///         address(0)); otherwise commission applies per copy.
+    ///         (same seller + track + price) in ONE atomic transaction,
+    ///         DIRECTLY — no campaign, no affiliate, no commission.
     ///         Partial slot depletion is normal: buy 5 of "30x copies"
     ///         and 25 remain pinned. If any copy is no longer pinned
     ///         at the slot terms, the whole checkout reverts and
-    ///         nothing settles.
+    ///         nothing settles. `maxTotal` guards the whole checkout:
+    ///         total buyer charge (all copies, price + fees) must be
+    ///         <= maxTotal. Buyer approves the REGISTRY for the total
+    ///         (see quoteSlotBuy with campaignId 0).
     function buySlotCopies(
-        uint256 campaignId,
         uint256[] calldata tokenIds,
-        address affiliate
+        uint256 maxTotal
     ) external nonReentrant whenNotPaused {
-        _buySlot(campaignId, tokenIds, affiliate, false);
+        _buySlot(0, tokenIds, address(0), maxTotal);
     }
 
     /// @notice Buy ONE copy from an affiliate's profile slot. The
     ///         affiliate's on-chain pin record is the attribution —
     ///         no link parameters involved. Reverts if the affiliate
-    ///         has not pinned this campaign (or has unpinned it).
+    ///         has not pinned this campaign (or has unpinned it), if
+    ///         the campaign rate is below the affiliate's minBps, or
+    ///         if the total buyer charge exceeds `maxTotal`. Buyer
+    ///         approves the REGISTRY for `total` (see
+    ///         quoteCampaignBuy); this contract holds nothing.
     function buyViaAffiliateProfile(
         uint256 campaignId,
         uint256 tokenId,
-        address affiliate
+        address affiliate,
+        uint256 maxTotal
     ) external nonReentrant whenNotPaused {
         uint256[] memory ids = new uint256[](1);
         ids[0] = tokenId;
-        _buySlot(campaignId, ids, affiliate, true);
+        _buySlot(campaignId, ids, affiliate, maxTotal);
     }
 
     /// @notice Buy a quantity from an affiliate's profile slot,
     ///         atomically, commission per copy to the pinning
     ///         affiliate. This is the profile-storefront checkout.
+    ///         `maxTotal` guards the WHOLE slot total (all copies).
     function buySlotViaAffiliateProfile(
         uint256 campaignId,
         uint256[] calldata tokenIds,
-        address affiliate
+        address affiliate,
+        uint256 maxTotal
     ) external nonReentrant whenNotPaused {
-        _buySlot(campaignId, tokenIds, affiliate, true);
+        _buySlot(campaignId, tokenIds, affiliate, maxTotal);
     }
 
     struct SlotTerms {
@@ -503,18 +556,20 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
         uint256 campaignId,
         uint256[] memory tokenIds,
         address affiliate,
-        bool requireProfilePin
+        uint256 maxTotal
     ) internal {
         SlotTerms memory t = _validateSlot(
             campaignId,
             tokenIds,
             affiliate,
-            msg.sender,
-            requireProfilePin
+            msg.sender
         );
         uint256 quantity = tokenIds.length;
         uint256 priceTotal = t.unitPrice * quantity;
         uint256 commissionTotal = t.commissionPerCopy * quantity;
+        uint256 perCopyTotal = t.unitPrice + t.artistPerCopy + t.treasuryPerCopy;
+        uint256 total = perCopyTotal * quantity;
+        if (total > maxTotal) revert TotalExceedsMax(total, maxTotal);
 
         // Effects before interactions (revert rolls everything back).
         if (campaignId != 0) {
@@ -527,11 +582,14 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
         }
 
         for (uint256 i = 0; i < quantity; i++) {
+            // Per-copy maxTotal = exact per-copy total, so the
+            // registry re-checks every leg against repricing too.
             registry.buyPinnedViaCampaign(
                 tokenIds[i],
                 msg.sender,
                 campaignId == 0 ? address(0) : affiliate,
-                t.commissionPerCopy
+                t.commissionPerCopy,
+                perCopyTotal
             );
             if (campaignId != 0) {
                 emit CommissionBreakdown(
@@ -575,8 +633,7 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
         uint256 campaignId,
         uint256[] memory tokenIds,
         address affiliate,
-        address buyer,
-        bool requireProfilePin
+        address buyer
     ) internal view returns (SlotTerms memory t) {
         uint256 quantity = tokenIds.length;
         if (quantity == 0 || quantity > MAX_SLOT_QUANTITY)
@@ -602,10 +659,9 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
             if (c.seller != t.seller || c.trackId != t.trackId)
                 revert ListingMismatch(tokenIds[0]);
             _requireAffiliate(campaignId, c, affiliate, buyer);
-            if (
-                requireProfilePin &&
-                !affiliatePins[campaignId][affiliate].active
-            ) revert NotPinnedToProfile(campaignId, affiliate);
+            // Commission exists ONLY through an active profile pin.
+            _requireProfilePin(campaignId, affiliate);
+            _requireMinBps(campaignId, c, affiliate);
             // Per-copy commission, floored; rounding dust stays with
             // the seller. Same amount for every copy in the slot.
             t.commissionPerCopy = (t.unitPrice * c.bps) / 10_000;
@@ -656,5 +712,23 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
             revert NotAffiliate(campaignId, affiliate);
         if (affiliate == c.seller) revert SellerCannotAffiliate(campaignId);
         if (buyer != address(0) && affiliate == buyer) revert SelfReferral();
+    }
+
+    function _requireProfilePin(uint256 campaignId, address affiliate)
+        internal
+        view
+    {
+        if (!affiliatePins[campaignId][affiliate].active)
+            revert NotPinnedToProfile(campaignId, affiliate);
+    }
+
+    function _requireMinBps(
+        uint256 campaignId,
+        Campaign storage c,
+        address affiliate
+    ) internal view {
+        uint16 minBps = affiliateMinBps[campaignId][affiliate];
+        if (c.bps < minBps)
+            revert RateBelowAffiliateMin(campaignId, c.bps, minBps);
     }
 }
