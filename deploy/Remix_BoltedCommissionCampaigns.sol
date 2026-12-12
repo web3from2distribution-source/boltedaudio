@@ -2,17 +2,18 @@
 // Source: contracts/BoltedCommissionCampaigns.sol + OpenZeppelin dependencies inlined.
 // Compiler: solc 0.8.24 (pinned), EVM cancun, viaIR ON, optimizer ON 200 runs.
 // Deploy on Polygon mainnet (chain 137) AFTER the registry. constructor arg: registry_ (address).
-// Deployed size 10,451 bytes. See deploy/DEPLOYMENT-DIRECTIONS.md.
+// Deployed size 10,578 bytes. See deploy/DEPLOYMENT-DIRECTIONS.md.
 // Test beta; unaudited; deployment-ready pending final review, not yet deployed.
 
+
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
 
 // File @openzeppelin/contracts/utils/Context.sol@v5.6.1
 
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.0.1) (utils/Context.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Provides information about the current execution context, including the
@@ -44,6 +45,7 @@ abstract contract Context {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.0.0) (access/Ownable.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module which provides a basic access control mechanism, where
@@ -140,11 +142,81 @@ abstract contract Ownable is Context {
 }
 
 
+// File @openzeppelin/contracts/access/Ownable2Step.sol@v5.6.1
+
+// Original license: SPDX_License_Identifier: MIT
+// OpenZeppelin Contracts (last updated v5.1.0) (access/Ownable2Step.sol)
+
+pragma solidity ^0.8.20;
+
+/**
+ * @dev Contract module which provides access control mechanism, where
+ * there is an account (an owner) that can be granted exclusive access to
+ * specific functions.
+ *
+ * This extension of the {Ownable} contract includes a two-step mechanism to transfer
+ * ownership, where the new owner must call {acceptOwnership} in order to replace the
+ * old one. This can help prevent common mistakes, such as transfers of ownership to
+ * incorrect accounts, or to contracts that are unable to interact with the
+ * permission system.
+ *
+ * The initial owner is specified at deployment time in the constructor for `Ownable`. This
+ * can later be changed with {transferOwnership} and {acceptOwnership}.
+ *
+ * This module is used through inheritance. It will make available all functions
+ * from parent (Ownable).
+ */
+abstract contract Ownable2Step is Ownable {
+    address private _pendingOwner;
+
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+
+    /**
+     * @dev Returns the address of the pending owner.
+     */
+    function pendingOwner() public view virtual returns (address) {
+        return _pendingOwner;
+    }
+
+    /**
+     * @dev Starts the ownership transfer of the contract to a new account. Replaces the pending transfer if there is one.
+     * Can only be called by the current owner.
+     *
+     * Setting `newOwner` to the zero address is allowed; this can be used to cancel an initiated ownership transfer.
+     */
+    function transferOwnership(address newOwner) public virtual override onlyOwner {
+        _pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner(), newOwner);
+    }
+
+    /**
+     * @dev Transfers ownership of the contract to a new account (`newOwner`) and deletes any pending owner.
+     * Internal function without access restriction.
+     */
+    function _transferOwnership(address newOwner) internal virtual override {
+        delete _pendingOwner;
+        super._transferOwnership(newOwner);
+    }
+
+    /**
+     * @dev The new owner accepts the ownership transfer.
+     */
+    function acceptOwnership() public virtual {
+        address sender = _msgSender();
+        if (pendingOwner() != sender) {
+            revert OwnableUnauthorizedAccount(sender);
+        }
+        _transferOwnership(sender);
+    }
+}
+
+
 // File @openzeppelin/contracts/utils/Pausable.sol@v5.6.1
 
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.3.0) (utils/Pausable.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module which allows children to implement an emergency stop
@@ -259,6 +331,7 @@ abstract contract Pausable is Context {
 // OpenZeppelin Contracts (last updated v5.1.0) (utils/StorageSlot.sol)
 // This file was procedurally generated from scripts/generate/templates/StorageSlot.js.
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Library for reading and writing primitive types to specific storage slots.
@@ -404,6 +477,7 @@ library StorageSlot {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.5.0) (utils/ReentrancyGuard.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module that helps prevent reentrant calls to a function.
@@ -522,6 +596,8 @@ abstract contract ReentrancyGuard {
 // File contracts/BoltedCommissionCampaigns.sol
 
 // Original license: SPDX_License_Identifier: MIT
+pragma solidity 0.8.24;
+
 
 
 
@@ -627,7 +703,7 @@ interface IBoltedRegistry {
 ///      Polygon (settled inside the registry). Campaigns are per
 ///      seller + track: they apply to any copy of that track the
 ///      seller has pinned, including every copy in a product slot.
-contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
+contract BoltedCommissionCampaigns is Ownable2Step, Pausable, ReentrancyGuard {
     /// @notice Hard cap on commission rate: 50% of the listed price.
     ///         The registry enforces the same cap independently.
     uint256 public constant MAX_COMMISSION_BPS = 5_000;
@@ -780,6 +856,13 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     constructor(address registry_) Ownable(msg.sender) {
         if (registry_ == address(0)) revert ZeroAddress();
         registry = IBoltedRegistry(registry_);
+    }
+
+    /// @notice Ownership can never be renounced (same rule as the
+    ///         registry): renouncing while paused would brick campaigns
+    ///         and slot checkout permanently. Transfer two-step instead.
+    function renounceOwnership() public override onlyOwner {
+        revert("renounce disabled");
     }
 
     // --- Admin ----------------------------------------------------------

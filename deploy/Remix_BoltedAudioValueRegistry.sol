@@ -2,17 +2,18 @@
 // Source: contracts/BoltedAudioValueRegistry.sol + OpenZeppelin dependencies inlined.
 // Compiler: solc 0.8.24 (pinned), EVM cancun, viaIR ON, optimizer ON 200 runs.
 // Deploy on Polygon mainnet (chain 137). constructor arg: treasury_ (address).
-// Deployed size 22,334 bytes (limit 24,576). See deploy/DEPLOYMENT-DIRECTIONS.md.
+// Deployed size 22,366 bytes (limit 24,576). See deploy/DEPLOYMENT-DIRECTIONS.md.
 // Test beta; unaudited; deployment-ready pending final review, not yet deployed.
 
+
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.24;
 
 // File @openzeppelin/contracts/utils/Context.sol@v5.6.1
 
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.0.1) (utils/Context.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Provides information about the current execution context, including the
@@ -44,6 +45,7 @@ abstract contract Context {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.0.0) (access/Ownable.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module which provides a basic access control mechanism, where
@@ -145,6 +147,7 @@ abstract contract Ownable is Context {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.1.0) (access/Ownable2Step.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module which provides access control mechanism, where
@@ -213,6 +216,7 @@ abstract contract Ownable2Step is Ownable {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (utils/introspection/IERC165.sol)
 
+pragma solidity >=0.4.16;
 
 /**
  * @dev Interface of the ERC-165 standard, as defined in the
@@ -241,6 +245,7 @@ interface IERC165 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (interfaces/IERC165.sol)
 
+pragma solidity >=0.4.16;
 
 
 // File @openzeppelin/contracts/token/ERC20/IERC20.sol@v5.6.1
@@ -248,6 +253,7 @@ interface IERC165 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (token/ERC20/IERC20.sol)
 
+pragma solidity >=0.4.16;
 
 /**
  * @dev Interface of the ERC-20 standard as defined in the ERC.
@@ -330,6 +336,7 @@ interface IERC20 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (interfaces/IERC20.sol)
 
+pragma solidity >=0.4.16;
 
 
 // File @openzeppelin/contracts/interfaces/IERC1363.sol@v5.6.1
@@ -337,6 +344,7 @@ interface IERC20 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (interfaces/IERC1363.sol)
 
+pragma solidity >=0.6.2;
 
 
 /**
@@ -424,6 +432,7 @@ interface IERC1363 is IERC20, IERC165 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.5.0) (token/ERC20/utils/SafeERC20.sol)
 
+pragma solidity ^0.8.20;
 
 
 /**
@@ -705,6 +714,7 @@ library SafeERC20 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.5.0) (interfaces/draft-IERC6093.sol)
 
+pragma solidity >=0.8.4;
 
 /**
  * @dev Standard ERC-20 Errors
@@ -870,6 +880,7 @@ interface IERC1155Errors {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (token/ERC721/IERC721.sol)
 
+pragma solidity >=0.6.2;
 
 /**
  * @dev Required interface of an ERC-721 compliant contract.
@@ -1006,6 +1017,7 @@ interface IERC721 is IERC165 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (token/ERC721/extensions/IERC721Metadata.sol)
 
+pragma solidity >=0.6.2;
 
 /**
  * @title ERC-721 Non-Fungible Token Standard, optional metadata extension
@@ -1034,6 +1046,7 @@ interface IERC721Metadata is IERC721 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (token/ERC721/IERC721Receiver.sol)
 
+pragma solidity >=0.5.0;
 
 /**
  * @title ERC-721 token receiver interface
@@ -1065,6 +1078,7 @@ interface IERC721Receiver {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.5.0) (token/ERC721/utils/ERC721Utils.sol)
 
+pragma solidity ^0.8.20;
 
 
 /**
@@ -1116,6 +1130,7 @@ library ERC721Utils {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (utils/introspection/ERC165.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Implementation of the {IERC165} interface.
@@ -1143,6 +1158,7 @@ abstract contract ERC165 is IERC165 {
 // OpenZeppelin Contracts (last updated v5.6.0) (utils/math/SafeCast.sol)
 // This file was procedurally generated from scripts/generate/templates/SafeCast.js.
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Wrappers over Solidity's uintXX/intXX/bool casting operators with added overflow
@@ -2307,6 +2323,7 @@ library SafeCast {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.1.0) (utils/Panic.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Helper library for emitting standardized panic codes.
@@ -2367,6 +2384,7 @@ library Panic {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (utils/math/Math.sol)
 
+pragma solidity ^0.8.20;
 
 
 /**
@@ -3131,6 +3149,7 @@ library Math {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (utils/Bytes.sol)
 
+pragma solidity ^0.8.24;
 
 /**
  * @dev Bytes operations.
@@ -3464,6 +3483,7 @@ library Bytes {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.1.0) (utils/math/SignedMath.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Standard signed math utilities missing in the Solidity language.
@@ -3533,6 +3553,7 @@ library SignedMath {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (utils/Strings.sol)
 
+pragma solidity ^0.8.24;
 
 
 
@@ -4066,6 +4087,7 @@ library Strings {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (token/ERC721/ERC721.sol)
 
+pragma solidity ^0.8.24;
 
 
 
@@ -4500,6 +4522,7 @@ abstract contract ERC721 is Context, ERC165, IERC721, IERC721Metadata, IERC721Er
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.4.0) (token/ERC721/extensions/IERC721Enumerable.sol)
 
+pragma solidity >=0.6.2;
 
 /**
  * @title ERC-721 Non-Fungible Token Standard, optional enumeration extension
@@ -4530,6 +4553,7 @@ interface IERC721Enumerable is IERC721 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (token/ERC721/extensions/ERC721Enumerable.sol)
 
+pragma solidity ^0.8.24;
 
 
 
@@ -4696,6 +4720,7 @@ abstract contract ERC721Enumerable is ERC721, IERC721Enumerable {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.6.0) (utils/Base64.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Provides a set of functions to operate with Base64 strings.
@@ -4931,6 +4956,7 @@ library Base64 {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.3.0) (utils/Pausable.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module which allows children to implement an emergency stop
@@ -5045,6 +5071,7 @@ abstract contract Pausable is Context {
 // OpenZeppelin Contracts (last updated v5.1.0) (utils/StorageSlot.sol)
 // This file was procedurally generated from scripts/generate/templates/StorageSlot.js.
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Library for reading and writing primitive types to specific storage slots.
@@ -5190,6 +5217,7 @@ library StorageSlot {
 // Original license: SPDX_License_Identifier: MIT
 // OpenZeppelin Contracts (last updated v5.5.0) (utils/ReentrancyGuard.sol)
 
+pragma solidity ^0.8.20;
 
 /**
  * @dev Contract module that helps prevent reentrant calls to a function.
@@ -5308,6 +5336,7 @@ abstract contract ReentrancyGuard {
 // File contracts/BoltedAudioValueRegistry.sol
 
 // Original license: SPDX_License_Identifier: MIT
+pragma solidity 0.8.24;
 
 
 
@@ -5960,16 +5989,18 @@ contract BoltedAudioValueRegistry is
     ///         treasury (no split at mint). `wotsPkHash` is the WOTS
     ///         public-key hash derived for the token being minted
     ///         (owner content seed + tokenId + trackId + registry +
-    ///         chain); the tokenId is nextTokenId at call time. If
-    ///         another mint lands first, the pattern anchors to the
-    ///         actual tokenId regardless and the owner re-anchors the
-    ///         correctly derived pattern (gas only) — alignment checks
-    ///         in the app detect the mismatch.
+    ///         chain). `expectedTokenId` must equal nextTokenId or the
+    ///         call REVERTS (same guard as buyBatch): if another mint
+    ///         landed first, the pattern would anchor to the wrong
+    ///         token, so the mint refuses instead of mis-anchoring.
     function buyCopy(
         uint256 trackId,
-        bytes32 wotsPkHash
+        bytes32 wotsPkHash,
+        uint256 expectedTokenId
     ) external nonReentrant whenNotPaused returns (uint256 tokenId) {
         if (wotsPkHash == bytes32(0)) revert ZeroWotsPkHash();
+        if (nextTokenId != expectedTokenId)
+            revert ExpectedTokenIdMismatch(expectedTokenId, nextTokenId);
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
         if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
@@ -6127,8 +6158,10 @@ contract BoltedAudioValueRegistry is
     /// @notice Unpin/unlock a file from the sales page (no longer
     ///         buyable). FREE — no USDC moves and no FeeBreakdown is
     ///         emitted, so a seller with no balance/allowance can
-    ///         always pull a mispriced or frozen-track listing.
-    function unpinFromSale(uint256 tokenId) external nonReentrant whenNotPaused {
+    ///         always pull a mispriced or frozen-track listing — even
+    ///         while the registry is paused (deliberately NOT
+    ///         whenNotPaused: exit must never be blocked).
+    function unpinFromSale(uint256 tokenId) external nonReentrant {
         if (!listings[tokenId].active) revert NotPinned(tokenId);
         if (listings[tokenId].seller != msg.sender)
             revert NotSeller(tokenId, msg.sender);

@@ -24,10 +24,10 @@ upload → create track → mint → pin → buy → play.
 - `Remix_BoltedCommissionCampaigns.sol` — same
 
 Both are compile-verified standalone with the exact tested settings and
-reproduce the tested deployed sizes: registry **22,334 bytes** (limit
-24,576 — 2,242 bytes of headroom; Remix may still warn the contract is
-large, that warning is expected), campaigns **10,451 bytes**. Test state
-behind this kit: 121/121 Hardhat tests, 33/33 key-server tests; Slither
+reproduce the tested deployed sizes: registry **22,366 bytes** (limit
+24,576 — 2,210 bytes of headroom; Remix may still warn the contract is
+large, that warning is expected), campaigns **10,578 bytes**. Test state
+behind this kit: 123/123 Hardhat tests, 37/37 key-server tests; Slither
 0 High, 3 Medium `unused-return` (benign, campaigns), 13 Low, 7 Info.
 
 **Never deploy `contracts/MockUSDC.sol`.** It is test-only.
@@ -106,7 +106,7 @@ Solidity Compiler tab in Remix:
 If any of these differ, the deployed bytecode will not match the tested
 build and PolygonScan verification will fail. Compile each file and
 confirm no red errors (a contract-size warning for the registry is
-expected and fine at 22,334 bytes).
+expected and fine at 22,366 bytes).
 
 ## Step 2 — Connect MetaMask to Polygon
 
@@ -212,7 +212,7 @@ that by registering plain masters.
 
 ## Step 8 — Key server
 
-The key server (`bav-key-server.mjs`, repo root; Node 18+, `npm i ethers`)
+The key server (`bav-key-server.mjs`, repo root; Node 18+, `npm install` — ethers plus the pinned noble ML-KEM/X25519 libraries)
 receives ciphertext only (the artist encrypts in the app before upload;
 plaintext uploads are rejected), hosts/pins only ciphertext, and
 releases per-track keys only on full alignment (fresh wallet signature +
@@ -234,7 +234,7 @@ Environment:
 | `SESSION_TTL_SECONDS` | optional | default `600` (10 minutes) |
 | `PINATA_GATEWAY` | optional | default `https://gateway.pinata.cloud` |
 | `MAX_UPLOAD_BYTES` | optional | default `100000000` |
-| `SERVER_KEY_PEM` / `SERVER_KEY_PATH` | optional | server wrapping private key (RSA-3072); unset = generated at `DATA/server-key.pem` on first boot. **Back up with `DATA`; rotating it orphans every wrapped key.** Artists wrap track keys to the public half served at `GET /server-key` |
+| `SERVER_KEY_JSON` / `SERVER_KEY_PATH` | optional | server wrapping secret keys (ML-KEM-768 + X25519 hybrid, JSON); unset = generated at `DATA/server-key.json` on first boot. **Back up with `DATA`; rotating them orphans every wrapped key.** Artists hybrid-wrap track keys to the public half served at `GET /server-key`, automatically at upload |
 
 Rules that are not optional:
 
@@ -245,10 +245,10 @@ Rules that are not optional:
   receives plaintext masters; the app encrypts before upload and the
   server rejects plaintext.
 - **Back up `DATA` and the server key — mandatory.** Together they hold
-  every wrapped per-track key and the private key that unwraps them
+  every wrapped per-track key and the secret keys that unwrap them
   (files mode 0600). Losing either loses every key: ciphertext pinned
   to IPFS becomes permanent noise and sold copies can never play again.
-  Whoever holds the server private key plus the public ciphertext could
+  Whoever holds the server secret keys plus the public ciphertext could
   decrypt masters, so guard it like money. Back up encrypted, off-host,
   before the first real track, and after every new upload. There is no
   recovery path that does not also become an attack path.
