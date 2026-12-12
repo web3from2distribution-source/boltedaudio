@@ -2,6 +2,7 @@
 pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
@@ -107,7 +108,7 @@ interface IBoltedRegistry {
 ///      Polygon (settled inside the registry). Campaigns are per
 ///      seller + track: they apply to any copy of that track the
 ///      seller has pinned, including every copy in a product slot.
-contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
+contract BoltedCommissionCampaigns is Ownable2Step, Pausable, ReentrancyGuard {
     /// @notice Hard cap on commission rate: 50% of the listed price.
     ///         The registry enforces the same cap independently.
     uint256 public constant MAX_COMMISSION_BPS = 5_000;
@@ -260,6 +261,13 @@ contract BoltedCommissionCampaigns is Ownable, Pausable, ReentrancyGuard {
     constructor(address registry_) Ownable(msg.sender) {
         if (registry_ == address(0)) revert ZeroAddress();
         registry = IBoltedRegistry(registry_);
+    }
+
+    /// @notice Ownership can never be renounced (same rule as the
+    ///         registry): renouncing while paused would brick campaigns
+    ///         and slot checkout permanently. Transfer two-step instead.
+    function renounceOwnership() public override onlyOwner {
+        revert("renounce disabled");
     }
 
     // --- Admin ----------------------------------------------------------

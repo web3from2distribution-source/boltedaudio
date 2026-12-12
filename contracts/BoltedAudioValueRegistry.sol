@@ -655,16 +655,18 @@ contract BoltedAudioValueRegistry is
     ///         treasury (no split at mint). `wotsPkHash` is the WOTS
     ///         public-key hash derived for the token being minted
     ///         (owner content seed + tokenId + trackId + registry +
-    ///         chain); the tokenId is nextTokenId at call time. If
-    ///         another mint lands first, the pattern anchors to the
-    ///         actual tokenId regardless and the owner re-anchors the
-    ///         correctly derived pattern (gas only) — alignment checks
-    ///         in the app detect the mismatch.
+    ///         chain). `expectedTokenId` must equal nextTokenId or the
+    ///         call REVERTS (same guard as buyBatch): if another mint
+    ///         landed first, the pattern would anchor to the wrong
+    ///         token, so the mint refuses instead of mis-anchoring.
     function buyCopy(
         uint256 trackId,
-        bytes32 wotsPkHash
+        bytes32 wotsPkHash,
+        uint256 expectedTokenId
     ) external nonReentrant whenNotPaused returns (uint256 tokenId) {
         if (wotsPkHash == bytes32(0)) revert ZeroWotsPkHash();
+        if (nextTokenId != expectedTokenId)
+            revert ExpectedTokenIdMismatch(expectedTokenId, nextTokenId);
         Track storage t = tracks[trackId];
         if (!t.exists) revert TrackNotFound(trackId);
         if (trackFrozen[trackId]) revert TrackIsFrozen(trackId);
@@ -822,8 +824,10 @@ contract BoltedAudioValueRegistry is
     /// @notice Unpin/unlock a file from the sales page (no longer
     ///         buyable). FREE — no USDC moves and no FeeBreakdown is
     ///         emitted, so a seller with no balance/allowance can
-    ///         always pull a mispriced or frozen-track listing.
-    function unpinFromSale(uint256 tokenId) external nonReentrant whenNotPaused {
+    ///         always pull a mispriced or frozen-track listing — even
+    ///         while the registry is paused (deliberately NOT
+    ///         whenNotPaused: exit must never be blocked).
+    function unpinFromSale(uint256 tokenId) external nonReentrant {
         if (!listings[tokenId].active) revert NotPinned(tokenId);
         if (listings[tokenId].seller != msg.sender)
             revert NotSeller(tokenId, msg.sender);
