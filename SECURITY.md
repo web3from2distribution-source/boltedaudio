@@ -3,7 +3,7 @@
 ## Status
 
 Bolted Audio is in **test beta**. The contracts, app, and key server in
-this repository are built and tested (121/121 Hardhat tests, 24/24
+this repository are built and tested (121/121 Hardhat tests, 33/33
 key-server tests) and **deployment-ready pending final review**, but
 **not yet deployed** to Polygon mainnet, and there has been **no
 independent security audit**. Slither: 0 High; 3 Medium `unused-return`
@@ -61,16 +61,21 @@ independent security audit**. Slither: 0 High; 3 Medium `unused-return`
   `animation_url`). Masters must therefore be registered **encrypted
   only** (`.boltenc` v1, AES-256-GCM, per-track key —
   docs/encryption-format.md); a plain master URI is public and
-  permanent, and no server check can unpublish it. The key server
-  encrypts on upload, never stores plaintext, and releases a key only
-  on full alignment (fresh wallet signature + WOTS line vs the token's
-  anchored pattern + `ownerOf` + `canPlay` + plaintext-hash binding;
-  samples additionally require on-chain `hasHeardSample` entitlement).
+  permanent, and no server check can unpublish it. **The artist
+  encrypts in the app before upload**; the key server receives only
+  ciphertext plus the track key wrapped to its public key, rejects
+  plaintext uploads, and releases a key only on full alignment (fresh
+  wallet signature + WOTS line vs the token's anchored pattern +
+  `ownerOf` + `canPlay` + ciphertext/key/URI binding, with the player
+  verifying the plaintext hash after decryption; samples additionally
+  require on-chain `hasHeardSample` entitlement).
   Key release is session-bound; keys are held in memory only.
-- Known limits, stated plainly: the key server's filesystem holds
-  per-track keys (back up its `DATA` directory — losing it loses every
-  key) and sees plaintext once at upload over TLS, so run it behind
-  HTTPS only and harden the host. A legitimate owner with dev tools can
+- Known limits, stated plainly: the server never receives plaintext,
+  but key custody is real trust — its filesystem holds the server
+  private key and every wrapped track key, so whoever holds that
+  private key plus the public ciphertext could decrypt masters. Back
+  up `DATA` and the server key (losing either loses every key), run
+  behind HTTPS only, and harden the host. A legitimate owner with dev tools can
   extract their own key/plaintext, and anyone who can hear a track can
   re-record it (analog hole); the lock's job is that non-owners and
   ex-owners get only ciphertext. A stolen wallet key can re-anchor a

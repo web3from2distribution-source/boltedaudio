@@ -1,28 +1,58 @@
 // BAV key server. Node 18+.  npm i ethers
 //
-//   RPC_URL=... BAV_ADDRESS=0x... [PINATA_JWT=...] [PUBLIC_BASE_URL=https://keys.example]
-//   [SESSION_SECRET=...] [DATA=./bav-data] [PORT=8787] node bav-key-server.mjs
+//   RPC_URL=... BAV_ADDRESS=0x... [PINATA_JWT=...] [PINATA_GATEWAY=...]
+//   [PUBLIC_BASE_URL=https://keys.example] [SESSION_SECRET=...]
+//   [SESSION_TTL_SECONDS=600] [MAX_UPLOAD_BYTES=100000000]
+//   [SERVER_KEY_PEM=... | SERVER_KEY_PATH=...]
+//   [DATA=./bav-data] [PORT=8787] node bav-key-server.mjs
 //
 // Encryption format: docs/encryption-format.md (.boltenc v1, AES-256-GCM,
-// per-track key, server encrypts on upload, contentHash = SHA-256 of the
-// PLAINTEXT master). The chain decides everything: trackId, contentHash,
-// mediaURI/sampleURI and entitlement are read from BoltedAudioValueRegistry
-// using its real ABI — there is no `cid` field and no setContentCid; the
-// artist registers the URIs this server returns via createTrack /
-// updateTrackURIs. This server never sends a chain transaction.
+// per-track key, contentHash = SHA-256 of the PLAINTEXT master).
+//
+// ARTIST-SIDE ENCRYPTION: the artist encrypts the master in the app before
+// upload. This server NEVER receives plaintext — POST /upload accepts only
+// .boltenc ciphertext plus the per-track key wrapped (RSA-OAEP-256) to this
+// server's public key (GET /server-key). Plaintext uploads are rejected.
+// The chain decides everything else: trackId, contentHash, mediaURI/
+// sampleURI and entitlement are read from BoltedAudioValueRegistry using
+// its real ABI — there is no `cid` field and no setContentCid; the artist
+// registers the URIs this server returns via createTrack / updateTrackURIs.
+// This server never sends a chain transaction.
+//
+// KEY CUSTODY, stated honestly: the wrapped key can be unwrapped only with
+// this server's private key, and the server unwraps it only inside /play
+// or /sample after the full alignment gate, to release it session-bound to
+// the aligned owner. In normal operation the server never sees plaintext
+// and never decrypts a master. But whoever holds the server private key
+// (operator, or an attacker who steals it) plus the public ciphertext
+// could unwrap a track key and decrypt that master. That is the remaining
+// trust: protect SERVER_KEY_PEM / DATA like money, back them up (losing
+// them loses every key), run behind HTTPS. Threshold/HSM custody is the
+// later hardening; see docs/encryption-format.md.
 //
 // UPLOAD FLOW (artist, authenticated by fresh wallet signature):
+//   0. GET /server-key -> { algorithm, publicKeySpki (base64 DER),
+//      fingerprint }. The app encrypts locally, self-tests the container,
+//      wraps the track key to this public key with OAEP label
+//      "BAV-KEY-WRAP-v1|<contentHash>|master" (sample: "|sample").
 //   A. Preferred, before registration: create a free on-chain profile, then
-//      POST /upload {trackId: 0, plaintext, sample?}. The server encrypts,
-//      stores/pins the ciphertext and returns {contentHash, mediaURI,
-//      sampleURI}. The artist then calls createTrack(mediaType, contentHash,
-//      description, imageURI, sampleURI, mediaURI, price) themselves.
-//   B. Existing track: POST /upload {trackId: N, plaintext, sample?}. The
-//      server checks tracks(N).artist == wallet and
-//      SHA-256(plaintext) == tracks(N).contentHash, then returns the URIs
-//      for the artist to record with updateTrackURIs if they differ.
-//   Plaintext is never stored. Re-upload of the same master by the same
-//   artist returns the existing record and does NOT rotate the key.
+//      POST /upload {trackId: 0, contentHash, ciphertext, wrappedKey,
+//      keyHash, ciphertextHash, sample?: {...same shape, sampleHash}}.
+//      The server validates the container + hashes, stores/pins the
+//      ciphertext and returns {contentHash, mediaURI, sampleURI}. The
+//      artist then calls createTrack(mediaType, contentHash, description,
+//      imageURI, sampleURI, mediaURI, price) themselves.
+//   B. Existing track: POST /upload {trackId: N, ...}. The server checks
+//      tracks(N).artist == wallet and the claimed contentHash equals the
+//      on-chain contentHash, then returns URIs for updateTrackURIs.
+//   The server cannot verify contentHash == SHA-256(plaintext) without the
+//   plaintext — by design. The artist attests it by signed upload; the
+//   player verifies SHA-256(decrypted) == on-chain contentHash before
+//   playing, so a wrong claim only breaks the artist's own track.
+//   Re-upload of the same master by the same artist returns the existing
+//   record and does NOT rotate the key (copies already sold must stay
+//   decryptable); a different artist claiming the same contentHash is
+//   rejected.
 //
 // TWO-KEY ALIGNMENT (Mr. Redd's rule): the .bolt WOTS key file and the owned
 // NFT must both align or the player does not start — enforced HERE, at key
@@ -35,9 +65,11 @@
 //   3. current on-chain ownership: ownerOf(tokenId) == requesting wallet;
 //   4. canPlay(tokenId, wallet) true (covers profile, frozen file/track,
 //      pause) and getPlaybackData().allowed true;
-//   5. plaintext-hash binding: decrypting the stored ciphertext with the
-//      stored key hashes (SHA-256) to the on-chain contentHash, and the
-//      on-chain mediaURI is the URI this server issued for that content.
+//   5. binding: the on-chain mediaURI is the ciphertext URI this server
+//      issued for that contentHash, the stored ciphertext still hashes to
+//      the recorded ciphertextHash, and the wrapped key unwraps to a key
+//      whose SHA-256 is the recorded keyHash. The player then verifies
+//      SHA-256(decrypted plaintext) == on-chain contentHash before play.
 // Any failure = no key, no URL, one generic "unlock alignment failed".
 // trackId always comes from the chain (fileTrack / getPlaybackData), never
 // from the caller. The seed NEVER leaves the owner's device.
@@ -45,9 +77,9 @@
 // POST /sample requires a fresh wallet signature, an on-chain profile, and
 // sample entitlement: hasHeardSample(trackId, wallet) (or the track's
 // artist), cross-checked with getSamplePlayback().unlocked. No event
-// scanning. Samples uploaded through this server are encrypted with their
-// own key, released only here; a sampleURI the artist registered elsewhere
-// is returned as-is with key: null (public preview, artist's choice).
+// scanning. Samples are client-encrypted exactly like masters, with their
+// own key; a sampleURI the artist registered elsewhere is returned as-is
+// with key: null (public preview, artist's choice).
 //
 // Key release is session-bound: /play and /sample return a short-lived
 // HMAC session token (default 10 min) alongside the key. The app must hold
@@ -90,7 +122,7 @@ export function decryptBoltenc(container, key) {
     throw new Error("bad container");
   const header = container.subarray(0, BOLTENC_HEADER_LEN);
   if (header.toString("ascii", 0, 4) !== "BOLT" || header[4] !== 1 ||
-      header.readUInt16BE(6) !== BOLTENC_HEADER_LEN)
+      header[5] !== 0 || header.readUInt16BE(6) !== BOLTENC_HEADER_LEN)
     throw new Error("bad container");
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, header.subarray(8, 20));
   decipher.setAAD(header);
@@ -102,6 +134,38 @@ export function decryptBoltenc(container, key) {
 }
 
 export const sha256Hex = (buf) => "0x" + crypto.createHash("sha256").update(buf).digest("hex");
+
+// Structural validation of a client-encrypted .boltenc v1 container. The
+// server checks shape only — it has no key and no plaintext to check more.
+export function isBoltencContainer(buf) {
+  return Buffer.isBuffer(buf) && buf.length >= BOLTENC_HEADER_LEN + 16 &&
+    buf.toString("ascii", 0, 4) === "BOLT" && buf[4] === 1 && buf[5] === 0 &&
+    buf.readUInt16BE(6) === BOLTENC_HEADER_LEN;
+}
+
+// Track-key wrapping: RSA-OAEP with SHA-256, label binds the wrapped key
+// to one contentHash and role, so a wrapped master key cannot be replayed
+// as a sample key or against another track.
+export const keyWrapLabel = (contentHash, sample) =>
+  Buffer.from(`BAV-KEY-WRAP-v1|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`, "utf8");
+
+export function wrapTrackKey(publicKeyPem, trackKey, contentHash, sample) {
+  return crypto.publicEncrypt({
+    key: publicKeyPem,
+    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+    oaepHash: "sha256",
+    oaepLabel: keyWrapLabel(contentHash, sample)
+  }, trackKey);
+}
+
+export function unwrapTrackKey(privateKeyPem, wrapped, contentHash, sample) {
+  return crypto.privateDecrypt({
+    key: privateKeyPem,
+    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+    oaepHash: "sha256",
+    oaepLabel: keyWrapLabel(contentHash, sample)
+  }, wrapped);
+}
 
 // ---- WOTS verification (w=16, Keccak-256; mirrors test/wots.test.js) ----
 
@@ -205,12 +269,15 @@ export function uriMatchesIssued(onChainUri, issuedUri) {
 // deps are injectable so tests can mock chain reads and pinning:
 // createRoutes({ bav, registry, dataDir, pinataJwt, pinataGateway,
 //                publicBaseUrl, sessionSecret, sessionTtlSeconds,
-//                maxUploadBytes, pinFn })
+//                maxUploadBytes, pinFn, serverPrivateKeyPem, serverKeyPath })
+// Server keypair: SERVER_KEY_PEM env, else SERVER_KEY_PATH, else
+// DATA/server-key.pem — generated RSA-3072 on first boot, mode 0600.
+// Rotating it orphans every wrapped key: back it up with DATA.
 export function createRoutes({
   bav, registry, dataDir = "./bav-data",
   pinataJwt, pinataGateway = "https://gateway.pinata.cloud",
   publicBaseUrl = "", sessionSecret, sessionTtlSeconds = 600,
-  maxUploadBytes = 100e6, pinFn
+  maxUploadBytes = 100e6, pinFn, serverPrivateKeyPem, serverKeyPath
 }) {
   const seen = new Set(); // used nonces (use Redis if you run more than one server)
   // Env secret in production; per-boot random fallback means sessions die
@@ -220,8 +287,31 @@ export function createRoutes({
   for (const d of ["keys", "media", "records"])
     fs.mkdirSync(path.join(dataDir, d), { recursive: true });
 
+  // Server wrapping keypair. Private key never leaves this process/disk;
+  // artists wrap track keys to the public half (GET /server-key).
+  let privateKeyPem = serverPrivateKeyPem
+    ? String(serverPrivateKeyPem).replace(/\\n/g, "\n") : null;
+  const keyFile = serverKeyPath || path.join(dataDir, "server-key.pem");
+  if (!privateKeyPem && fs.existsSync(keyFile))
+    privateKeyPem = fs.readFileSync(keyFile, "utf8");
+  if (!privateKeyPem) {
+    privateKeyPem = crypto.generateKeyPairSync("rsa", {
+      modulusLength: 3072,
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" }
+    }).privateKey;
+    fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+    fs.writeFileSync(keyFile, privateKeyPem, { mode: 0o600 });
+  }
+  const publicKeyObject = crypto.createPublicKey(privateKeyPem);
+  const publicKeySpki = publicKeyObject.export({ type: "spki", format: "der" });
+  const wrappedKeyBytes = Math.ceil(
+    publicKeyObject.asymmetricKeyDetails.modulusLength / 8);
+
   const recordPath = (h) => path.join(dataDir, "records", `${h}.json`);
-  const keyPath = (h, sample) => path.join(dataDir, "keys", sample ? `${h}.sample.key` : `${h}.key`);
+  const keyPath = (h, sample) => path.join(dataDir, "keys", sample ? `${h}.sample.key` : `${h}.key`); // legacy raw key (pre client-encryption records)
+  const wrappedKeyPath = (h, sample) =>
+    path.join(dataDir, "keys", sample ? `${h}.sample.wrapped.key` : `${h}.wrapped.key`);
   const mediaPath = (h, sample) => path.join(dataDir, "media", sample ? `${h}.sample.boltenc` : `${h}.boltenc`);
   const readRecord = (h) => {
     try { return JSON.parse(fs.readFileSync(recordPath(h), "utf8")); } catch { return null; }
@@ -293,52 +383,116 @@ export function createRoutes({
     return claims;
   }
 
-  // Strongest feasible plaintext binding before key release: decrypt the
-  // stored ciphertext with the stored key and hash the plaintext. If the
-  // local ciphertext is gone (e.g. Pinata-only recovery), fall back to the
-  // hash recorded at upload — still compared to the chain, never trusted
-  // from the caller.
-  function checkPlaintextBinding(contentHash, record, sample, expectedHash) {
-    const keyB64 = fs.readFileSync(keyPath(contentHash, sample), "utf8").trim();
-    const key = Buffer.from(keyB64, "base64");
-    if (key.length !== 32) throw new Error("bad stored key");
+  // Key custody at release: unwrap the artist-wrapped track key (only
+  // here, only after the alignment gate) and verify the binding the
+  // server CAN check without plaintext: stored ciphertext still hashes to
+  // the recorded ciphertextHash, and SHA-256(unwrapped key) is the
+  // recorded keyHash. Plaintext-hash verification happens in the player
+  // after decryption, against the on-chain contentHash.
+  function releaseKey(contentHash, record, sample) {
     if (fs.existsSync(mediaPath(contentHash, sample))) {
-      const plain = decryptBoltenc(fs.readFileSync(mediaPath(contentHash, sample)), key);
-      if (!eq(sha256Hex(plain), expectedHash)) throw new Error("hash mismatch");
-    } else if (!eq(sample ? record.sampleHash : record.contentHash, expectedHash)) {
-      throw new Error("hash mismatch");
+      const cipher = fs.readFileSync(mediaPath(contentHash, sample));
+      const want = sample ? record.sampleCiphertextHash : record.ciphertextHash;
+      if (want && !eq(sha256Hex(cipher), want)) throw new Error("ciphertext mismatch");
     }
-    return keyB64;
+    let key;
+    if (fs.existsSync(wrappedKeyPath(contentHash, sample))) {
+      const wrapped = Buffer.from(
+        fs.readFileSync(wrappedKeyPath(contentHash, sample), "utf8").trim(), "base64");
+      key = unwrapTrackKey(privateKeyPem, wrapped, contentHash, sample);
+    } else if (fs.existsSync(keyPath(contentHash, sample))) {
+      // Legacy record from the server-encrypts era (raw stored key).
+      // New uploads never create these; purge them from DATA when migrating.
+      key = Buffer.from(fs.readFileSync(keyPath(contentHash, sample), "utf8").trim(), "base64");
+    } else {
+      throw new Error("no stored key");
+    }
+    if (key.length !== 32) throw new Error("bad stored key");
+    const wantKeyHash = sample ? record.sampleKeyHash : record.keyHash;
+    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) throw new Error("key mismatch");
+    return key.toString("base64");
+  }
+
+  // Validate one client-encrypted upload part (master or sample). The
+  // artist attests plainHash = SHA-256(plaintext) by signed upload; the
+  // server verifies everything checkable without plaintext: container
+  // shape, ciphertext hash, and that the wrapped key unwraps (label-bound)
+  // to a 32-byte key matching keyHash — unwrapped only for this check and
+  // discarded, so a garbage wrap fails at upload, not at first play.
+  function validateCipherPart(part, plainHash, label, labelHash = plainHash) {
+    if (!part || typeof part !== "object") throw new Error(`${label} ciphertext required`);
+    if (part.plaintext !== undefined)
+      throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+    const cipher = Buffer.from(String(part.ciphertext ?? ""), "base64");
+    if (!isBoltencContainer(cipher))
+      throw new Error(`${label} is not a .boltenc v1 container — encrypt in the app before upload`);
+    if (cipher.length > maxUploadBytes + 36)
+      throw new Error(`${label} is over ${Math.floor(maxUploadBytes / 1e6)} MB (upload limit)`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(plainHash ?? ""))
+      throw new Error(`${label} plaintext hash (0x + 64 hex) required`);
+    const ciphertextHash = sha256Hex(cipher);
+    if (!eq(part.ciphertextHash ?? "", ciphertextHash))
+      throw new Error(`${label} ciphertextHash does not match the uploaded ciphertext`);
+    const wrapped = Buffer.from(String(part.wrappedKey ?? ""), "base64");
+    if (wrapped.length !== wrappedKeyBytes)
+      throw new Error(`${label} wrappedKey must be the track key wrapped to GET /server-key (RSA-OAEP-256)`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(part.keyHash ?? ""))
+      throw new Error(`${label} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
+    let unwrapped;
+    try {
+      unwrapped = unwrapTrackKey(privateKeyPem, wrapped, labelHash, label === "sample");
+    } catch {
+      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v1 label for this contentHash`);
+    }
+    const wrapOk = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
+    unwrapped.fill(0);
+    if (!wrapOk)
+      throw new Error(`${label} wrappedKey does not match keyHash`);
+    return { cipher, ciphertextHash, wrapped, keyHash: String(part.keyHash).toLowerCase() };
   }
 
   return {
-    // POST /upload — see flow A/B in the header. Body:
+    // GET /server-key — public wrapping key for artist-side encryption.
+    // Artists pin the fingerprint out-of-band; a swapped server key would
+    // let a fake server collect wrapped keys it can unwrap.
+    serverKey() {
+      return { json: {
+        algorithm: "RSA-OAEP-256",
+        publicKeySpki: publicKeySpki.toString("base64"),
+        fingerprint: sha256Hex(publicKeySpki),
+        wrapLabel: "BAV-KEY-WRAP-v1|<contentHash>|master (sample: |sample)"
+      } };
+    },
+
+    // POST /upload — ciphertext only, see flow in the header. Body:
     // { wallet, trackId (0 = pre-registration), message, signature,
-    //   plaintext: base64 master, sample?: base64 preview }
+    //   contentHash, ciphertext: base64 .boltenc, wrappedKey: base64,
+    //   keyHash, ciphertextHash,
+    //   sample?: { sampleHash, ciphertext, wrappedKey, keyHash,
+    //              ciphertextHash } }
     // Returns { contentHash, mediaURI, sampleURI, sampleHash,
     //           alreadyStored, nextStep }
     async upload(b) {
       const trackId = b.trackId ?? 0;
       verify(b, "upload", trackId);
-      if (typeof b.plaintext !== "string" || !b.plaintext)
-        throw new Error("plaintext (base64 master) required");
-      const plaintext = Buffer.from(b.plaintext, "base64");
-      if (!plaintext.length) throw new Error("plaintext (base64 master) required");
-      if (plaintext.length > maxUploadBytes)
-        throw new Error(`file is over ${Math.floor(maxUploadBytes / 1e6)} MB (upload limit)`);
-      const samplePlain = b.sample ? Buffer.from(b.sample, "base64") : null;
-      if (samplePlain && samplePlain.length > maxUploadBytes)
-        throw new Error(`sample is over ${Math.floor(maxUploadBytes / 1e6)} MB (upload limit)`);
+      if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
+          (b.sample && typeof b.sample === "string"))
+        throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      const master = validateCipherPart(b, contentHash, "master");
+      const sample = b.sample
+        ? { ...validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
+            sampleHash: String(b.sample.sampleHash).toLowerCase() }
+        : null;
 
       const profile = await bav.profiles(b.wallet);
       if (!profile.exists) throw new Error("no on-chain profile for this wallet");
 
-      const contentHash = sha256Hex(plaintext); // SHA-256 of PLAINTEXT
       if (Number(trackId) !== 0) {
         const t = await bav.tracks(trackId);
         if (!t.exists || !eq(t.artist, b.wallet)) throw new Error("not this track's artist");
         if (!eq(t.contentHash, contentHash))
-          throw new Error("plaintext does not match on-chain contentHash");
+          throw new Error("contentHash does not match on-chain contentHash");
       }
 
       let record = readRecord(contentHash);
@@ -347,29 +501,29 @@ export function createRoutes({
       const alreadyStored = !!record;
 
       if (!record) {
-        const key = crypto.randomBytes(32); // per-track AES-256 key
-        const cipher = encryptBoltenc(plaintext, key);
-        writePrivate(mediaPath(contentHash, false), cipher);
-        writePrivate(keyPath(contentHash, false), key.toString("base64"));
+        writePrivate(mediaPath(contentHash, false), master.cipher);
+        writePrivate(wrappedKeyPath(contentHash, false), master.wrapped.toString("base64"));
         record = {
           contentHash, artist: String(b.wallet).toLowerCase(),
-          mediaURI: await issueUri(cipher, contentHash, false),
+          encryption: "client",
+          mediaURI: await issueUri(master.cipher, contentHash, false),
+          ciphertextHash: master.ciphertextHash, keyHash: master.keyHash,
           sampleURI: null, sampleHash: null,
+          sampleCiphertextHash: null, sampleKeyHash: null,
           createdAt: new Date().toISOString()
         };
       }
-      if (samplePlain) {
-        const sampleHash = sha256Hex(samplePlain);
-        if (!eq(record.sampleHash ?? "", sampleHash)) {
-          // New/changed preview: fresh sample key + ciphertext; the artist
-          // records the new sampleURI via updateTrackURIs.
-          const sKey = crypto.randomBytes(32);
-          const sCipher = encryptBoltenc(samplePlain, sKey);
-          writePrivate(mediaPath(contentHash, true), sCipher);
-          writePrivate(keyPath(contentHash, true), sKey.toString("base64"));
-          record.sampleURI = await issueUri(sCipher, contentHash, true);
-          record.sampleHash = sampleHash;
-        }
+      // Re-upload by the same artist keeps the existing ciphertext + key:
+      // copies already sold must stay decryptable, so the key never rotates.
+      if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
+        // New/changed preview: fresh sample ciphertext + wrapped key; the
+        // artist records the new sampleURI via updateTrackURIs.
+        writePrivate(mediaPath(contentHash, true), sample.cipher);
+        writePrivate(wrappedKeyPath(contentHash, true), sample.wrapped.toString("base64"));
+        record.sampleURI = await issueUri(sample.cipher, contentHash, true);
+        record.sampleHash = sample.sampleHash;
+        record.sampleCiphertextHash = sample.ciphertextHash;
+        record.sampleKeyHash = sample.keyHash;
       }
       writePrivate(recordPath(contentHash), JSON.stringify(record, null, 2));
       return { json: {
@@ -412,15 +566,16 @@ export function createRoutes({
         registry, wallet: b.wallet, tokenId: b.tokenId,
         trackId, anchoredPkHash, line: b.wots
       });
-      // (5) plaintext-hash + URI binding: the stored ciphertext must
-      // decrypt to the on-chain contentHash, and the registered mediaURI
-      // must be the ciphertext this server issued (artist URI swap fails).
+      // (5) binding: the registered mediaURI must be the ciphertext this
+      // server issued (artist URI swap fails), the stored ciphertext and
+      // wrapped key must match their recorded hashes. The player verifies
+      // SHA-256(decrypted) == on-chain contentHash before playing.
       const contentHash = String(data.contentHash).toLowerCase();
       const record = readRecord(contentHash);
       if (!record || !eq(record.contentHash, contentHash)) fail();
       if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
       let key;
-      try { key = checkPlaintextBinding(contentHash, record, false, contentHash); }
+      try { key = releaseKey(contentHash, record, false); }
       catch { fail(); }
       return { json: {
         key, // base64 32-byte AES-256 key; app holds in memory only
@@ -461,11 +616,12 @@ export function createRoutes({
       const contentHash = String(t.contentHash).toLowerCase();
       const record = readRecord(contentHash);
       let key = null;
+      if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI) fail();
       if (record?.sampleURI) {
-        // Server-encrypted sample: registered sampleURI must be the issued
-        // ciphertext, and it must decrypt to the recorded sample hash.
+        // Client-encrypted sample: registered sampleURI must be the issued
+        // ciphertext; stored ciphertext + wrapped key must match records.
         if (!uriMatchesIssued(playback.sampleURI, record.sampleURI)) fail();
-        try { key = checkPlaintextBinding(contentHash, record, true, record.sampleHash); }
+        try { key = releaseKey(contentHash, record, true); }
         catch { fail(); }
       }
       return { json: {
@@ -475,6 +631,7 @@ export function createRoutes({
         trackId: Number(b.trackId),
         mediaType: Number(playback.mediaType),
         contentHash,
+        sampleHash: record?.sampleHash ?? null,
         format: key ? "boltenc-v1" : "plain",
         ...makeSession("sample", b.wallet, b.trackId)
       } };
@@ -508,6 +665,7 @@ function main() {
     PINATA_GATEWAY = "https://gateway.pinata.cloud",
     PUBLIC_BASE_URL = "", SESSION_SECRET,
     SESSION_TTL_SECONDS = "600", MAX_UPLOAD_BYTES = "100000000",
+    SERVER_KEY_PEM, SERVER_KEY_PATH,
     PORT = 8787, DATA = "./bav-data"
   } = process.env;
   if (!RPC_URL || !BAV_ADDRESS) throw new Error("Set RPC_URL and BAV_ADDRESS");
@@ -521,7 +679,8 @@ function main() {
     pinataJwt: PINATA_JWT, pinataGateway: PINATA_GATEWAY,
     publicBaseUrl: PUBLIC_BASE_URL, sessionSecret: SESSION_SECRET,
     sessionTtlSeconds: Number(SESSION_TTL_SECONDS),
-    maxUploadBytes: Number(MAX_UPLOAD_BYTES)
+    maxUploadBytes: Number(MAX_UPLOAD_BYTES),
+    serverPrivateKeyPem: SERVER_KEY_PEM, serverKeyPath: SERVER_KEY_PATH
   });
 
   http.createServer(async (req, res) => {
@@ -530,12 +689,17 @@ function main() {
     try {
       if (req.method === "OPTIONS") return end(204, "");
       const url = new URL(req.url, "http://localhost");
+      if (req.method === "GET" && url.pathname === "/server-key") {
+        const out = routes.serverKey();
+        return end(200, JSON.stringify(out.json), "application/json");
+      }
       if (req.method === "GET" && url.pathname.startsWith("/media/")) {
         const out = routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
         return end(200, out.raw, out.type);
       }
       const name = url.pathname.slice(1);
-      if (req.method !== "POST" || !routes[name] || name === "media") return end(404, "not found");
+      if (req.method !== "POST" || !routes[name] || name === "media" || name === "serverKey")
+        return end(404, "not found");
       let size = 0; const chunks = [];
       for await (const c of req) { if ((size += c.length) > 300e6) return end(413, "too large"); chunks.push(c); }
       const out = await routes[name](JSON.parse(Buffer.concat(chunks)));
