@@ -131,3 +131,5 @@ preserving the `cloudflare/` prefix:
 Never upload: `server-key.json`, `.env*`, `.wrangler/`, `node_modules/`.
 Worker secrets (`SERVER_KEY_JSON`, `SESSION_SECRET`) are set in the
 Cloudflare dashboard / wrangler secret only — never in Git.
+First Git deploy triggered 2026-12-19.
+
