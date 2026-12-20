@@ -128,7 +128,7 @@ node test/key-server-wots.test.mjs   # 37/37
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Copyright © 2026 Office of Arshad Khalil Redd.
+Proprietary — All Rights Reserved. See [LICENSE](LICENSE). Copyright © 2026 Office of Arshad Khalil Redd.
 
 ## Contact
 

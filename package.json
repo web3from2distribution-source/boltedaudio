@@ -7,7 +7,7 @@
     "@openzeppelin/contracts": "^5.6.1",
     "ethers": "^6.13.0"
   },
-  "description": "Bolted Audio — direct-to-fan music distribution via locked NFT content inside the platform. BAV registry contract and tests.",
+  "description": "Bolted Audio \u2014 direct-to-fan music distribution via locked NFT content inside the platform. BAV registry contract and tests.",
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
     "hardhat": "^2.30.0"
@@ -19,7 +19,7 @@
     "erc721",
     "bolted-audio"
   ],
-  "license": "MIT",
+  "license": "UNLICENSED",
   "name": "boltedaudio",
   "private": true,
   "scripts": {
