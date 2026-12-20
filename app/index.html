@@ -37,7 +37,7 @@
   section.panel{display:none} section.panel.active{display:block}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(265px,1fr));gap:16px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:10px}
-  .cover{height:170px;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:34px;overflow:hidden}
+  .cover{aspect-ratio:1/1;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:34px;overflow:hidden}
   .cover img{width:100%;height:100%;object-fit:cover}
   .card h3{margin:0;font-size:18px;line-height:1.25;overflow-wrap:anywhere}
   .meta{color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
@@ -301,12 +301,12 @@ const CAMPAIGNS_ADDRESS = "0x463F0d4129BF920C6841d1B9Ae924a9f02Ef9d63";
    encrypted masters cannot unlock until this points at the deployed
    server. The server releases a track key only when the wallet signature,
    the token's WOTS line, ownership, and canPlay all align. */
-const KEY_SERVER_URL = "";
+const KEY_SERVER_URL = "https://bav-key-server.web3from2distribution.workers.dev";
 /* Optional pinned key-server wrapping-key fingerprint (SHA-256 of the
    hybrid public key, from GET /server-key). Set this at deploy time:
    uploads then refuse any server key that does not match it exactly.
    Empty = trust-on-first-use with the fingerprint displayed at upload. */
-const EXPECTED_SERVER_KEY_FINGERPRINT = "";
+const EXPECTED_SERVER_KEY_FINGERPRINT = "0x1292d1592c54ab41299c99be3a46db6d984c5898ae7684e5888149e8877abeb5";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
 const POLYGON_CHAIN_ID = 137;
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
