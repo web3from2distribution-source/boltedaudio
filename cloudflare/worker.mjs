@@ -2,6 +2,7 @@
 // Same endpoints, same request/response shapes the app calls:
 //   GET  /server-key   POST /upload   POST /play   POST /sample
 //   POST /session      GET  /media/<contentHash>[.sample].boltenc
+//   GET  /cover/<sha256>.<jpg|png|webp>  (public cover art, content-addressed)
 //
 // Storage: D1 holds track records + wrapped keys + used nonces (persistent,
 // no expiry); Workers KV (binding MEDIA) holds ciphertext, served back
@@ -44,6 +45,7 @@ const CHAIN_ID = 137;
 const NUM_CHAINS = 67;
 const GENERIC_PLAY = "unlock alignment failed";
 const GENERIC_SAMPLE = "sample alignment failed";
+export const MAX_COVER_BYTES = 5 * 1024 * 1024;
 export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
 export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
 export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
@@ -174,16 +176,21 @@ export function wotsVerifyPkHash(signatureHex, challengeHex) {
   return keccakHex(concat(...pk));
 }
 export function verifyWotsLine({ registry, wallet, tokenId, trackId, anchoredPkHash, line }) {
-  const fail = () => { throw new Error(GENERIC_PLAY); };
-  if (!line || typeof line !== "object") fail();
-  if (String(line.tokenId) !== String(tokenId)) fail();
-  if (String(line.trackId) !== String(trackId)) fail();
-  if (!anchoredPkHash || eq(anchoredPkHash, ZERO_HASH)) fail();
-  if (line.pkHash && !eq(line.pkHash, anchoredPkHash)) fail();
+  const fail = (why) => { throw new Error(`${GENERIC_PLAY}: ${why}`); };
+  if (!line || typeof line !== "object")
+    fail("no key line was presented — load your .bolt key file and Sync with library");
+  if (String(line.tokenId) !== String(tokenId) || String(line.trackId) !== String(trackId))
+    fail("the key line presented is for a different NFT — Sync with library to reprint your key file");
+  if (!anchoredPkHash || eq(anchoredPkHash, ZERO_HASH))
+    fail("this NFT has no anchored key pattern yet — Sync with library to anchor yours");
+  if (line.pkHash && !eq(line.pkHash, anchoredPkHash))
+    fail("your key line does not match this NFT's anchored pattern — Sync with library (you sync it yourself; nothing auto-syncs)");
   const challenge = unlockChallenge(registry, wallet, tokenId, trackId);
-  if (line.challenge && !eq(line.challenge, challenge)) fail();
+  if (line.challenge && !eq(line.challenge, challenge))
+    fail("your key line is stale for this NFT — Sync with library to reprint it");
   const recovered = wotsVerifyPkHash(line.signature, challenge);
-  if (!recovered || !eq(recovered, anchoredPkHash)) fail();
+  if (!recovered || !eq(recovered, anchoredPkHash))
+    fail("your key line did not verify for this NFT — Sync with library, then try again");
 }
 
 // ---- EIP-191 wallet signature recovery ----
@@ -353,6 +360,34 @@ export async function kvGetCipher(media, name) {
   return out;
 }
 
+// ---- Cover art (public, content-addressed; magic bytes decide type) ----
+export function coverKind(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    return { ext: "jpg", type: "image/jpeg" };
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e &&
+      bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a &&
+      bytes[6] === 0x1a && bytes[7] === 0x0a)
+    return { ext: "png", type: "image/png" };
+  if (bytes.length >= 12 && dec.decode(bytes.subarray(0, 4)) === "RIFF" &&
+      dec.decode(bytes.subarray(8, 12)) === "WEBP")
+    return { ext: "webp", type: "image/webp" };
+  return null; // SVG and everything else: refused (script-carrying / unknown)
+}
+export function validateCover(part) {
+  if (!part || typeof part !== "object" || typeof part.data !== "string")
+    throw new Error("cover image data required (base64 JPG, PNG, or WebP)");
+  let bytes;
+  try { bytes = fromB64(part.data); } catch { bytes = new Uint8Array(0); }
+  if (!bytes.length) throw new Error("cover image is empty or not valid base64");
+  if (bytes.length > MAX_COVER_BYTES)
+    throw new Error("cover image is over 5 MB — downscale it and retry");
+  const kind = coverKind(bytes);
+  if (!kind)
+    throw new Error("cover image must be JPG, PNG, or WebP (checked by file contents, not name)");
+  const hash = sha256Hex(bytes).slice(2);
+  return { bytes, ...kind, name: `${hash}.${kind.ext}` };
+}
+
 // ---- Routes (storage: D1 records/wrapped keys/nonces, KV ciphertext) ----
 // deps injectable for tests: { bav, registry, db, media, publicBaseUrl,
 //   sessionSecret, sessionTtlSeconds, maxUploadBytes, serverKeyJson,
@@ -494,6 +529,27 @@ export function createRoutes({
       if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
           (b.sample && typeof b.sample === "string"))
         throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+      const base = publicBaseUrl.replace(/\/$/, "");
+      const cover = b.cover ? validateCover(b.cover) : null;
+      const storeCover = async () => {
+        if (!cover) return null;
+        const key = `cover/${cover.name}`;
+        const existing = await media.get(key, "arrayBuffer").catch(() => null);
+        if (!existing) await media.put(key, cover.bytes); // dedupe: content-addressed
+        return `${base}/cover/${cover.name}`;
+      };
+      // Cover-only upload (replace-cover path): signed + profile + artist
+      // checks identical to a master upload; no ciphertext involved.
+      if (b.coverOnly) {
+        if (!cover) throw new Error("cover image data required (base64 JPG, PNG, or WebP)");
+        const profile = await bav.profiles(b.wallet);
+        if (!profile.exists) throw new Error("no on-chain profile for this wallet");
+        if (Number(trackId) !== 0) {
+          const t = await bav.tracks(trackId);
+          if (!t.exists || !eq(t.artist, b.wallet)) throw new Error("not this track's artist");
+        }
+        return { json: { imageURI: await storeCover() } };
+      }
       const contentHash = String(b.contentHash ?? "").toLowerCase();
       const master = await validateCipherPart(b, contentHash, "master");
       const sample = b.sample
@@ -515,7 +571,6 @@ export function createRoutes({
       if (record && !eq(record.artist, b.wallet))
         throw new Error("upload rejected");
       const alreadyStored = !!record;
-      const base = publicBaseUrl.replace(/\/$/, "");
 
       if (!record) {
         // Ciphertext to KV first (manifest last); D1 record insert is the
@@ -550,6 +605,7 @@ export function createRoutes({
       }
       return { json: {
         contentHash,
+        imageURI: await storeCover(),
         mediaURI: record.mediaURI,
         sampleURI: record.sampleURI,
         sampleHash: record.sampleHash,
@@ -562,8 +618,9 @@ export function createRoutes({
 
     async play(b) {
       await verify(b, "play", b.tokenId);
-      const fail = () => { throw new Error(GENERIC_PLAY); };
-      if (!b.wots) fail();
+      const fail = (why) => { throw new Error(why ? `${GENERIC_PLAY}: ${why}` : GENERIC_PLAY); };
+      if (!b.wots)
+        fail("no key line was presented — load your .bolt key file and Sync with library");
       let data, owner, playable, anchoredPkHash, trackId;
       try {
         [data, owner, playable, anchoredPkHash, trackId] = await Promise.all([
@@ -573,25 +630,33 @@ export function createRoutes({
           bav.tokenWotsPkHash(b.tokenId),
           bav.fileTrack(b.tokenId)
         ]);
-      } catch { fail(); }
-      if (!trackId || String(trackId) === "0" || String(data.trackId) !== String(trackId)) fail();
-      if (!data.allowed || !playable || !eq(owner, b.wallet)) fail();
-      if (!data.mediaURI || !data.contentHash || eq(data.contentHash, ZERO_HASH)) fail();
+      } catch { fail("the chain read failed or is still syncing — wait a minute and try again"); }
+      if (!trackId || String(trackId) === "0" || String(data.trackId) !== String(trackId))
+        fail("this NFT is not linked to a track here");
+      if (!eq(owner, b.wallet))
+        fail("this NFT is not in your wallet — only the current owner can play it");
+      if (!data.allowed || !playable)
+        fail("playback is not open for this wallet yet (profile, frozen track, or ownership check)");
+      if (!data.mediaURI || !data.contentHash || eq(data.contentHash, ZERO_HASH))
+        fail("this track has no locked media registered");
       verifyWotsLine({
         registry, wallet: b.wallet, tokenId: b.tokenId,
         trackId, anchoredPkHash, line: b.wots
       });
       const contentHash = String(data.contentHash).toLowerCase();
       const record = await readRecord(contentHash);
-      if (!record || !eq(record.contentHash, contentHash)) fail();
+      if (!record || !eq(record.contentHash, contentHash))
+        fail("the locked media is still syncing to the key server — wait a minute and try again");
       let track;
-      try { track = await bav.tracks(trackId); } catch { fail(); }
-      if (!track.exists || !eq(track.artist, record.artist)) fail();
-      if (!eq(track.contentHash, contentHash)) fail();
-      if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
+      try { track = await bav.tracks(trackId); }
+      catch { fail("the chain read failed or is still syncing — wait a minute and try again"); }
+      if (!track.exists || !eq(track.artist, record.artist) ||
+          !eq(track.contentHash, contentHash) ||
+          !uriMatchesIssued(data.mediaURI, record.mediaURI))
+        fail("the track's registered media does not match the key server record");
       let key;
       try { key = await releaseKey(contentHash, record, false); }
-      catch { fail(); }
+      catch { fail("the locked media is still syncing to the key server — wait a minute and try again"); }
       return { json: {
         key,
         url: resolveUri(data.mediaURI, pinataGateway),
@@ -607,7 +672,7 @@ export function createRoutes({
 
     async sample(b) {
       await verify(b, "sample", b.trackId);
-      const fail = () => { throw new Error(GENERIC_SAMPLE); };
+      const fail = (why) => { throw new Error(why ? `${GENERIC_SAMPLE}: ${why}` : GENERIC_SAMPLE); };
       let t, profile, heard, playback;
       try {
         [t, profile, heard, playback] = await Promise.all([
@@ -616,21 +681,27 @@ export function createRoutes({
           bav.hasHeardSample(b.trackId, b.wallet),
           bav.getSamplePlayback(b.trackId, b.wallet)
         ]);
-      } catch { fail(); }
-      if (!t.exists || !profile.exists) fail();
+      } catch { fail("the chain read failed or is still syncing — wait a minute and try again"); }
+      if (!t.exists) fail("this track was not found on-chain yet — it may still be syncing");
+      if (!profile.exists) fail("no on-chain profile for this wallet yet");
       const entitled = heard || eq(t.artist, b.wallet);
-      if (!entitled || !playback.unlocked || !playback.sampleURI) fail();
-      if (!eq(playback.contentHash, t.contentHash)) fail();
+      if (!entitled || !playback.unlocked)
+        fail("the sample is not unlocked for this wallet yet (artist, or the one-time sample fee)");
+      if (!playback.sampleURI) fail("this track has no sample registered");
+      if (!eq(playback.contentHash, t.contentHash))
+        fail("the track's registered sample does not match the key server record");
 
       const contentHash = String(t.contentHash).toLowerCase();
       const record = await readRecord(contentHash);
       let key = null;
-      if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI) fail();
+      if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI)
+        fail("the sample is still syncing to the key server — wait a minute and try again");
       if (record?.sampleURI && /\.boltenc($|\?)/i.test(playback.sampleURI)) {
-        if (!eq(t.artist, record.artist)) fail();
-        if (!uriMatchesIssued(playback.sampleURI, record.sampleURI)) fail();
+        if (!eq(t.artist, record.artist) ||
+            !uriMatchesIssued(playback.sampleURI, record.sampleURI))
+          fail("the track's registered sample does not match the key server record");
         try { key = await releaseKey(contentHash, record, true); }
-        catch { fail(); }
+        catch { fail("the sample is still syncing to the key server — wait a minute and try again"); }
       }
       return { json: {
         key,
@@ -653,6 +724,21 @@ export function createRoutes({
       } };
     },
 
+    async cover(name) {
+      const m = String(name).match(/^([0-9a-f]{64})\.(jpg|png|webp)$/);
+      if (!m) throw new Error("not found");
+      const buf = await media.get(`cover/${m[1]}.${m[2]}`, "arrayBuffer");
+      if (!buf) throw new Error("not found");
+      const raw = new Uint8Array(buf);
+      const kind = coverKind(raw);
+      if (!kind || kind.ext !== m[2] || !eq(sha256Hex(raw).slice(2), m[1]))
+        throw new Error("not found"); // stored bytes must match their address
+      return { raw, type: kind.type, headers: {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "public, max-age=31536000, immutable"
+      } };
+    },
+
     async media(name) {
       const m = String(name).match(/^(0x[0-9a-fA-F]{64})(\.sample)?\.boltenc$/);
       if (!m) throw new Error("not found");
@@ -671,8 +757,9 @@ export default {
       "Access-Control-Allow-Headers": "Content-Type",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
     };
-    const end = (code, body, type = "text/plain") =>
-      new Response(body, { status: code, headers: { ...cors, "Content-Type": type } });
+    const end = (code, body, type = "text/plain", extraHeaders = {}) =>
+      new Response(body, { status: code,
+        headers: { ...cors, "Content-Type": type, ...extraHeaders } });
     try {
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
@@ -692,16 +779,21 @@ export default {
         return end(200, JSON.stringify(routes.serverKey().json), "application/json");
       if (request.method === "GET" && url.pathname.startsWith("/media/")) {
         const out = await routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
-        return end(200, out.raw, out.type);
+        return end(200, out.raw, out.type, out.headers);
+      }
+      if (request.method === "GET" && url.pathname.startsWith("/cover/")) {
+        const out = await routes.cover(decodeURIComponent(url.pathname.slice("/cover/".length)));
+        return end(200, out.raw, out.type, out.headers);
       }
       const name = url.pathname.slice(1);
-      if (request.method !== "POST" || !routes[name] || name === "media" || name === "serverKey")
+      if (request.method !== "POST" || !routes[name] ||
+          name === "media" || name === "cover" || name === "serverKey")
         return end(404, "not found");
       const body = await request.json();
       const out = await routes[name](body);
       return out.json
         ? end(200, JSON.stringify(out.json), "application/json")
-        : end(200, out.raw, out.type);
+        : end(200, out.raw, out.type, out.headers);
     } catch (e) {
       return end(400, e.message || "error");
     }
