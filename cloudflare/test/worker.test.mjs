@@ -167,6 +167,10 @@ const bav = {
     return { name: exists ? "fan" : "", metadataURI: "", createdAt: exists ? 1n : 0n, exists };
   },
   async fileTrack(id) { return Number(id) === 42 ? 7n : 0n; },
+  async balanceOf(w) {
+    return BigInt(chain.owner.toLowerCase() === String(w).toLowerCase() ? 1 : 0);
+  },
+  async tokenOfOwnerByIndex() { return 42n; },
   async ownerOf() { return chain.owner; },
   async canPlay(id, w) {
     return chain.playable && chain.owner.toLowerCase() === String(w).toLowerCase() &&
@@ -402,6 +406,76 @@ await rejects("media rejects non-hash name", () =>
     rCover.status === 200 &&
     rCover.headers.get("Content-Type") === "image/png" &&
     rCover.headers.get("X-Content-Type-Options") === "nosniff");
+}
+
+// Entry gate: designated track 7, creator = artist. Disabled by default
+// above (all prior tests); here configured and enforced on play/upload,
+// samples stay open, creator bypasses, config is public.
+{
+  const gated = createRoutes({
+    bav, registry, db, media: kv, mediaChunkBytes: 1024,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    entryTrackId: 7, entryCreatorWallet: artist.address
+  });
+  const cfg = gated.entryConfig().json;
+  ok("entry config public shape (45 min / $0.45 / preview open)",
+    cfg.configured === true && cfg.entryTrackId === 7 &&
+    cfg.minutes === 45 && cfg.priceUsdc === "0.45" &&
+    cfg.previewOpen === true && cfg.creatorWallet === artist.address.toLowerCase());
+  const entered = await gated.entry(await signed(fan, "entry", 7,
+    { entryWots: line }));
+  ok("entry: key owner + aligned WOTS line admitted + session",
+    entered.json.allowed === true && entered.json.via === "key" &&
+    entered.json.tokenId === 42 && !!entered.json.sessionToken);
+  const denied = await gated.entry(await signed(stranger, "entry", 7, {}));
+  ok("entry: no key copy denied, invite-only reason, no session",
+    denied.json.allowed === false && /invite-only/.test(denied.json.reason) &&
+    !denied.json.sessionToken);
+  const noLine = await gated.entry(await signed(fan, "entry", 7, {}));
+  ok("entry: key without line denied, manual-sync reason",
+    noLine.json.allowed === false && /Sync with library/.test(noLine.json.reason));
+  const creatorIn = await gated.entry(await signed(artist, "entry", 7, {}));
+  ok("entry: creator wallet sole bypass, no WOTS line needed",
+    creatorIn.json.allowed === true && creatorIn.json.via === "creator");
+  const gatedPlay = await gated.play(await signed(fan, "play", 42,
+    { tokenId: 42, wots: line, entryWots: line }));
+  ok("gated play releases key for member", !!gatedPlay.json.key);
+  await rejects("gated play without entry line refused", async () =>
+    gated.play(await signed(fan, "play", 42, { tokenId: 42, wots: line })),
+    /entry key required/);
+  await rejects("gated upload by non-member refused", async () =>
+    gated.upload(await signed(stranger, "upload", 0, {
+      trackId: 0, contentHash: masterHash, ciphertext: mp.ciphertext,
+      wrappedKey: mp.wrappedKey, keyHash: mp.keyHash,
+      ciphertextHash: mp.ciphertextHash
+    })), /entry key required/);
+  const png = Buffer.concat([
+    Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]), Buffer.from("gated-cover")]);
+  const creatorUp = await gated.upload(await signed(artist, "upload", 7, {
+    trackId: 7, coverOnly: true,
+    cover: { data: png.toString("base64"), type: "image/png" }
+  }));
+  ok("gated upload: creator bypass passes", !!creatorUp.json.imageURI);
+  const openSample = await gated.sample(await signed(fan, "sample", 7,
+    { trackId: 7 }));
+  ok("gated sample preview stays open (no entry line)",
+    !!openSample.json.key);
+  assert.throws(() => createRoutes({ bav, registry, db, media: kv,
+    sessionSecret: "x", serverKeyJson, entryTrackId: -1 }), /ENTRY_TRACK_ID/);
+  passed++; console.log("ok - invalid ENTRY_TRACK_ID fails closed");
+  assert.throws(() => createRoutes({ bav, registry, db, media: kv,
+    sessionSecret: "x", serverKeyJson, entryCreatorWallet: "nope" }),
+    /ENTRY_CREATOR_WALLET/);
+  passed++; console.log("ok - invalid ENTRY_CREATOR_WALLET fails closed");
+  const rEntry = await worker.fetch(new Request("https://keys.example/entry"), {
+    RPC_URL: "https://rpc.example", BAV_ADDRESS: registry,
+    DB: db, MEDIA: kv, SESSION_SECRET: "s", SERVER_KEY_JSON: serverKeyJson,
+    ENTRY_TRACK_ID: "7", ENTRY_CREATOR_WALLET: artist.address });
+  const entryJson = await rEntry.json();
+  ok("fetch GET /entry 200 + configured",
+    rEntry.status === 200 && entryJson.configured === true &&
+    entryJson.entryTrackId === 7);
 }
 
 // Fail-closed secrets.
