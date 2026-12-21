@@ -46,7 +46,14 @@ upload can take up to ~60s to read back everywhere; reads fail closed).
 5. Worker → Settings → Bindings: D1 binding `DB` → `bav-key-server`;
    KV binding `MEDIA` → `bav-media` namespace.
 6. Worker → Settings → Variables and Secrets:
-   - Plaintext vars: `RPC_URL`, `BAV_ADDRESS` (values in wrangler.toml).
+   - Plaintext vars: `RPC_URL`, `BAV_ADDRESS`, `ENTRY_TRACK_ID`,
+     `ENTRY_CREATOR_WALLET` (values in wrangler.toml). Entry gate:
+     `ENTRY_TRACK_ID="0"` = not yet activated; after the 45-minute entry
+     work ($0.45/copy) is registered and first key copies minted from the
+     creator wallet, set it to that track ID and redeploy. Member
+     play/upload then require owning a key copy + aligned WOTS line,
+     checked fresh every request; creator wallet is the sole bypass;
+     samples/storefront stay open; dbprecept.us is never gated.
    - Secrets: `SERVER_KEY_JSON` (from keygen, below), `SESSION_SECRET`
      (random 32+ bytes hex).
 7. Visit `https://bav-key-server.<account>.workers.dev/server-key` — must
@@ -131,5 +138,3 @@ preserving the `cloudflare/` prefix:
 Never upload: `server-key.json`, `.env*`, `.wrangler/`, `node_modules/`.
 Worker secrets (`SERVER_KEY_JSON`, `SESSION_SECRET`) are set in the
 Cloudflare dashboard / wrangler secret only — never in Git.
-First Git deploy triggered 2026-12-19.
-

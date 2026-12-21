@@ -3,6 +3,16 @@
 //   GET  /server-key   POST /upload   POST /play   POST /sample
 //   POST /session      GET  /media/<contentHash>[.sample].boltenc
 //   GET  /cover/<sha256>.<jpg|png|webp>  (public cover art, content-addressed)
+//   GET  /entry        (public entry-gate config)  POST /entry (signed check)
+//
+// Entry gate (BAV app only; dbprecept.us stays open): when ENTRY_TRACK_ID
+// is set (>0), member actions (play key release, upload) require current
+// ownership of a copy of that designated 45-minute entry track plus its
+// WOTS key-file line aligned with the anchored pattern, checked fresh on
+// every such request. ENTRY_CREATOR_WALLET is the sole bypass. Samples
+// and the storefront stay open. ENTRY_TRACK_ID unset/0 = gate not yet
+// activated (deploy-safe before the entry work is registered/minted);
+// no contract change either way.
 //
 // Storage: D1 holds track records + wrapped keys + used nonces (persistent,
 // no expiry); Workers KV (binding MEDIA) holds ciphertext, served back
@@ -46,6 +56,8 @@ const NUM_CHAINS = 67;
 const GENERIC_PLAY = "unlock alignment failed";
 const GENERIC_SAMPLE = "sample alignment failed";
 export const MAX_COVER_BYTES = 5 * 1024 * 1024;
+export const ENTRY_MINUTES = 45;          // minimum content standard
+export const ENTRY_PRICE_USDC = "0.45";   // 1 penny/minute x 45 minutes
 export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
 export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
 export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
@@ -239,7 +251,8 @@ for (const sig of [
   "tracks(uint256)", "profiles(address)", "fileTrack(uint256)",
   "ownerOf(uint256)", "canPlay(uint256,address)", "tokenWotsPkHash(uint256)",
   "hasHeardSample(uint256,address)", "getPlaybackData(uint256,address)",
-  "getSamplePlayback(uint256,address)"
+  "getSamplePlayback(uint256,address)", "balanceOf(address)",
+  "tokenOfOwnerByIndex(address,uint256)"
 ]) SELECTORS[sig] = toHex(keccak_256(enc.encode(sig)).subarray(0, 4));
 
 const encUint = (v) => BigInt(v).toString(16).padStart(64, "0");
@@ -314,6 +327,15 @@ export function createChain({ rpcUrl, registry, fetchFn = fetch }) {
         mediaType: Number(asUint(w[2])), contentHash: asHash(w[3]),
         imageURI: asString(b, w[4]), mediaURI: asString(b, w[5]),
         description: asString(b, w[6]) };
+    },
+    async balanceOf(addr) {
+      const { words: w } = await call("balanceOf(address)", encAddr(addr));
+      return asUint(w[0]);
+    },
+    async tokenOfOwnerByIndex(addr, index) {
+      const { words: w } = await call("tokenOfOwnerByIndex(address,uint256)",
+        encAddr(addr) + encUint(index));
+      return asUint(w[0]);
     },
     async getSamplePlayback(id, addr) {
       const { b, words: w } = await call("getSamplePlayback(uint256,address)", encUint(id) + encAddr(addr));
@@ -396,13 +418,23 @@ export function createRoutes({
   bav, registry, db, media, bucket, publicBaseUrl = "",
   sessionSecret, sessionTtlSeconds = 600, maxUploadBytes = 100e6,
   serverKeyJson, pinataGateway = "https://gateway.pinata.cloud",
-  mediaChunkBytes = KV_CHUNK_BYTES
+  mediaChunkBytes = KV_CHUNK_BYTES,
+  entryTrackId = 0, entryCreatorWallet = ""
 }) {
   media = media ?? bucket; // `bucket` accepted as legacy alias for MEDIA
   if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
   if (!sessionSecret) throw new Error("SESSION_SECRET secret not set (fail-closed)");
   if (!db) throw new Error("DB (D1) binding not set (fail-closed)");
   if (!media) throw new Error("MEDIA (KV) binding not set (fail-closed)");
+  // Entry-gate config: designated track + sole creator bypass. Invalid
+  // config fails closed at construction, never silently opens the gate.
+  const entryTrack = Number(entryTrackId ?? 0);
+  if (!Number.isInteger(entryTrack) || entryTrack < 0)
+    throw new Error("ENTRY_TRACK_ID must be a non-negative integer (fail-closed)");
+  const entryCreator = String(entryCreatorWallet ?? "").trim().toLowerCase();
+  if (entryCreator && !/^0x[0-9a-f]{40}$/.test(entryCreator))
+    throw new Error("ENTRY_CREATOR_WALLET must be one wallet address (fail-closed)");
+  const gateConfigured = entryTrack > 0;
   const serverKeypair = parseServerKeypair(serverKeyJson);
   const serverPublicKey = serverKeypair.publicKey;
   const mediaName = (h, sample) => sample ? `${h}.sample.boltenc` : `${h}.boltenc`;
@@ -513,7 +545,91 @@ export function createRoutes({
     return { cipher, ciphertextHash, wrapped, keyHash: String(part.keyHash).toLowerCase() };
   }
 
+  // Entry check, fresh from chain every call: creator bypass, else the
+  // wallet must currently own a copy of the designated entry track AND
+  // present that copy's WOTS line aligned with its anchored pattern
+  // (same machinery as play). Manual sync only — a missing/stale line
+  // says so plainly; nothing auto-syncs.
+  async function checkEntry(wallet, wotsLine) {
+    if (!gateConfigured)
+      return { allowed: true, configured: false, via: "disabled" };
+    if (entryCreator && eq(wallet, entryCreator))
+      return { allowed: true, configured: true, via: "creator" };
+    let balance;
+    try { balance = Number(await bav.balanceOf(wallet)); }
+    catch { return { allowed: false, configured: true,
+      reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+    const scan = Math.min(balance, 1000); // app SCAN_LIMIT parity
+    const ownedEntry = [];
+    try {
+      for (let i = 0; i < scan; i++) {
+        const tokenId = await bav.tokenOfOwnerByIndex(wallet, i);
+        if (Number(await bav.fileTrack(tokenId)) === entryTrack)
+          ownedEntry.push(tokenId);
+      }
+    } catch { return { allowed: false, configured: true,
+      reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+    if (!ownedEntry.length)
+      return { allowed: false, configured: true,
+        reason: "no entry key in this wallet — Bolted is invite-only and entry is a key copy a member gifts you (it carries the 45-minute work with it); samples and the storefront stay open" };
+    if (!wotsLine || typeof wotsLine !== "object")
+      return { allowed: false, configured: true,
+        reason: "your entry key is in this wallet, but no key line was presented — load your .bolt key file and Sync with library (you sync it yourself; nothing auto-syncs)" };
+    let lastWhy = "your entry key line did not verify — Sync with library, then try again";
+    for (const tokenId of ownedEntry) {
+      if (String(wotsLine.tokenId) !== String(tokenId)) continue;
+      try {
+        const [owner, playable, anchoredPkHash] = await Promise.all([
+          bav.ownerOf(tokenId), bav.canPlay(tokenId, wallet),
+          bav.tokenWotsPkHash(tokenId)
+        ]);
+        if (!eq(owner, wallet)) { lastWhy = "the entry key is not in this wallet anymore — a member can gift you back in"; continue; }
+        if (!playable) { lastWhy = "entry playback is not open for this wallet yet (profile, frozen track, or ownership check)"; continue; }
+        verifyWotsLine({ registry, wallet, tokenId,
+          trackId: entryTrack, anchoredPkHash, line: wotsLine });
+        return { allowed: true, configured: true, via: "key",
+          tokenId: Number(tokenId) };
+      } catch (e) {
+        lastWhy = String(e.message || e).replace(/^unlock alignment failed: /, "");
+      }
+    }
+    if (!ownedEntry.some((t) => String(t) === String(wotsLine.tokenId)))
+      lastWhy = "the key line presented is not for your entry key — Sync with library to reprint your key file";
+    return { allowed: false, configured: true, reason: lastWhy };
+  }
+  async function requireEntry(b) {
+    const gate = await checkEntry(b.wallet, b.entryWots);
+    if (!gate.allowed)
+      throw new Error(`entry key required: ${gate.reason}`);
+    return gate;
+  }
+
   return {
+    entryConfig() {
+      return { json: {
+        configured: gateConfigured,
+        entryTrackId: gateConfigured ? entryTrack : null,
+        minutes: ENTRY_MINUTES,
+        priceUsdc: ENTRY_PRICE_USDC,
+        creatorWallet: entryCreator || null,
+        inviteOnly: gateConfigured,
+        previewOpen: true
+      } };
+    },
+
+    // Signed entry check / session renewal: ownership + WOTS fresh.
+    async entry(b) {
+      await verify(b, "entry", gateConfigured ? entryTrack : 0);
+      const gate = await checkEntry(b.wallet, b.entryWots ?? b.wots);
+      return { json: {
+        ...gate,
+        entryTrackId: gateConfigured ? entryTrack : null,
+        minutes: ENTRY_MINUTES,
+        priceUsdc: ENTRY_PRICE_USDC,
+        ...(gate.allowed ? makeSession("entry", b.wallet, entryTrack) : {})
+      } };
+    },
+
     serverKey() {
       return { json: {
         algorithm: WRAP_ALGORITHM,
@@ -526,6 +642,7 @@ export function createRoutes({
     async upload(b) {
       const trackId = b.trackId ?? 0;
       await verify(b, "upload", trackId);
+      await requireEntry(b); // member action; creator bypass inside
       if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
           (b.sample && typeof b.sample === "string"))
         throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
@@ -618,6 +735,7 @@ export function createRoutes({
 
     async play(b) {
       await verify(b, "play", b.tokenId);
+      await requireEntry(b); // every entry/session renewal, fresh
       const fail = (why) => { throw new Error(why ? `${GENERIC_PLAY}: ${why}` : GENERIC_PLAY); };
       if (!b.wots)
         fail("no key line was presented — load your .bolt key file and Sync with library");
@@ -773,8 +891,12 @@ export default {
         sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS || 600),
         maxUploadBytes: Number(env.MAX_UPLOAD_BYTES || 100e6),
         serverKeyJson: env.SERVER_KEY_JSON,
-        pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud"
+        pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud",
+        entryTrackId: env.ENTRY_TRACK_ID || 0,
+        entryCreatorWallet: env.ENTRY_CREATOR_WALLET || ""
       });
+      if (request.method === "GET" && url.pathname === "/entry")
+        return end(200, JSON.stringify(routes.entryConfig().json), "application/json");
       if (request.method === "GET" && url.pathname === "/server-key")
         return end(200, JSON.stringify(routes.serverKey().json), "application/json");
       if (request.method === "GET" && url.pathname.startsWith("/media/")) {
@@ -787,7 +909,8 @@ export default {
       }
       const name = url.pathname.slice(1);
       if (request.method !== "POST" || !routes[name] ||
-          name === "media" || name === "cover" || name === "serverKey")
+          name === "media" || name === "cover" || name === "serverKey" ||
+          name === "entryConfig")
         return end(404, "not found");
       const body = await request.json();
       const out = await routes[name](body);

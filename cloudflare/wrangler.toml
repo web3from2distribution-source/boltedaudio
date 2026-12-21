@@ -10,6 +10,15 @@ RPC_URL = "https://polygon-bor-rpc.publicnode.com"
 BAV_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd"
 SESSION_TTL_SECONDS = "600"
 MAX_UPLOAD_BYTES = "70000000"
+# Entry gate (BAV app only; dbprecept.us stays open). ENTRY_TRACK_ID = "0"
+# means not yet activated: deploy-safe before the 45-minute entry work is
+# registered. After registering it and minting the first key copies from
+# the creator wallet, set ENTRY_TRACK_ID to that track's on-chain ID and
+# redeploy — member play/upload then require owning a key copy ($0.45,
+# 1 penny/minute x 45) with its WOTS line aligned, checked every entry.
+# ENTRY_CREATOR_WALLET is the sole bypass (owner/treasury pay wallet).
+ENTRY_TRACK_ID = "0"
+ENTRY_CREATOR_WALLET = "0x118Fc9f45223FF1D2a0D4631E141938b2160BB27"
 # PUBLIC_BASE_URL = "https://bav-key-server.<account>.workers.dev"  # optional; defaults to request origin
 # PINATA_GATEWAY = "https://gateway.pinata.cloud"                 # only for legacy ipfs:// URIs
 
