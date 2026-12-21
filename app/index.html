@@ -39,6 +39,10 @@
   .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px;display:flex;flex-direction:column;gap:10px}
   .cover{aspect-ratio:1/1;border-radius:14px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:34px;overflow:hidden}
   .cover img{width:100%;height:100%;object-fit:cover}
+  .coverPreview{width:180px;max-width:60vw;aspect-ratio:1/1;border-radius:14px;overflow:hidden;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:900;font-size:34px;margin:8px 0}
+  .coverPreview img{width:100%;height:100%;object-fit:cover}
+  .nextStep{border:2px solid var(--accent);border-radius:14px;padding:14px 16px;margin:14px 0;background:#fff}
+  .stepNo{display:inline-block;background:var(--accent);color:#fff;border-radius:999px;padding:1px 9px;font-size:12px;font-weight:800;margin-right:6px}
   .card h3{margin:0;font-size:18px;line-height:1.25;overflow-wrap:anywhere}
   .meta{color:var(--muted);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
   .price{font-size:22px;font-weight:900}
@@ -104,6 +108,7 @@
     <button data-tab="create">Sell your music</button>
     <button data-tab="campaigns">Commission campaigns</button>
   </nav>
+  <div id="nextStep" class="nextStep" hidden></div>
 
   <section id="tab-market" class="panel active">
     <div class="row">
@@ -176,14 +181,15 @@
       <input id="keyFilePassphrase" type="password" autocomplete="new-password" placeholder="Leave blank to download the plain key file">
       <p class="note">If set, every key-file download is encrypted at rest with this passphrase (PBKDF2-SHA256 + AES-256-GCM); enter the same passphrase here (or when prompted) to upload it back. Plain (unencrypted) key files still import. The passphrase is never stored or sent anywhere — lose it and that encrypted printing cannot be opened.</p>
       <div class="row" style="margin-top:12px">
-        <button class="accent small" id="genKeyFileBtn">Generate key file</button>
-        <label class="ghost small" style="cursor:pointer">Upload key file
+        <label class="accent small" style="cursor:pointer"><span class="stepNo">1</span>Upload my key file
           <input type="file" id="importKeyFile" accept=".json,application/json" hidden>
         </label>
-        <button class="ghost small" id="downloadKeyFileBtn">Download current file</button>
-        <button class="ghost small" id="syncKeyFileBtn">Sync with library</button>
-        <button class="ghost small" id="anchorKeyFileBtn">Anchor token patterns (gas only)</button>
+        <button class="ghost small" id="genKeyFileBtn">Generate NEW key file (replaces seed)</button>
+        <button class="ghost small" id="syncKeyFileBtn"><span class="stepNo">2</span>Sync with library</button>
+        <button class="ghost small" id="anchorKeyFileBtn"><span class="stepNo">3</span>Anchor token patterns (gas only)</button>
+        <button class="ghost small" id="downloadKeyFileBtn"><span class="stepNo">4</span>Download current file</button>
       </div>
+      <p class="note">You sync it yourself — nothing auto-syncs. Sync before you play a newly acquired file; long-form works mean that ceremony stays rare.</p>
     </div>
     <div id="libraryGrid" class="grid"></div>
   </section>
@@ -192,7 +198,7 @@
     <div class="form">
       <h2>Sell your music</h2>
       <p class="note">Registering a track is free. You set the per-copy price (zero allowed). Fans pay your price plus the 0.01 USDC-per-copy creation fee when they mint. Media must be MP3, MP4, or WAV hosted at an https:// or ipfs:// URI.</p>
-      <label for="trackDescription">Description (1–200 bytes)</label>
+      <label for="trackDescription">Title — artist (shown on the listing, 200 characters max)</label>
       <textarea id="trackDescription" maxlength="200" rows="3" placeholder="Title — artist, and what this release is"></textarea>
       <label for="trackPrice">Price per copy (USDC)</label>
       <input id="trackPrice" type="number" min="0" step="0.01" value="0.25">
@@ -200,22 +206,26 @@
       <select id="mediaType">
         <option value="0">MP3</option><option value="1">MP4</option><option value="2">WAV</option>
       </select>
-      <label for="imageURI">Cover art URI (required, https:// or ipfs://)</label>
-      <input id="imageURI" placeholder="ipfs://… or https://…" required>
-      <label for="sampleURI">Sample URI (required unless you upload a sample clip below)</label>
-      <input id="sampleURI" placeholder="ipfs://… or https://… (.boltenc = encrypted sample)">
-      <label for="sampleFile">…or sample clip file — encrypted in this app, uploaded with the master as ciphertext</label>
+      <label for="coverFile"><span class="stepNo">1</span>Cover image — upload the file (JPG, PNG, or WebP; square preview is exactly what buyers see)</label>
+      <input id="coverFile" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+      <div id="coverPreview" class="coverPreview">♪</div>
+      <div id="coverStatus" class="meta">No cover chosen yet.</div>
+      <label for="imageURI">…or paste a cover link instead (https:// or ipfs:// — checked that it loads)</label>
+      <input id="imageURI" placeholder="ipfs://… or https://…">
+      <label for="hashFile"><span class="stepNo">2</span>Full track — locked, buyers only (encrypted in this app before upload; the key server only ever receives ciphertext)</label>
+      <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
+      <label for="sampleFile"><span class="stepNo">3</span>Preview clip fans hear (encrypted in this app, uploaded with the master as ciphertext)</label>
       <input id="sampleFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
-      <label for="mediaURI">Encrypted master media URI (.boltenc — filled by upload below)</label>
+      <label for="sampleURI">…or sample URI instead (https:// or ipfs://)</label>
+      <input id="sampleURI" placeholder="ipfs://… or https://… (.boltenc = encrypted sample)">
+      <label for="mediaURI">Encrypted master media URI (.boltenc — filled by upload)</label>
       <input id="mediaURI" placeholder="ipfs://….boltenc or https://….boltenc">
       <label for="contentHash">Master content hash (SHA-256 of the plaintext, 0x + 64 hex)</label>
       <input id="contentHash" placeholder="0x…">
-      <label for="hashFile">Master file — encrypted in this app before upload; the key server only ever receives ciphertext</label>
-      <input id="hashFile" type="file" accept="audio/*,video/mp4,.mp3,.mp4,.wav">
       <p class="note" id="uploadNote">You encrypt the master yourself: creating the track encrypts it in this app (AES-256-GCM, .boltenc) and uploads only ciphertext to the key server, with the track key wrapped to the server's post-quantum hybrid public key (ML-KEM-768 + X25519) for release to aligned owners — automatically, no extra step. The server never receives your plaintext master, and it is never registered on-chain. Honest custody note: the server holds the wrapped track key and the private key that unwraps it for aligned owners — whoever holds that server key plus the public ciphertext could decrypt, so the operator's key custody is part of the trust.</p>
       <label style="font-weight:400"><input type="checkbox" id="plainMasterTestOnly" style="width:auto"> Test only: I understand a plain (unencrypted) master URI is public and permanent on-chain, and I still want to register it. (Required to register any non-.boltenc master; never use for a real release.)</label>
       <div class="row" style="margin-top:18px">
-        <button id="createTrackBtn" class="accent">Create track — free (+ gas)</button>
+        <button id="createTrackBtn" class="accent"><span class="stepNo">4</span>Register track — free (+ gas)</button>
       </div>
       <p class="note">Chain state is public — anything registered at a plain URI can be fetched by anyone, forever. Production masters must be encrypted (.boltenc) with contentHash = SHA-256 of the plaintext; cover art is required (token metadata carries the cover image only, never the master). A sample at a plain URI is a public marketing clip anyone can fetch; use an encrypted (.boltenc) sample if the sample itself must stay gated. Each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay, and the key server releases the decryption key only on that alignment.</p>
     </div>
@@ -318,6 +328,7 @@ const REGISTRY_ABI = [
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
   "function createTrack(uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price) returns (uint256 trackId)",
+  "function updateTrackURIs(uint256 trackId, string newImageURI, string newSampleURI, string newMediaURI)",
   "function buyCopy(uint256 trackId, bytes32 wotsPkHash, uint256 expectedTokenId) returns (uint256 tokenId)",
   "function buyBatch(uint256 trackId, uint256 quantity, bytes32[] wotsPkHashes, uint256 expectedFirstTokenId) returns (uint256 firstTokenId)",
   "function transferFile(uint256 tokenId, address to)",
@@ -350,6 +361,8 @@ const REGISTRY_ABI = [
   "function anchorTokenWots(uint256 tokenId, bytes32 wotsPkHash)",
   "function anchorTokenWotsBatch(uint256[] tokenIds, bytes32[] wotsPkHashes)",
   "function tokenWotsPkHash(uint256 tokenId) view returns (bytes32)",
+  "event TrackCreated(uint256 indexed trackId, address indexed artist, uint8 mediaType, uint256 price)",
+  "event TrackURIsUpdated(uint256 indexed trackId, string imageURI, string sampleURI, string mediaURI)",
   "event Pinned(uint256 indexed tokenId, address indexed seller, uint256 price)",
   "event Unpinned(uint256 indexed tokenId, address indexed seller)",
   "event FileMinted(uint256 indexed trackId, uint256 indexed tokenId, address indexed buyer, uint256 price)",
@@ -419,6 +432,16 @@ function setStatus(msg) {
   el.textContent = msg;
   el.classList.add("show");
 }
+/* Creation-order progress thread: one visible next step, in place. */
+function showNextStep(html, buttonLabel, onClick) {
+  const box = $("nextStep");
+  box.hidden = false;
+  box.innerHTML = html + (buttonLabel
+    ? ' <button class="accent small" id="nextStepBtn">' + esc(buttonLabel) + "</button>" : "");
+  if (buttonLabel) $("nextStepBtn").onclick = () => onClick().catch(reportErr);
+  box.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function hideNextStep() { $("nextStep").hidden = true; }
 function requireReady() {
   if (!deployed) throw new Error("Registry not deployed yet — test beta. Transactions are disabled.");
   if (!signer || !account) throw new Error("Connect your wallet first.");
@@ -908,6 +931,11 @@ async function mintCopy(trackId) {
     }
     await ensureAnchored(pairs); // no-op: expectedTokenId guard reverts on interleave
     await rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
+    showNextStep("<b>Copy minted. Next: pin it for sale</b> — the pin price is prefilled with your track price in your library.",
+      "Go to my library to pin", async () => {
+        hideNextStep();
+        document.querySelector('[data-tab="library"]').click();
+      });
     await loadLibrary();
   }
 }
@@ -1145,7 +1173,97 @@ async function encryptForUpload(file, wrapKey, role, labelHash) {
     trackKey.fill(0); // raw key zeroed; only the wrapped copy leaves the device
   }
 }
-async function uploadMasterToKeyServer(file, sampleFile) {
+/* ---------- Cover image upload (file first, link second) ---------- */
+function coverMagicKind(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
+  if (bytes.length >= 12 && new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF" &&
+      new TextDecoder().decode(bytes.subarray(8, 12)) === "WEBP") return "webp";
+  return null;
+}
+/* Validate by magic bytes; downscale to max 1024x1024 in-browser when
+   oversize/over-dimension so a phone photo does not bloat storage.
+   Original file on the artist's device is untouched. */
+async function prepareCover(file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  if (!coverMagicKind(raw))
+    throw new Error("That cover file is not a JPG, PNG, or WebP image (checked by file contents). Pick the image file itself.");
+  let bytes = raw, type = file.type || "image/jpeg";
+  try {
+    const bmp = await createImageBitmap(file);
+    if (Math.max(bmp.width, bmp.height) > 1024 || raw.length > 5 * 1024 * 1024) {
+      const scale = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((r) => canvas.toBlob(r, "image/webp", 0.9));
+      if (blob) { bytes = new Uint8Array(await blob.arrayBuffer()); type = "image/webp"; }
+    }
+    if (bmp.close) bmp.close();
+  } catch (_) { /* undecodable here: server magic check still gates it */ }
+  if (bytes.length > 5 * 1024 * 1024)
+    throw new Error("Cover image is over 5 MB even after downscale — pick a smaller image.");
+  if (!coverMagicKind(bytes))
+    throw new Error("That cover file is not a JPG, PNG, or WebP image.");
+  return { data: bytesToBase64(bytes), type };
+}
+function assertCoverLinkLoads(uri) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const timer = setTimeout(() => reject(new Error(
+      "That cover link didn't load as an image — upload the file instead.")), 10000);
+    img.onload = () => { clearTimeout(timer); resolve(); };
+    img.onerror = () => { clearTimeout(timer); reject(new Error(
+      "That cover link didn't load as an image — upload the file instead.")); };
+    img.src = mediaUrl(uri);
+  });
+}
+async function uploadCoverOnly(coverPart, trackId) {
+  if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
+  const profile = await registry.profiles(account);
+  if (!profile.exists) {
+    setStatus("Creating your free on-chain profile first — the key server requires one before upload…");
+    if (!(await saveProfile()))
+      throw new Error("Profile creation cancelled — cover upload stopped.");
+  }
+  const { message, signature } = await signedServerMessage("upload", trackId);
+  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet: account, trackId: Number(trackId),
+      coverOnly: true, cover: coverPart, message, signature })
+  });
+  if (!r.ok) throw new Error("key server refused the cover upload: " + (await r.text()));
+  const out = await r.json();
+  if (!out.imageURI) throw new Error("key server returned no cover image URI.");
+  return out.imageURI;
+}
+/* Replace an existing track's cover: signed cover upload, then one
+   updateTrackURIs with sample/media URIs read fresh from chain and
+   passed back unchanged. No remint; copies keep playing. */
+async function replaceCover(track, file) {
+  requireReady();
+  if (!account || track.artist.toLowerCase() !== account.toLowerCase())
+    throw new Error("Only this track's artist can replace its cover.");
+  const coverPart = await prepareCover(file);
+  const imageURI = await uploadCoverOnly(coverPart, track.trackId);
+  const fresh = await registry.tracks(track.trackId);
+  const receipt = await confirmAndSend({
+    title: "Replace cover — track #" + track.trackId.toString(),
+    rows: [["New cover", imageURI],
+           ["Sample / master URIs", "unchanged (read fresh from chain)"],
+           ["Fee", "$0.00 USDC — gas only"]],
+    usdcTotal: 0n, method: "updateTrackURIs",
+    args: [track.trackId, imageURI, fresh.sampleURI, fresh.mediaURI]
+  });
+  if (receipt) {
+    trackCache.delete(String(track.trackId));
+    setStatus("Cover replaced for track #" + track.trackId.toString() +
+      " — picture only; every copy keeps playing.");
+    await loadLibrary(); await loadMarketplace();
+  }
+}
+async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
   if (file.size > 100_000_000) throw new Error("Master file is over 100 MB — too large for the key-server upload.");
   if (sampleFile && sampleFile.size > 100_000_000) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
@@ -1179,6 +1297,7 @@ async function uploadMasterToKeyServer(file, sampleFile) {
     const sample = await encryptForUpload(sampleFile, wrapKey, "sample", master.plainHash);
     body.sample = { sampleHash: sample.plainHash, ...sample.part };
   }
+  if (coverPart) body.cover = coverPart; // rides the same signed upload — no new step
   // Sign after encryption so the fresh signature covers the upload window.
   const { message, signature } = await signedServerMessage("upload", 0);
   body.message = message; body.signature = signature;
@@ -1201,9 +1320,11 @@ async function createTrack() {
   requireReady();
   const description = $("trackDescription").value.trim();
   const byteLen = new TextEncoder().encode(description).length;
-  if (byteLen < 1 || byteLen > 200) throw new Error("Description must be 1–200 bytes (currently " + byteLen + ").");
-  const imageURI = $("imageURI").value.trim();
-  if (!imageURI) throw new Error("Cover art URI is required — token metadata carries the cover image, so a track without cover art has no image.");
+  if (byteLen < 1 || byteLen > 200) throw new Error("Title — artist must be 1–200 bytes (currently " + byteLen + ").");
+  let imageURI = $("imageURI").value.trim();
+  const coverFile = $("coverFile").files && $("coverFile").files[0];
+  if (!coverFile && !imageURI)
+    throw new Error("Cover image is required — upload the image file (step 1), or paste a link that loads. Token metadata carries the cover image, so a track without one has no picture.");
   let sampleURI = $("sampleURI").value.trim();
   const sampleFile = $("sampleFile").files && $("sampleFile").files[0];
   if (sampleFile && !$("hashFile").files[0])
@@ -1228,14 +1349,23 @@ async function createTrack() {
   if (!masterFile && contentHash && !/^0x[0-9a-fA-F]{64}$/.test(contentHash))
     throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
 
+  // Cover first, before any upload signature is spent: a pasted link
+  // must actually load as an image, or registration is blocked here.
+  const coverPart = coverFile ? await prepareCover(coverFile) : null;
+  if (!coverPart && imageURI) await assertCoverLinkLoads(imageURI);
   if (masterFile && KEY_SERVER_URL) {
-    const uploaded = await uploadMasterToKeyServer(masterFile, sampleFile);
+    const uploaded = await uploadMasterToKeyServer(masterFile, sampleFile, coverPart);
     mediaURI = uploaded.mediaURI;
     contentHash = uploaded.contentHash;
     if (uploaded.sampleURI) { sampleURI = uploaded.sampleURI; $("sampleURI").value = sampleURI; }
+    if (uploaded.imageURI) { imageURI = uploaded.imageURI; $("imageURI").value = imageURI; }
     $("mediaURI").value = mediaURI;
     $("contentHash").value = contentHash;
+  } else if (coverPart) {
+    imageURI = await uploadCoverOnly(coverPart, 0);
+    $("imageURI").value = imageURI;
   }
+  if (!imageURI) throw new Error("Cover image is required — upload the image file, or paste a link that loads.");
   if (!sampleURI) throw new Error("Sample URI is required — the key server returned no sample URI; enter one or pick a sample clip file."); else if (masterFile && !KEY_SERVER_URL && !testOnlyPlain) {
     throw new Error("No key server is configured (KEY_SERVER_URL is empty), so this master cannot be encrypted. " +
       "Registering it at a plain URI would make the master public and permanent on-chain. " +
@@ -1259,7 +1389,20 @@ async function createTrack() {
     args: [Number($("mediaType").value), contentHash, description,
            imageURI, sampleURI, mediaURI, price]
   });
-  if (receipt) { trackCache.clear(); await loadMarketplace(); await loadStorefront(account); }
+  if (receipt) {
+    trackCache.clear(); await loadMarketplace(); await loadStorefront(account);
+    let newTrackId = null;
+    for (const ev of receiptEvents(receipt, "TrackCreated")) newTrackId = ev.trackId;
+    if (newTrackId === null) {
+      try { newTrackId = (await registry.nextTrackId()) - 1n; } catch (_) { /* display only */ }
+    }
+    if (newTrackId !== null && newTrackId > 0n)
+      showNextStep("<b>Your track is registered (track #" + newTrackId.toString() +
+        "). Next: mint your first copy</b> — then pin it for sale at your track price.",
+        "Mint my first copy", async () => { hideNextStep(); await mintCopy(newTrackId); });
+    else
+      setStatus("Track registered. Next: mint your first copy from the marketplace, then pin it for sale.");
+  }
 }
 
 /* ---------- Library + player ---------- */
@@ -1597,11 +1740,23 @@ async function libraryCard(tokenId) {
     </div>
     ${pinned
       ? `<div class="row"><button class="ghost small grow" data-act="unpin">Unpin from sales page — free (+ gas)</button></div>`
-      : `<label>Pin onto sales page at price (USDC)</label>
+      : `<label>Pin onto sales page at price (USDC) — prefilled with your track price</label>
          <div class="row">
-           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="0.50" ${track.frozen ? "disabled" : ""}>
+           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="${ethers.formatUnits(track.price > 0n ? track.price : 250000n, 6)}" ${track.frozen ? "disabled" : ""}>
            <button class="ghost small" data-act="pin" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — pinning blocked" : "Pin — 0.01 USDC + gas"}</button>
          </div>`}`;
+  if (account && track.artist.toLowerCase() === account.toLowerCase()) {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = `<label>Replace cover image (your track — picture only, copies keep playing)</label>
+      <div class="row"><input class="grow" type="file" data-field="coverFile" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+      <button class="ghost small" data-act="replaceCover">Replace cover</button></div>`;
+    el.appendChild(wrap);
+    wrap.querySelector('[data-act="replaceCover"]').onclick = () => {
+      const f = wrap.querySelector('[data-field="coverFile"]').files[0];
+      if (!f) { setStatus("Pick a cover image file first, then Replace cover."); return; }
+      replaceCover(track, f).catch(reportErr);
+    };
+  }
   el.querySelector('[data-act="play"]').onclick = () => playFile(tokenId).catch(reportErr);
   el.querySelector('[data-act="send"]').onclick = () =>
     sendFile(tokenId, el.querySelector('[data-field="to"]').value.trim()).catch(reportErr);
@@ -1874,6 +2029,16 @@ async function downloadKeyFile() {
 }
 async function newKeyFile() {
   if (!account) throw new Error("Connect your wallet first — the key file belongs to a wallet.");
+  if (keyFile) {
+    const typed = window.prompt(
+      "A key file is already loaded. Generating makes a NEW content seed: " +
+      "tracks and unlock lines made under your old key file will still need the OLD file. " +
+      "Type REPLACE to generate a new seed anyway, or cancel to keep your current file.");
+    if (typed !== "REPLACE") {
+      setStatus("Kept your current key file — no new seed generated. Upload your existing file or Sync with library instead.");
+      return;
+    }
+  }
   const seedBytes = new Uint8Array(32);
   crypto.getRandomValues(seedBytes);
   keyFile = {
@@ -1885,8 +2050,9 @@ async function newKeyFile() {
   };
   await downloadKeyFile();
   renderAlignment(null);
-  setStatus("New .bolt key file generated and downloaded. It holds your content seed — guard it like a house key. " +
-    "This file never rotates; catalog changes are printed into it. Use Sync with library to write unlock lines for files you already own.");
+  setStatus("New .bolt key file generated and downloaded — this is a NEW seed. Files made under your old key file still need the old file; keep both, labeled. " +
+    "It holds your content seed — guard it like a house key. This file never rotates; catalog changes are printed into it. " +
+    "Use Sync with library (you sync it yourself) to write unlock lines for files you already own.");
 }
 async function importKeyFile(file) {
   let parsed = JSON.parse(await file.text());
@@ -2263,6 +2429,36 @@ $("createTrackBtn").onclick = () => createTrack().catch(reportErr);
 $("createCampaignBtn").onclick = () => createCampaign().catch(reportErr);
 $("refreshCampaigns").onclick = () => loadCampaigns().catch(reportErr);
 $("saveProfileBtn").onclick = () => saveProfile().catch(reportErr);
+$("coverFile").onchange = (ev) => {
+  const file = ev.target.files[0];
+  const preview = $("coverPreview"), status = $("coverStatus");
+  if (!file) { preview.textContent = "♪"; status.textContent = "No cover chosen yet."; return; }
+  const url = URL.createObjectURL(file);
+  preview.innerHTML = "";
+  const img = document.createElement("img");
+  img.alt = "Cover preview";
+  img.onload = () => { status.textContent = "Cover ready: " + file.name +
+    " — square preview is what buyers see. It uploads with the track, no extra step."; };
+  img.onerror = () => { preview.textContent = "♪";
+    status.textContent = "That file didn't load as an image — pick a JPG, PNG, or WebP cover file."; };
+  img.src = url;
+};
+$("imageURI").onchange = async (ev) => {
+  const uri = ev.target.value.trim();
+  if (!uri || ($("coverFile").files && $("coverFile").files[0])) return;
+  const preview = $("coverPreview"), status = $("coverStatus");
+  try {
+    await assertCoverLinkLoads(uri);
+    preview.innerHTML = "";
+    const img = document.createElement("img");
+    img.alt = "Cover preview"; img.src = mediaUrl(uri);
+    preview.appendChild(img);
+    status.textContent = "Cover link loads — square preview is what buyers see.";
+  } catch (e) {
+    preview.textContent = "♪";
+    status.textContent = errText(e);
+  }
+};
 $("hashFile").onchange = async (ev) => {
   const file = ev.target.files[0];
   if (!file) return;
