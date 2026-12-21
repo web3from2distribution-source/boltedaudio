@@ -98,6 +98,7 @@
     <p class="rule">Golden rule: if it was not created here, it cannot be played here. Music made here cannot be played anywhere else.</p>
   </div>
 
+  <div id="entryBanner" class="banner" hidden></div>
   <div id="profileBox" class="banner" hidden></div>
   <div id="affiliateBox" class="banner" hidden></div>
 
@@ -201,7 +202,8 @@
       <label for="trackDescription">Title — artist (shown on the listing, 200 characters max)</label>
       <textarea id="trackDescription" maxlength="200" rows="3" placeholder="Title — artist, and what this release is"></textarea>
       <label for="trackPrice">Price per copy (USDC)</label>
-      <input id="trackPrice" type="number" min="0" step="0.01" value="0.25">
+      <input id="trackPrice" type="number" min="0" step="0.01" value="0.45">
+      <p class="note">Standard: 1 penny per minute, 45-minute minimum — a 45-minute work is $0.45/copy.</p>
       <label for="mediaType">Media type</label>
       <select id="mediaType">
         <option value="0">MP3</option><option value="1">MP4</option><option value="2">WAV</option>
@@ -321,6 +323,12 @@ const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USD
 const POLYGON_CHAIN_ID = 137;
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
 const SCAN_LIMIT = 1000; // client-side scan cap until an indexer exists
+/* Entry gate (BAV app only; dbprecept.us stays open). The key server is
+   the single source of config: GET /entry returns the designated entry
+   track (45-minute work, $0.45/copy = 1 penny/minute) once activated,
+   or configured:false before then. No contract change. */
+const ENTRY_MINUTES = 45;
+const ENTRY_PRICE_USDC = "0.45";
 
 const REGISTRY_ABI = [
   "function registerProfile(string displayName, string metadataURI)",
@@ -447,6 +455,119 @@ function requireReady() {
   if (!signer || !account) throw new Error("Connect your wallet first.");
 }
 
+/* ---------- Entry gate: invite-only house, open preview ----------
+   Storefront + samples stay open. Member actions (play, mint, buy, pin,
+   create, campaigns, upload) require currently owning a copy of the
+   designated entry track with its WOTS line aligned — checked fresh on
+   every entry and before every member action here, and re-checked by
+   the key server at key release / upload. Creator wallet is the sole
+   bypass. Manual sync only: nothing auto-syncs. Sending/gifting and
+   unpinning are never gated (owner's decision; the gift IS the invite). */
+let entryConfig = null; // {configured, entryTrackId, creatorWallet, ...}
+let entryState = { allowed: true, configured: false, via: "disabled", reason: "" };
+const isEntryTrack = (trackId) => !!(entryConfig && entryConfig.configured &&
+  Number(trackId) === Number(entryConfig.entryTrackId));
+function entryWotsPayload() {
+  if (!entryConfig || !entryConfig.configured || typeof keyFile === "undefined" || !keyFile)
+    return null;
+  const line = keyFile.lines.find((l) =>
+    Number(l.trackId) === Number(entryConfig.entryTrackId) &&
+    (!entryState.tokenId || l.tokenId === entryState.tokenId)) ||
+    keyFile.lines.find((l) => Number(l.trackId) === Number(entryConfig.entryTrackId));
+  return line ? { tokenId: line.tokenId, trackId: line.trackId,
+    pkHash: line.pkHash, challenge: line.challenge,
+    signature: line.signature } : null;
+}
+async function fetchEntryConfig() {
+  if (!KEY_SERVER_URL) return null;
+  try {
+    const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/entry");
+    if (r.ok) entryConfig = await r.json();
+  } catch (_) { /* gate config unreachable: keep last known; server still enforces */ }
+  return entryConfig;
+}
+function renderEntryBanner() {
+  const box = $("entryBanner");
+  if (!entryConfig || !entryConfig.configured) { box.hidden = true; return; }
+  box.hidden = false;
+  if (entryState.allowed) {
+    box.innerHTML = "<b>You're inside.</b> Entry key aligned (" +
+      (entryState.via === "creator" ? "creator wallet" :
+        "key copy #" + entryState.tokenId) + "). " +
+      '<button class="small accent" id="inviteBtn">Invite a friend — mint another key copy ($' +
+      ENTRY_PRICE_USDC + " + $0.01 fee + gas), then gift it from your library</button>";
+    $("inviteBtn").onclick = () =>
+      mintCopy(BigInt(entryConfig.entryTrackId)).catch(reportErr);
+  } else {
+    box.innerHTML = "<b>Bolted is invite-only.</b> Entry is a key a member " +
+      "gifts you — it carries the " + ENTRY_MINUTES + "-minute work with it ($" +
+      ENTRY_PRICE_USDC + "/copy). Storefront and samples stay open. " +
+      esc(entryState.reason || "");
+  }
+}
+async function refreshEntryGate() {
+  await fetchEntryConfig();
+  if (!entryConfig || !entryConfig.configured) {
+    entryState = { allowed: true, configured: false, via: "disabled", reason: "" };
+    renderEntryBanner();
+    return entryState;
+  }
+  const locked = (reason) => {
+    entryState = { allowed: false, configured: true, via: "none", reason };
+    renderEntryBanner();
+    return entryState;
+  };
+  if (!account || !registry)
+    return locked("Connect the wallet that holds your key copy.");
+  if (entryConfig.creatorWallet &&
+      account.toLowerCase() === String(entryConfig.creatorWallet).toLowerCase()) {
+    entryState = { allowed: true, configured: true, via: "creator", reason: "" };
+    renderEntryBanner();
+    return entryState;
+  }
+  try {
+    const balance = Number(await registry.balanceOf(account));
+    const ownedEntry = [];
+    for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) {
+      const tokenId = await registry.tokenOfOwnerByIndex(account, i);
+      if (Number(await registry.fileTrack(tokenId)) ===
+          Number(entryConfig.entryTrackId)) ownedEntry.push(tokenId);
+    }
+    if (!ownedEntry.length)
+      return locked("No entry key in this wallet — a member can gift you in.");
+    if (typeof keyFile === "undefined" || !keyFile)
+      return locked("Your key copy is here. Upload your .bolt key file in " +
+        "My library & player, then Sync with library (you sync it yourself; " +
+        "nothing auto-syncs) to write its line.");
+    for (const tokenId of ownedEntry) {
+      const line = keyFile.lines.find((l) => l.tokenId === Number(tokenId));
+      if (!line) continue;
+      const [anchored, playable] = await Promise.all([
+        registry.tokenWotsPkHash(tokenId), registry.canPlay(tokenId, account)]);
+      const challenge = unlockChallenge(account, tokenId, entryConfig.entryTrackId);
+      if (playable && line.pkHash.toLowerCase() === anchored.toLowerCase() &&
+          wotsVerifyPkHash(line.signature, challenge) === line.pkHash) {
+        entryState = { allowed: true, configured: true, via: "key",
+          tokenId: Number(tokenId), reason: "" };
+        renderEntryBanner();
+        return entryState;
+      }
+    }
+    return locked("Your entry key line is not aligned yet — Sync with " +
+      "library in My library & player (manual sync; long-form works keep " +
+      "that ceremony rare), then enter.");
+  } catch (e) {
+    return locked("Entry check could not read the chain (" + errText(e) +
+      ") — wait a minute and refresh.");
+  }
+}
+async function requireEntry(action) {
+  const gate = await refreshEntryGate();
+  if (!gate.allowed)
+    throw new Error("Entry key required to " + action + ". " + gate.reason);
+  return gate;
+}
+
 /* ---------- Wallet / profile ---------- */
 async function connect() {
   if (!window.ethereum) { setStatus("No injected wallet found. Install MetaMask (or another Polygon-capable wallet) and reload."); return; }
@@ -476,6 +597,7 @@ async function connect() {
   }
   await refreshWalletBox();
   await refreshProfile();
+  await refreshEntryGate();
   await showAffiliateLink();
   await loadMarketplace();
   if (deployed) await loadLibrary();
@@ -771,6 +893,7 @@ async function slotCard(slot, attribution = null) {
    copies get their unlock lines printed and patterns anchored. */
 async function buySlot(slot, qty, attribution = null) {
   requireReady();
+  await requireEntry("buy copies");
   requireKeyFile();
   await requireTrackNotFrozen(slot.trackId, "buying copies");
   if (!Number.isInteger(qty) || qty < 1 || qty > Math.min(slot.tokenIds.length, 100))
@@ -866,6 +989,7 @@ async function trackCard(track) {
   el.className = "card";
   el.innerHTML = `${coverHtml(track)}
     <h3>${esc(track.description)}</h3>
+    ${isEntryTrack(track.trackId) ? `<div class="row"><span class="pill warn">Entry key — ${ENTRY_MINUTES}-minute work, invite-gifted only</span></div>` : ""}
     <div class="meta">Track #${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
     Artist: ${esc(await artistLabel(track.artist))}</div>
     ${track.frozen ? `<div class="row">${frozenBadge(track)}</div>` : ""}
@@ -873,7 +997,7 @@ async function trackCard(track) {
     <div class="meta">+ 0.01 USDC creation fee per copy + Polygon gas.</div>
     <div class="row">
       <button class="ghost small" data-act="sample" ${track.frozen ? "disabled" : ""}>Hear sample</button>
-      <button class="accent small grow" data-act="mint" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — minting blocked" : "Mint 1 copy"}</button>
+      <button class="accent small grow" data-act="mint" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — minting blocked" : (isEntryTrack(track.trackId) ? "Mint key copy to gift" : "Mint 1 copy")}</button>
     </div>
     <div class="row">
       <input type="number" min="10" max="100" value="10" aria-label="Batch quantity (10 to 100)" style="max-width:110px" ${track.frozen ? "disabled" : ""}>
@@ -908,6 +1032,9 @@ async function hearSample(track) {
 
 async function mintCopy(trackId) {
   requireReady();
+  await requireEntry(isEntryTrack(trackId)
+    ? "mint a key copy to gift (entry keys are invite-gifted only)"
+    : "mint copies");
   requireKeyFile();
   await requireTrackNotFrozen(trackId, "minting");
   const q = await registry.quoteMint(trackId);
@@ -931,7 +1058,14 @@ async function mintCopy(trackId) {
     }
     await ensureAnchored(pairs); // no-op: expectedTokenId guard reverts on interleave
     await rewriteKeyFile("Copy minted — its own WOTS pattern anchored on-chain, unlock line printed.");
-    showNextStep("<b>Copy minted. Next: pin it for sale</b> — the pin price is prefilled with your track price in your library.",
+    if (isEntryTrack(trackId)) {
+      showNextStep("<b>Key copy minted. Next: gift it</b> — send it from your library to the friend you're inviting. " +
+        "Gifting your own last key locks you out until a member gifts you back in, so keep one for yourself.",
+        "Go to my library to gift", async () => {
+          hideNextStep();
+          document.querySelector('[data-tab="library"]').click();
+        });
+    } else showNextStep("<b>Copy minted. Next: pin it for sale</b> — the pin price is prefilled with your track price in your library.",
       "Go to my library to pin", async () => {
         hideNextStep();
         document.querySelector('[data-tab="library"]').click();
@@ -942,6 +1076,7 @@ async function mintCopy(trackId) {
 
 async function mintBatch(trackId, quantity) {
   requireReady();
+  await requireEntry("mint copies");
   requireKeyFile();
   await requireTrackNotFrozen(trackId, "minting");
   if (!Number.isInteger(quantity) || quantity < 10 || quantity > 100) throw new Error("Batch quantity must be 10–100 copies.");
@@ -976,6 +1111,7 @@ async function mintBatch(trackId, quantity) {
 
 async function buyPinned(tokenId) {
   requireReady();
+  await requireEntry("buy copies");
   requireKeyFile();
   await requireTrackNotFrozen(await registry.fileTrack(tokenId), "buying this copy");
   const q = await registry.quoteBuyPinned(tokenId);
@@ -1002,10 +1138,11 @@ async function buyPinned(tokenId) {
 
 async function pinFile(tokenId, priceText) {
   requireReady();
+  await requireEntry("pin copies for sale");
   requireKeyFile();
   await requireTrackNotFrozen(await registry.fileTrack(tokenId), "pinning");
   const price = ethers.parseUnits(String(priceText || "0"), 6);
-  if (price <= 0n) throw new Error("Pin price must be above zero.");
+  if (price < 250000n) throw new Error("Pinned sale minimum is $0.25 — suggested price is 1 penny per minute of the work (45-minute minimum size).");
   const pinFee = await registry.PIN_FEE();
   const receipt = await confirmAndSend({
     title: "Pin copy #" + tokenId.toString() + " onto the sales page",
@@ -1231,7 +1368,8 @@ async function uploadCoverOnly(coverPart, trackId) {
   const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ wallet: account, trackId: Number(trackId),
-      coverOnly: true, cover: coverPart, message, signature })
+      coverOnly: true, cover: coverPart, entryWots: entryWotsPayload(),
+      message, signature })
   });
   if (!r.ok) throw new Error("key server refused the cover upload: " + (await r.text()));
   const out = await r.json();
@@ -1298,6 +1436,7 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
     body.sample = { sampleHash: sample.plainHash, ...sample.part };
   }
   if (coverPart) body.cover = coverPart; // rides the same signed upload — no new step
+  body.entryWots = entryWotsPayload(); // entry-gate line; creator/disabled = null
   // Sign after encryption so the fresh signature covers the upload window.
   const { message, signature } = await signedServerMessage("upload", 0);
   body.message = message; body.signature = signature;
@@ -1316,8 +1455,20 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   return out;
 }
 
+function mediaDurationSeconds(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement(file.type.startsWith("video") ? "video" : "audio");
+    el.preload = "metadata";
+    el.onloadedmetadata = () => { const d = el.duration; URL.revokeObjectURL(url); isFinite(d) ? resolve(d) : reject(new Error("Could not read this file's duration — registration blocked until duration is known (45-minute minimum).")); };
+    el.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read this file's duration — registration blocked until duration is known (45-minute minimum).")); };
+    el.src = url;
+  });
+}
+
 async function createTrack() {
   requireReady();
+  await requireEntry("register tracks");
   const description = $("trackDescription").value.trim();
   const byteLen = new TextEncoder().encode(description).length;
   if (byteLen < 1 || byteLen > 200) throw new Error("Title — artist must be 1–200 bytes (currently " + byteLen + ").");
@@ -1335,6 +1486,13 @@ async function createTrack() {
   let contentHash = $("contentHash").value.trim();
   const masterFile = $("hashFile").files && $("hashFile").files[0];
   const testOnlyPlain = $("plainMasterTestOnly").checked;
+  if (masterFile) {
+    const dur = await mediaDurationSeconds(masterFile);
+    if (!(dur >= 45 * 60))
+      throw new Error("45-minute hard minimum: this work is " + Math.floor(dur / 60) + ":" + String(Math.floor(dur % 60)).padStart(2, "0") + ". Bolted is a long-form house — albums, musicals, film collections. Suggested price at 1 penny/minute: $" + (Math.ceil(dur / 60) / 100).toFixed(2) + "/copy once it reaches 45:00.");
+    const suggested = (Math.ceil(dur / 60) / 100).toFixed(2);
+    if (!$("trackPrice").dataset.touched) $("trackPrice").value = suggested;
+  }
   // Validate everything checkable BEFORE encrypting/uploading/signing,
   // so a bad price or URI never wastes an upload signature.
   let price;
@@ -1599,6 +1757,7 @@ async function requestPlayKey(tokenId, line) {
       tokenId: Number(tokenId),
       message,
       signature,
+      entryWots: entryWotsPayload(),
       wots: {
         tokenId: line.tokenId,
         trackId: line.trackId,
@@ -1614,6 +1773,7 @@ async function requestPlayKey(tokenId, line) {
 
 async function playFile(tokenId) {
   requireReady();
+  await requireEntry("play your library");
   stopPlayer(); // changing track clears the previous key + blob first
   // 0) Player start gate: the player does not start unless BOTH the key
   //    file is uploaded AND its lines align with NFTs currently owned.
@@ -2073,6 +2233,7 @@ async function importKeyFile(file) {
   setStatus("Key file uploaded: " + keyFile.lines.length + " unlock lines for " + short(keyFile.wallet) +
     ". Checking alignment with your owned NFTs — the player starts only when both align.");
   checkAlignment().catch(() => {});
+  refreshEntryGate().catch(() => {});
 }
 /* Print the signed line for a token the wallet now owns. The line is
    the signature of that NFT's OWN independent WOTS pattern (derived
@@ -2152,6 +2313,7 @@ async function syncKeyFile() {
     (anchored ? " Each NFT's pattern matches the chain." :
       " Some patterns are not anchored yet — the player stays locked until you anchor them (Sync / Anchor token patterns)."));
   await loadLibrary();
+  await refreshEntryGate();
 }
 /* Ensure each token's OWN WOTS pattern is anchored on-chain matching
    its line. Checks the chain first; anchors only mismatches, in batch
@@ -2227,6 +2389,7 @@ function requireCampaigns() {
 
 async function createCampaign() {
   requireCampaigns();
+  await requireEntry("create commission campaigns");
   const trackId = BigInt($("campaignTrackId").value || "0");
   if (trackId <= 0n) throw new Error("Enter the track ID your pinned copies belong to.");
   const ratePct = Number($("campaignRate").value);
@@ -2398,12 +2561,24 @@ async function campaignCard(id, c) {
 
 /* ---------- Wiring ---------- */
 document.querySelectorAll("nav.tabs button").forEach((btn) => {
-  btn.onclick = () => {
+  btn.onclick = async () => {
+    if ((btn.dataset.tab === "create" || btn.dataset.tab === "campaigns") &&
+        entryConfig && entryConfig.configured) {
+      const gate = await refreshEntryGate();
+      if (!gate.allowed) {
+        setStatus("Locked: Bolted is invite-only. " + gate.reason +
+          " Storefront and samples stay open.");
+        renderEntryBanner();
+        $("entryBanner").scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+    }
     document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll("section.panel").forEach((s) =>
       s.classList.toggle("active", s.id === "tab-" + btn.dataset.tab));
     if (btn.dataset.tab === "library") loadLibrary().catch(reportErr);
-    if (btn.dataset.tab === "market") loadMarketplace().catch(reportErr);
+    if (btn.dataset.tab === "market") refreshEntryGate().catch(() => {});
+loadMarketplace().catch(reportErr);
     if (btn.dataset.tab === "storefront" && account) loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
     if (btn.dataset.tab === "campaigns") loadCampaigns().catch(reportErr);
   };
