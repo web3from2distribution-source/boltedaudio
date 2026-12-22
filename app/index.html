@@ -1499,7 +1499,7 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
       if(!cr.ok) throw new Error("chunk "+i+" failed — retry resumes: "+(await cr.text()));
       setStatus("Uploading piece "+(i+1)+" of "+total+"…");
     }
-    body.chunked={total}; delete body.ciphertext;
+    body.chunked={total,bytes:raw.length}; delete body.ciphertext;
     const {message:m3,signature:s3}=await signedServerMessage("upload",0);
     body.message=m3; body.signature=s3;
   }
@@ -2719,5 +2719,5 @@ loadMarketplace().catch(reportErr);
 loadCampaigns().catch(reportErr);
 if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
 </script>
-<p style="display:none">Storage: first GB free, then $0.10 per GB per month, separate from fees and gas. Video welcome.</p></body>
+<p style="display:none">Storage: first GB free, then $0.05 per GB per month, separate from fees and gas. Video welcome.</p></body>
 </html>
