@@ -654,7 +654,7 @@ export function createRoutes({
       const h=String(b.contentHash??"").toLowerCase();
       if(!/^0x[0-9a-f]{64}$/.test(h)) throw new Error("bad contentHash");
       const i=Number(b.index), total=Number(b.total);
-      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>10000) throw new Error("bad chunk");
+      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>5000) throw new Error("bad chunk");
       let bytes; try{bytes=fromB64(b.data);}catch{bytes=new Uint8Array(0);}
       if(!bytes.length||bytes.length>12*1024*1024) throw new Error("chunk size");
       await media.put(`${mediaName(h,false)}#${i}`, bytes);
