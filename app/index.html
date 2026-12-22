@@ -1487,11 +1487,11 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   setStatus("Uploading ciphertext to the key server (plaintext never leaves this device)…");
   // Chunked upload 8MB pieces, resume by re-send, manifest commit in final /upload.
   // Order of operations unchanged: encrypt -> upload -> register -> mint -> pin.
-  if (body.ciphertext && body.ciphertext.length > 8*1024*1024) {
+  if (body.ciphertext && body.ciphertext.length > 5*1024*1024) {
     const raw = Uint8Array.from(atob(body.ciphertext), c=>c.charCodeAt(0));
-    const total = Math.ceil(raw.length/(8*1024*1024));
+    const total = Math.ceil(raw.length/(5*1024*1024));
     for(let i=0;i<total;i++){
-      const piece = raw.subarray(i*8*1024*1024,(i+1)*8*1024*1024);
+      const piece = raw.subarray(i*5*1024*1024,(i+1)*5*1024*1024);
       let bin=""; for(let j=0;j<piece.length;j+=32768) bin+=String.fromCharCode(...piece.subarray(j,j+32768));
       let cr=null,lastErr="";
       for(let attempt=0;attempt<3;attempt++){
