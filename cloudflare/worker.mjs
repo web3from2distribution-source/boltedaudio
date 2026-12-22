@@ -354,8 +354,8 @@ export function r2AsKv(bucket){return{
   return await o.text();},
  async put(key,value){await bucket.put(key,value);}
 };}
-export const STORAGE_USD_PER_GB_MONTH=0.10; // first GB free; cost ~0.015
-export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;}
+export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
+export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH; // 100GB=$4.95}
 // ---- KV ciphertext store (chunked; manifest written last) ----
 export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
 const manifestKey = (name) => `${name}#manifest`;

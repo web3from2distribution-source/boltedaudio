@@ -21,3 +21,12 @@ CREATE TABLE IF NOT EXISTS nonces (
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_nonces_expires ON nonces (expires_at);
+
+-- BAV Information Bank storage ledger (same source tracked, merged with BAV)
+CREATE TABLE IF NOT EXISTS storage_ledger (
+  wallet TEXT PRIMARY KEY, bytes_stored INTEGER NOT NULL DEFAULT 0,
+  credit_usdc INTEGER NOT NULL DEFAULT 0, last_charged INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS storage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, wallet TEXT NOT NULL, kind TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0, usdc INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
