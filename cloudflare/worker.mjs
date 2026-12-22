@@ -355,7 +355,7 @@ export function r2AsKv(bucket){return{
  async put(key,value){await bucket.put(key,value);}
 };}
 export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
-export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH; // 100GB=$4.95}
+export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;} // 100GB=$4.95
 // ---- KV ciphertext store (chunked; manifest written last) ----
 export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
 const manifestKey = (name) => `${name}#manifest`;
@@ -649,6 +649,17 @@ export function createRoutes({
       } };
     },
 
+    async uploadChunk(b) {
+      await verify(b, "upload", b.trackId ?? 0);
+      const h=String(b.contentHash??"").toLowerCase();
+      if(!/^0x[0-9a-f]{64}$/.test(h)) throw new Error("bad contentHash");
+      const i=Number(b.index), total=Number(b.total);
+      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>10000) throw new Error("bad chunk");
+      let bytes; try{bytes=fromB64(b.data);}catch{bytes=new Uint8Array(0);}
+      if(!bytes.length||bytes.length>12*1024*1024) throw new Error("chunk size");
+      await media.put(`staging/${h}#${i}`, bytes);
+      return {json:{ok:true,index:i,total}};
+    },
     async upload(b) {
       const trackId = b.trackId ?? 0;
       await verify(b, "upload", trackId);
@@ -678,6 +689,15 @@ export function createRoutes({
         return { json: { imageURI: await storeCover() } };
       }
       const contentHash = String(b.contentHash ?? "").toLowerCase();
+      if (b.chunked) {
+        const parts=[]; let totalBytes=0;
+        for(let i=0;i<Number(b.chunked.total);i++){
+          const buf=await media.get(`staging/${contentHash}#${i}`,"arrayBuffer").catch(()=>null);
+          if(!buf) throw new Error(`missing chunk ${i} — resume upload`);
+          const part=new Uint8Array(buf); parts.push(part); totalBytes+=part.length;
+        }
+        b.ciphertext=b64(concat(...parts));
+      }
       const master = await validateCipherPart(b, contentHash, "master");
       const sample = b.sample
         ? { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
