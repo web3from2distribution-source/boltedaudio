@@ -282,7 +282,7 @@
   <section id="tab-howto" class="panel">
     <div class="form">
       <h2>How to use Bolted</h2>
-      <p class="note">Gumroad, but the content is locked inside the platform. Content made here plays only here. Standard: 45-minute minimum work, price suggested at 1 penny per minute, pinned sales minimum $0.25. Fees sit on top of Polygon gas, never blended, shown exactly before you sign.</p>
+      <p class="note">Gumroad, but the content is locked inside the platform. Content made here plays only here. Standard: 45-minute minimum work, price suggested at 1 penny per minute, pinned sales minimum $0.10. Fees sit on top of Polygon gas, never blended, shown exactly before you sign.</p>
       <h3 style="margin-top:28px">1. First: your key file</h3>
       <ol>
         <li>Connect your wallet.</li>
@@ -298,7 +298,7 @@
         <li>4 Register track — free (+ gas). Registering is not minting.</li>
         <li>Hear the sample first (signature only). Then mint your first copy — creation fee $0.01 per copy plus price and gas.</li>
         <li>Sync with your library so your key file prints the line for your new copy. Download the newly printed file.</li>
-        <li>Pin it for sale from your library — pin fee $0.01, pinned price minimum $0.25, prefilled with your track price.</li>
+        <li>Pin it for sale from your library — pin fee $0.01, pinned price minimum $0.10, prefilled with your track price.</li>
         <li>Play from your library. Locked or misaligned, the player refuses. Unlock with your key file and play again.</li>
       </ol>
       <h3 style="margin-top:28px">3. Fans: sample, buy, sync, play</h3>
@@ -1186,7 +1186,7 @@ async function pinFile(tokenId, priceText) {
   requireKeyFile();
   await requireTrackNotFrozen(await registry.fileTrack(tokenId), "pinning");
   const price = ethers.parseUnits(String(priceText || "0"), 6);
-  if (price < 250000n) throw new Error("Pinned sale minimum is $0.25 — suggested price is 1 penny per minute of the work (45-minute minimum size).");
+  if (price < 100000n) throw new Error("Pinned sale minimum is $0.10 — suggested price is 1 penny per minute of the work (45-minute minimum size).");
   const pinFee = await registry.PIN_FEE();
   const receipt = await confirmAndSend({
     title: "Pin copy #" + tokenId.toString() + " onto the sales page",
@@ -1946,7 +1946,7 @@ async function libraryCard(tokenId) {
       ? `<div class="row"><button class="ghost small grow" data-act="unpin">Unpin from sales page — free (+ gas)</button></div>`
       : `<label>Pin onto sales page at price (USDC) — prefilled with your track price</label>
          <div class="row">
-           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="${ethers.formatUnits(track.price > 0n ? track.price : 250000n, 6)}" ${track.frozen ? "disabled" : ""}>
+           <input class="grow" data-field="price" type="number" min="0.01" step="0.01" value="${ethers.formatUnits(track.price > 0n ? track.price : 100000n, 6)}" ${track.frozen ? "disabled" : ""}>
            <button class="ghost small" data-act="pin" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — pinning blocked" : "Pin — 0.01 USDC + gas"}</button>
          </div>`}`;
   if (account && track.artist.toLowerCase() === account.toLowerCase()) {
@@ -2701,5 +2701,5 @@ loadMarketplace().catch(reportErr);
 loadCampaigns().catch(reportErr);
 if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
 </script>
-</body>
+<p style="display:none">Storage: first GB free, then $0.10 per GB per month, separate from fees and gas. Video welcome.</p></body>
 </html>
