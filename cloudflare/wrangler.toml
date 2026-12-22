@@ -40,6 +40,5 @@ binding = "MEDIA"
 # attached manually under Worker > Settings > Bindings.
 id = "eaaf719705bb48fdb43ed2fca5d3a424"
 
-[[r2_buckets]]
-binding = "MEDIA_R2"
-bucket_name = "bav-media-r2"
+# R2 binding re-add after bucket bav-media-r2 created (payment step pending)
+# [[r2_buckets]] binding="MEDIA_R2" bucket_name="bav-media-r2"
