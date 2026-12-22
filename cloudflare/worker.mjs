@@ -697,7 +697,7 @@ export function createRoutes({
         const head=new Uint8Array(first).subarray(0,64);
         if(!isBoltencContainer(head)) throw new Error("master is not a .boltenc v1 container");
         // manifest commit: pieces already storage, no assembly in memory
-        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
+        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
         chunkedMaster={cipher:new Uint8Array(0),ciphertextHash:String(b.ciphertextHash).toLowerCase(),
           wrapped:fromB64(b.wrappedKey),keyHash:String(b.keyHash).toLowerCase()};
       }
