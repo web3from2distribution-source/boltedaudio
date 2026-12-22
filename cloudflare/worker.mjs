@@ -692,8 +692,10 @@ export function createRoutes({
       let chunkedMaster=null;
       if (b.chunked) {
         const total=Number(b.chunked.total);
-        const first=await media.get(`${mediaName(contentHash,false)}#0`,"arrayBuffer").catch(()=>null);
-        if(!first) throw new Error("missing chunk 0 — resume upload");
+        let seen=0, first=null;
+        for(let i=0;i<total;i++){const buf=await media.get(`${mediaName(contentHash,false)}#${i}`,"arrayBuffer").catch(()=>null);
+          if(!buf) throw new Error(`missing chunk ${i} — resume upload`); if(i===0)first=buf; seen+=buf.byteLength;}
+        if(seen!==Number(b.chunked.bytes)) throw new Error("chunk bytes mismatch — resume upload");
         const head=new Uint8Array(first).subarray(0,64);
         if(!isBoltencContainer(head)) throw new Error("master is not a .boltenc v1 container");
         // manifest commit: pieces already storage, no assembly in memory
