@@ -1447,7 +1447,7 @@ async function replaceCover(track, file) {
 }
 async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
-  if (file.size > 100_000_000) throw new Error("Master file is over 100 MB — too large for the key-server upload.");
+  if (file.size > 2_000_000_000) throw new Error("Master file is over 2 GB — too large.");
   if (sampleFile && sampleFile.size > 100_000_000) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
   // The key server requires an on-chain profile before it accepts an
   // upload; create the free profile first if this wallet has none.
@@ -1485,6 +1485,24 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   const { message, signature } = await signedServerMessage("upload", 0);
   body.message = message; body.signature = signature;
   setStatus("Uploading ciphertext to the key server (plaintext never leaves this device)…");
+  // Chunked upload 8MB pieces, resume by re-send, manifest commit in final /upload.
+  // Order of operations unchanged: encrypt -> upload -> register -> mint -> pin.
+  if (body.ciphertext && body.ciphertext.length > 8*1024*1024) {
+    const raw = Uint8Array.from(atob(body.ciphertext), c=>c.charCodeAt(0));
+    const total = Math.ceil(raw.length/(8*1024*1024));
+    for(let i=0;i<total;i++){
+      const piece = raw.subarray(i*8*1024*1024,(i+1)*8*1024*1024);
+      let bin=""; for(let j=0;j<piece.length;j+=32768) bin+=String.fromCharCode(...piece.subarray(j,j+32768));
+      const {message:m2,signature:s2}=await signedServerMessage("upload",0);
+      const cr=await fetch(KEY_SERVER_URL.replace(/\/$/,"")+"/uploadChunk",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({wallet:account,trackId:0,contentHash:master.plainHash,index:i,total,data:btoa(bin),message:m2,signature:s2})});
+      if(!cr.ok) throw new Error("chunk "+i+" failed — retry resumes: "+(await cr.text()));
+      setStatus("Uploading piece "+(i+1)+" of "+total+"…");
+    }
+    body.chunked={total}; delete body.ciphertext;
+    const {message:m3,signature:s3}=await signedServerMessage("upload",0);
+    body.message=m3; body.signature=s3;
+  }
   const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
