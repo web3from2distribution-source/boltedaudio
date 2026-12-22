@@ -1493,9 +1493,9 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
     for(let i=0;i<total;i++){
       const piece = raw.subarray(i*16*1024*1024,(i+1)*16*1024*1024);
       let bin=""; for(let j=0;j<piece.length;j+=32768) bin+=String.fromCharCode(...piece.subarray(j,j+32768));
-      const {message:m2,signature:s2}=await signedServerMessage("upload",0);
       let cr=null,lastErr="";
       for(let attempt=0;attempt<3;attempt++){
+        const {message:m2,signature:s2}=await signedServerMessage("upload",0);
         try{ cr=await fetch(KEY_SERVER_URL.replace(/\/$/,"")+"/uploadChunk",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({wallet:account,trackId:0,contentHash:master.plainHash,index:i,total,data:btoa(bin),message:m2,signature:s2})});
         if(cr.ok) break; lastErr=await cr.text(); }catch(e){ lastErr=e.message; }
