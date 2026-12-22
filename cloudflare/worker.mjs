@@ -657,7 +657,7 @@ export function createRoutes({
       if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>10000) throw new Error("bad chunk");
       let bytes; try{bytes=fromB64(b.data);}catch{bytes=new Uint8Array(0);}
       if(!bytes.length||bytes.length>12*1024*1024) throw new Error("chunk size");
-      await media.put(`staging/${h}#${i}`, bytes);
+      await media.put(`${mediaName(h,false)}#${i}`, bytes);
       return {json:{ok:true,index:i,total}};
     },
     async upload(b) {
@@ -689,16 +689,19 @@ export function createRoutes({
         return { json: { imageURI: await storeCover() } };
       }
       const contentHash = String(b.contentHash ?? "").toLowerCase();
+      let chunkedMaster=null;
       if (b.chunked) {
-        const parts=[]; let totalBytes=0;
-        for(let i=0;i<Number(b.chunked.total);i++){
-          const buf=await media.get(`staging/${contentHash}#${i}`,"arrayBuffer").catch(()=>null);
-          if(!buf) throw new Error(`missing chunk ${i} — resume upload`);
-          const part=new Uint8Array(buf); parts.push(part); totalBytes+=part.length;
-        }
-        b.ciphertext=b64(concat(...parts));
+        const total=Number(b.chunked.total);
+        const first=await media.get(`${mediaName(contentHash,false)}#0`,"arrayBuffer").catch(()=>null);
+        if(!first) throw new Error("missing chunk 0 — resume upload");
+        const head=new Uint8Array(first).subarray(0,64);
+        if(!isBoltencContainer(head)) throw new Error("master is not a .boltenc v1 container");
+        // manifest commit: pieces already storage, no assembly in memory
+        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
+        chunkedMaster={cipher:new Uint8Array(0),ciphertextHash:String(b.ciphertextHash).toLowerCase(),
+          wrapped:fromB64(b.wrappedKey),keyHash:String(b.keyHash).toLowerCase()};
       }
-      const master = await validateCipherPart(b, contentHash, "master");
+      const master = chunkedMaster ?? await validateCipherPart(b, contentHash, "master");
       const sample = b.sample
         ? { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
             sampleHash: String(b.sample.sampleHash).toLowerCase() }
@@ -724,8 +727,7 @@ export function createRoutes({
         // commit point. If the insert races a duplicate, the existing
         // record wins (key never rotates — copies already sold must stay
         // decryptable).
-        await kvPutCipher(media, mediaName(contentHash, false),
-          master.cipher, master.ciphertextHash, mediaChunkBytes);
+        if(!chunkedMaster) await kvPutCipher(media, mediaName(contentHash, false), master.cipher, master.ciphertextHash, mediaChunkBytes);
         const mediaURI = `${base}/media/${mediaName(contentHash, false)}`;
         await db.prepare(
           `INSERT OR IGNORE INTO records
