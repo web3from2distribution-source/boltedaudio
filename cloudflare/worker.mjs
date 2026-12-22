@@ -649,16 +649,16 @@ export function createRoutes({
       } };
     },
 
-    async uploadChunk(b) {
+    async uploadChunk(b, raw) {
       await verify(b, "upload", b.trackId ?? 0);
       const h=String(b.contentHash??"").toLowerCase();
       if(!/^0x[0-9a-f]{64}$/.test(h)) throw new Error("bad contentHash");
       const i=Number(b.index), total=Number(b.total);
       if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>5000) throw new Error("bad chunk");
-      let bytes; try{bytes=fromB64(b.data);}catch{bytes=new Uint8Array(0);}
+      let bytes; try{bytes=raw?new Uint8Array(raw):fromB64(b.data);}catch{bytes=new Uint8Array(0);}
       if(!bytes.length||bytes.length>20*1024*1024) throw new Error("chunk size");
-      await media.put(`${mediaName(h,false)}#${i}`, bytes);
-      return {json:{ok:true,index:i,total}};
+      await media.put(`${mediaName(h,false)}#${i}`, bytes); await media.put(`${mediaName(h,false)}.bak#${i}`, bytes);
+      return {json:{ok:true,index:i,total,backup:true}};
     },
     async upload(b) {
       const trackId = b.trackId ?? 0;
@@ -702,7 +702,7 @@ export function createRoutes({
         if(!_uw||_uw.length!==32||!eq(sha256Hex(_uw),b.keyHash)) throw new Error("wrappedKey does not match keyHash");
         _uw.fill(0);
         // manifest commit: pieces already storage, no assembly in memory
-        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
+        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash})); await media.put(`${mediaName(contentHash,false)}.bak#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
         chunkedMaster={cipher:new Uint8Array(0),ciphertextHash:String(b.ciphertextHash).toLowerCase(),
           wrapped:fromB64(b.wrappedKey),keyHash:String(b.keyHash).toLowerCase()};
       }
@@ -909,7 +909,7 @@ export default {
   async fetch(request, env) {
     const cors = {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Headers": "Content-Type, X-BAV-Wallet, X-BAV-Track-Id, X-BAV-Content-Hash, X-BAV-Index, X-BAV-Total, X-BAV-Message, X-BAV-Signature",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
     };
     const end = (code, body, type = "text/plain", extraHeaders = {}) =>
@@ -949,8 +949,8 @@ export default {
           name === "media" || name === "cover" || name === "serverKey" ||
           name === "entryConfig")
         return end(404, "not found");
-      const body = await request.json();
-      const out = await routes[name](body);
+      const isRawChunk = name === "uploadChunk" && (request.headers.get("content-type") || "").includes("application/octet-stream"); const hdr = (n) => request.headers.get(n) || ""; let rawMsg = hdr("x-bav-message"); try { rawMsg = decodeURIComponent(rawMsg); } catch {} const body = isRawChunk ? { wallet: hdr("x-bav-wallet"), trackId: hdr("x-bav-track-id"), contentHash: hdr("x-bav-content-hash"), index: hdr("x-bav-index"), total: hdr("x-bav-total"), message: rawMsg, signature: hdr("x-bav-signature") } : await request.json(); const out = await routes[name](body, isRawChunk ? await request.arrayBuffer() : undefined);
+      // raw octet-stream chunk dispatched above; JSON routes unchanged
       return out.json
         ? end(200, JSON.stringify(out.json), "application/json")
         : end(200, out.raw, out.type, out.headers);
