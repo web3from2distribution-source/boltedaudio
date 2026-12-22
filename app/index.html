@@ -108,6 +108,7 @@
     <button data-tab="library">My library &amp; player</button>
     <button data-tab="create">Sell your music</button>
     <button data-tab="campaigns">Commission campaigns</button>
+    <button data-tab="howto">How to use</button>
   </nav>
   <div id="nextStep" class="nextStep" hidden></div>
 
@@ -276,6 +277,49 @@
     unpinning, later sales earn you nothing. You cannot earn on your own purchase, and a
     seller cannot affiliate their own campaign.</p>
     <div id="campaignGrid" class="grid"></div>
+  </section>
+
+  <section id="tab-howto" class="panel">
+    <div class="form">
+      <h2>How to use Bolted</h2>
+      <p class="note">Gumroad, but the content is locked inside the platform. Content made here plays only here. Standard: 45-minute minimum work, price suggested at 1 penny per minute, pinned sales minimum $0.25. Fees sit on top of Polygon gas, never blended, shown exactly before you sign.</p>
+      <h3>First: your key file</h3>
+      <ol>
+        <li>Connect your wallet.</li>
+        <li>Generate your .bolt key file and download it. Guard it like a house key — it contains your content seed. Never share or upload it anywhere else.</li>
+        <li>Upload the key file in My library &amp; player. One file for your whole library: one WOTS signature line per copy you own.</li>
+        <li>You sync it yourself — nothing auto-syncs. Sync before you play a newly acquired copy: receive it, sync it, play it.</li>
+      </ol>
+      <h3>Artists: register, mint, pin</h3>
+      <ol>
+        <li>Sell your music: 1 Cover image — upload the file (square preview is exactly what buyers see), or paste a link that loads.</li>
+        <li>2 Full track — your master file, 45 minutes minimum. It is encrypted in this app before upload; the key server only ever receives ciphertext.</li>
+        <li>3 Preview clip fans hear. Title — artist, 200 characters max. Price suggested at 1 penny per minute.</li>
+        <li>4 Register track — free (+ gas). Registering is not minting.</li>
+        <li>Hear the sample first (signature only). Then mint your first copy — creation fee $0.01 per copy plus price and gas.</li>
+        <li>Sync with your library so your key file prints the line for your new copy. Download the newly printed file.</li>
+        <li>Pin it for sale from your library — pin fee $0.01, pinned price minimum $0.25, prefilled with your track price.</li>
+        <li>Play from your library. Locked or misaligned, the player refuses. Unlock with your key file and play again.</li>
+      </ol>
+      <h3>Fans: sample, buy, sync, play</h3>
+      <ol>
+        <li>Hear a sample — $0.01 to the artist once per wallet per track.</li>
+        <li>Buy a pinned copy or mint from the artist. Price + fee split + gas shown exactly.</li>
+        <li>Sync your key file in your library so your line anchors for the new copy.</li>
+        <li>Play. Content decrypts in memory only — no download, no plain URL.</li>
+      </ol>
+      <h3>Sending and gifting</h3>
+      <ol>
+        <li>Send from your library. You present your key file line matching the copy — proof you hold the aligned copy.</li>
+        <li>Send fee $0.02 total ($0.01 artist / $0.01 treasury; $0.01 only if you are the artist). Batch send $0.02 flat up to 100.</li>
+        <li>Your line does not travel. On transfer the copy's pattern zeroes; the recipient syncs and anchors their own line, then plays.</li>
+        <li>Entry keys are invite-gifted: to invite someone, buy another key copy and gift it. Gifting your only key locks you out.</li>
+      </ol>
+      <h3>Fees, exact</h3>
+      <p class="note">Mint $0.01/copy · Sample $0.01 once · Send $0.02 split ($0.01 artist-sent) · Batch $0.02 flat to 100 · Pin $0.01 · Unpin free · Buy pinned: price + $0.02 split (+$0.01 from artist). Polygon gas always separate.</p>
+      <h3>If something refuses</h3>
+      <p class="note">Read the plain reason. Not owner, no key line, unanchored, still syncing, not unlocked — each says its fix. Sync, wait a minute for chain state, unlock, retry. Never regenerate a key file blindly: a new seed replaces your identity and needs re-anchoring.</p>
+    </div>
   </section>
 
   <div id="status" class="status" role="status" aria-live="polite"></div>
