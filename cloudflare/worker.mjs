@@ -346,6 +346,16 @@ export function createChain({ rpcUrl, registry, fetchFn = fetch }) {
   };
 }
 
+// R2 adapter: presents KV get/put interface over R2 bucket (video-sized ciphertext).
+export function r2AsKv(bucket){return{
+ async get(key,type){const o=await bucket.get(key);if(!o)return null;
+  if(type==="json")return JSON.parse(await o.text());
+  if(type==="arrayBuffer")return await o.arrayBuffer();
+  return await o.text();},
+ async put(key,value){await bucket.put(key,value);}
+};}
+export const STORAGE_USD_PER_GB_MONTH=0.10; // first GB free; cost ~0.015
+export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;}
 // ---- KV ciphertext store (chunked; manifest written last) ----
 export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
 const manifestKey = (name) => `${name}#manifest`;
@@ -885,11 +895,11 @@ export default {
       const routes = createRoutes({
         bav: createChain({ rpcUrl: env.RPC_URL, registry: env.BAV_ADDRESS }),
         registry: env.BAV_ADDRESS,
-        db: env.DB, media: env.MEDIA,
+        db: env.DB, media: env.MEDIA_R2 ? r2AsKv(env.MEDIA_R2) : env.MEDIA,
         publicBaseUrl: env.PUBLIC_BASE_URL || url.origin,
         sessionSecret: env.SESSION_SECRET,
         sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS || 600),
-        maxUploadBytes: Number(env.MAX_UPLOAD_BYTES || 100e6),
+        maxUploadBytes: Number(env.MAX_UPLOAD_BYTES || 2e9),
         serverKeyJson: env.SERVER_KEY_JSON,
         pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud",
         entryTrackId: env.ENTRY_TRACK_ID || 0,

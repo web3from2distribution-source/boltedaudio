@@ -2,14 +2,16 @@ name = "bav-key-server"
 main = "worker.mjs"
 compatibility_date = "2026-12-01"
 # Standard runtime only: no nodejs_compat flag needed (@noble + WebCrypto).
-# No R2: operator declined the R2 subscription/payment method. Ciphertext
-# lives chunked in Workers KV (binding MEDIA), records/wrapped keys in D1.
+# R2 enabled 2026-12-21 for video: bucket bav-media-r2 (create in dashboard
+# R2 > Create bucket, payment method required by Cloudflare). Worker prefers
+# MEDIA_R2, falls back to KV MEDIA until bucket exists. Storage charge:
+# first GB free, then $0.10/GB/month (cost ~$0.015), separate line.
 
 [vars]
 RPC_URL = "https://polygon-bor-rpc.publicnode.com"
 BAV_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd"
 SESSION_TTL_SECONDS = "600"
-MAX_UPLOAD_BYTES = "70000000"
+MAX_UPLOAD_BYTES = "2000000000"
 # Entry gate (BAV app only; dbprecept.us stays open). ENTRY_TRACK_ID = "0"
 # means not yet activated: deploy-safe before the 45-minute entry work is
 # registered. After registering it and minting the first key copies from
@@ -37,3 +39,7 @@ binding = "MEDIA"
 # before Git-integration/wrangler deploy. Dashboard binding can also be
 # attached manually under Worker > Settings > Bindings.
 id = "eaaf719705bb48fdb43ed2fca5d3a424"
+
+[[r2_buckets]]
+binding = "MEDIA_R2"
+bucket_name = "bav-media-r2"
