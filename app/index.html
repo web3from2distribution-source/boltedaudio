@@ -1487,16 +1487,21 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   setStatus("Uploading ciphertext to the key server (plaintext never leaves this device)…");
   // Chunked upload 8MB pieces, resume by re-send, manifest commit in final /upload.
   // Order of operations unchanged: encrypt -> upload -> register -> mint -> pin.
-  if (body.ciphertext && body.ciphertext.length > 8*1024*1024) {
+  if (body.ciphertext && body.ciphertext.length > 16*1024*1024) {
     const raw = Uint8Array.from(atob(body.ciphertext), c=>c.charCodeAt(0));
-    const total = Math.ceil(raw.length/(8*1024*1024));
+    const total = Math.ceil(raw.length/(16*1024*1024));
     for(let i=0;i<total;i++){
-      const piece = raw.subarray(i*8*1024*1024,(i+1)*8*1024*1024);
+      const piece = raw.subarray(i*16*1024*1024,(i+1)*16*1024*1024);
       let bin=""; for(let j=0;j<piece.length;j+=32768) bin+=String.fromCharCode(...piece.subarray(j,j+32768));
       const {message:m2,signature:s2}=await signedServerMessage("upload",0);
-      const cr=await fetch(KEY_SERVER_URL.replace(/\/$/,"")+"/uploadChunk",{method:"POST",headers:{"Content-Type":"application/json"},
+      let cr=null,lastErr="";
+      for(let attempt=0;attempt<3;attempt++){
+        try{ cr=await fetch(KEY_SERVER_URL.replace(/\/$/,"")+"/uploadChunk",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({wallet:account,trackId:0,contentHash:master.plainHash,index:i,total,data:btoa(bin),message:m2,signature:s2})});
-      if(!cr.ok) throw new Error("chunk "+i+" failed — retry resumes: "+(await cr.text()));
+        if(cr.ok) break; lastErr=await cr.text(); }catch(e){ lastErr=e.message; }
+        await new Promise(r=>setTimeout(r,2000*(attempt+1)));
+      }
+      if(!cr||!cr.ok) throw new Error("chunk "+i+" failed — retry resumes: "+lastErr);
       setStatus("Uploading piece "+(i+1)+" of "+total+" — sign each signature when MetaMask asks. If you don't pay attention you will miss a signature and have to sign it again.");
     }
     body.chunked={total,bytes:raw.length}; delete body.ciphertext;
