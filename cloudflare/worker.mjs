@@ -698,6 +698,9 @@ export function createRoutes({
         if(seen!==Number(b.chunked.bytes)) throw new Error("chunk bytes mismatch — resume upload");
         const head=new Uint8Array(first).subarray(0,64);
         if(!isBoltencContainer(head)) throw new Error("master is not a .boltenc v1 container");
+        const _uw=await unwrapTrackKey(serverKeypair,fromB64(b.wrappedKey),contentHash,false).catch(()=>null);
+        if(!_uw||_uw.length!==32||!eq(sha256Hex(_uw),b.keyHash)) throw new Error("wrappedKey does not match keyHash");
+        _uw.fill(0);
         // manifest commit: pieces already storage, no assembly in memory
         await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
         chunkedMaster={cipher:new Uint8Array(0),ciphertextHash:String(b.ciphertextHash).toLowerCase(),
