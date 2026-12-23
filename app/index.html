@@ -1042,17 +1042,11 @@ async function trackCard(track) {
     <div class="row">
       <button class="ghost small" data-act="sample" ${track.frozen ? "disabled" : ""}>Hear sample</button>
       <button class="accent small grow" data-act="mint" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — minting blocked" : (isEntryTrack(track.trackId) ? "Mint key copy to gift" : "Mint 1 copy")}</button>
-    </div>
-    <div class="row">
-      <input type="number" min="10" max="100" value="10" aria-label="Batch quantity (10 to 100)" style="max-width:110px" ${track.frozen ? "disabled" : ""}>
-      <button class="ghost small grow" data-act="batch" ${track.frozen ? "disabled" : ""}>Mint batch (10–100)</button>
+    
     </div>`;
   el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
   el.querySelector('[data-act="mint"]').onclick = () => mintCopy(track.trackId).catch(reportErr);
-  el.querySelector('[data-act="batch"]').onclick = () => {
-    const qty = Number(el.querySelector("input").value);
-    mintBatch(track.trackId, qty).catch(reportErr);
-  };
+  
   return el;
 }
 
