@@ -142,7 +142,7 @@ compatibility to preserve).
 offset  size  field
 0       4     magic "BOLT" (0x42 0x4F 0x4C 0x54)
 4       1     version = 2
-5       1     reserved = 0
+5       1     sizing flag = 1 (0 = legacy equal-plaintext pieces)
 6       2     header length, uint16 big-endian = 64
 8       12    base IV (random)
 20      4     piecePlainBytes, uint32 BE = 5242880 (5 MiB)
@@ -153,7 +153,15 @@ offset  size  field
 ```
 
 Piece 0 on the wire/in storage is `header ‖ cipher0`; later pieces are
-cipher only. Total overhead: `64 + 16 × totalPieces` bytes. The player
+cipher only. R2 multipart requires every non-trailing part to have the
+same length (error 10048), so sizing 1 shortens piece 0's plaintext by
+the 64-byte header (`piecePlainBytes − 64`); every non-trailing part is
+then exactly `piecePlainBytes + 16` bytes, and
+`totalPieces = 1` for `plainBytes ≤ piecePlainBytes − 64`, else
+`1 + ceil((plainBytes − (piecePlainBytes − 64)) / piecePlainBytes)`.
+Sizing 0 (legacy, equal plaintext pieces) remains readable but cannot
+complete R2 multipart at 3+ pieces. Total overhead:
+`64 + 16 × totalPieces` bytes. The player
 streams the response, decrypts piece by piece into Blob parts, hashes
 plaintext incrementally, and MUST verify
 `SHA-256(plaintext) == contentHash` before playing. Any GCM tag failure

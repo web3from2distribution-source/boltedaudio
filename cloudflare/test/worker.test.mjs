@@ -11,7 +11,8 @@ import * as nodeServer from "../../bav-key-server.mjs";
 import worker, {
   createRoutes, unlockChallenge, wrapTrackKey, unwrapTrackKey,
   parseServerKeypair, sha256Hex, recoverSigner, WRAPPED_KEY_BYTES,
-  r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header, createChain
+  r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header, createChain,
+  streamTotalPieces, streamPiecePlainBytes, streamPieceWireBytes
 } from "../worker.mjs";
 const readStream = async (stream) =>
   Buffer.from(await new Response(stream).arrayBuffer());
@@ -482,6 +483,28 @@ await rejects("media rejects non-hash name", () =>
     entryJson.entryTrackId === 7);
 }
 
+// ---- R2 multipart part sizing: non-trailing parts equal (10048) ----
+{
+  const P = STREAM_PIECE_PLAIN_BYTES;
+  const sizes = (plain) => Array.from(
+    { length: streamTotalPieces(plain) },
+    (_, i) => streamPieceWireBytes(plain, streamTotalPieces(plain), i));
+  for (const plain of [1, P - 64, P - 63, P, 2 * P - 64, 2 * P - 63,
+      3 * P, 319 * P + 12345, 2_000_000_000]) {
+    const s = sizes(plain);
+    ok(`part sizing plain=${plain} pieces=${s.length} non-trailing equal`,
+      s.slice(0, -1).every(x => x === P + 16) &&
+      s.reduce((a, b) => a + b, 0) === 64 + plain + 16 * s.length &&
+      Array.from({ length: s.length },
+        (_, i) => streamPiecePlainBytes(plain, i))
+        .reduce((a, b) => a + b, 0) === plain);
+  }
+  const s320 = sizes(319 * P + 12345);
+  ok("320-piece upload: parts 1-319 identical, trailing short",
+    s320.length === 320 && s320[0] === P + 16 && s320[318] === P + 16 &&
+    s320[319] === 12409 + 16);
+}
+
 // ---- Streaming v2 + R2 multipart double-back + legacy KV fallback ----
 function mockR2() {
   const objs = new Map(), uploads = new Map();
@@ -525,6 +548,15 @@ function mockR2() {
         },
         async complete(parts) {
           const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+          // Real R2: non-trailing parts must all have the same length
+          // (and be >= 5 MiB) — error 10048 otherwise. The old mock
+          // skipped this, which is how the header-inflated part 1
+          // shipped and failed only on a real 320-piece upload.
+          const sizes = ordered.map(x => up.parts.get(x.partNumber).length);
+          for (let i = 0; i < sizes.length - 1; i++)
+            assert(sizes[i] === sizes[0] && sizes[i] >= 5 * 1024 * 1024,
+              "completeMultipartUpload: All non-trailing parts must " +
+              "have the same length. (10048)");
           objs.set(k, Buffer.concat(ordered.map(x => up.parts.get(x.partNumber))));
           uploads.delete(uploadId);
           return { key: k };
@@ -566,7 +598,7 @@ function mockR2() {
   const trackKey = crypto.randomBytes(32);
   const baseIv = crypto.randomBytes(12);
   const header = Buffer.alloc(64);
-  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0);
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 1, 0, 64], 0);
   baseIv.copy(header, 8);
   header.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
   header.writeUInt32BE(totalPieces, 24);
@@ -575,8 +607,10 @@ function mockR2() {
   const cipherHash = crypto.createHash("sha256").update(header);
   const parts = [], bakParts = [];
   for (let i = 0; i < totalPieces; i++) {
-    const slice = plain.subarray(i * STREAM_PIECE_PLAIN_BYTES,
-      (i + 1) * STREAM_PIECE_PLAIN_BYTES);
+    const start = i === 0 ? 0
+      : (STREAM_PIECE_PLAIN_BYTES - 64) + (i - 1) * STREAM_PIECE_PLAIN_BYTES;
+    const slice = plain.subarray(start,
+      start + streamPiecePlainBytes(plain.length, i));
     const nonce = Buffer.from(baseIv);
     nonce.writeUInt32BE((nonce.readUInt32BE(8) ^ i) >>> 0, 8);
     const aad = Buffer.alloc(73);
@@ -639,8 +673,7 @@ function mockR2() {
     const out = [];
     let off = 64;
     for (let i = 0; i < totalPieces; i++) {
-      const plainLen = Math.min(STREAM_PIECE_PLAIN_BYTES,
-        plain.length - i * STREAM_PIECE_PLAIN_BYTES);
+      const plainLen = streamPiecePlainBytes(plain.length, i);
       const body = servedBytes.subarray(off, off + plainLen + 16);
       off += plainLen + 16;
       const nonce = Buffer.from(hdr.subarray(8, 20));
@@ -686,12 +719,12 @@ function mockR2() {
   const uploadsAfterFirst = r2.uploads.size;
   // Store piece 1, then simulate the dropped-fetch stop.
   const header = Buffer.alloc(64);
-  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0);
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 1, 0, 64], 0);
   header.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
   header.writeUInt32BE(2, 24);
   header.writeBigUInt64BE(BigInt(plain.length), 28);
   const wire0 = Buffer.concat([header,
-    Buffer.alloc(STREAM_PIECE_PLAIN_BYTES + 16, 3)]);
+    Buffer.alloc(STREAM_PIECE_PLAIN_BYTES - 64 + 16, 3)]);
   const piece1 = await routes3.uploadChunk({
     wallet: artist.address, contentHash: hash, role: "master",
     index: 0, total: 2, uploadSession: s1.json.master.sessionToken

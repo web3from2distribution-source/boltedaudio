@@ -1544,6 +1544,19 @@ async function hybridWrapTrackKey(serverPublicKey, trackKey, labelHash, role) {
    slice before upload. One wallet signature opens the upload session
    (master + sample); pieces carry the HMAC session token only. */
 const STREAM_PIECE_BYTES = 5 * 1024 * 1024;
+/* R2 multipart: all non-trailing parts must have the same length
+   (error 10048). Piece 0 carries the 64-byte header, so its plaintext
+   is shortened by 64 (header sizing flag byte 5 = 1) and every
+   non-trailing part is exactly STREAM_PIECE_BYTES + 16. */
+const streamTotalPieces = (plainBytes) =>
+  plainBytes <= STREAM_PIECE_BYTES - 64 ? 1
+    : 1 + Math.ceil((plainBytes - (STREAM_PIECE_BYTES - 64)) /
+        STREAM_PIECE_BYTES);
+const streamPieceStart = (i) => i === 0 ? 0
+  : (STREAM_PIECE_BYTES - 64) + (i - 1) * STREAM_PIECE_BYTES;
+const streamPiecePlainLen = (plainBytes, i) => Math.min(
+  i === 0 ? STREAM_PIECE_BYTES - 64 : STREAM_PIECE_BYTES,
+  plainBytes - streamPieceStart(i));
 const MAX_MASTER_BYTES = 2_000_000_000;
 const MAX_SAMPLE_BYTES = 100_000_000;
 const hexOf = (bytes) => "0x" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1562,7 +1575,7 @@ async function hashFileStreaming(file, label) {
 }
 function v2Header(baseIv, plainBytes, totalPieces) {
   const header = new Uint8Array(64);
-  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0); // "BOLT" v2, headerLen 64 BE
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 1, 0, 64], 0); // "BOLT" v2, sizing 1, headerLen 64 BE
   header.set(baseIv, 8);
   const dv = new DataView(header.buffer);
   dv.setUint32(20, STREAM_PIECE_BYTES);
@@ -1600,7 +1613,7 @@ function clearUploadResume(cacheKey) {
   uploadSessionCache.delete(cacheKey);
 }
 async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHash, session, cacheKey) {
-  const totalPieces = Math.ceil(file.size / STREAM_PIECE_BYTES);
+  const totalPieces = streamTotalPieces(file.size);
   if (session.alreadyStored)
     return { plainHash, part: { chunked: { version: 2, alreadyStored: true },
       uploadSession: session.sessionToken } };
@@ -1636,7 +1649,8 @@ async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHa
     let containerBytes = header.length;
     for (let i = 0; i < totalPieces; i++) {
       const plain = new Uint8Array(await file.slice(
-        i * STREAM_PIECE_BYTES, (i + 1) * STREAM_PIECE_BYTES).arrayBuffer());
+        streamPieceStart(i),
+        streamPieceStart(i) + streamPiecePlainLen(file.size, i)).arrayBuffer());
       const nonce = v2Nonce(baseIv, i), aad = v2Aad(header, i, totalPieces);
       const cipher = new Uint8Array(await crypto.subtle.encrypt(
         { name: "AES-GCM", iv: nonce, additionalData: aad }, aesKey, plain));
@@ -1859,9 +1873,9 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ wallet: account, trackId: 0, contentHash: masterHash,
             master: { plainBytes: file.size,
-              totalPieces: Math.ceil(file.size / STREAM_PIECE_BYTES) },
+              totalPieces: streamTotalPieces(file.size) },
             sample: sampleFile ? { plainBytes: sampleFile.size, sampleHash,
-              totalPieces: Math.ceil(sampleFile.size / STREAM_PIECE_BYTES) } : null,
+              totalPieces: streamTotalPieces(sampleFile.size) } : null,
             entryWots: entryWotsPayload(), message, signature })
         });
         if (r.ok) sr = r;
@@ -2185,7 +2199,8 @@ async function playEncrypted(released, fallbackUri, mediaType, label, expectedHa
   }
   const magic = await take(8);
   if (!magic || magic[0] !== 0x42 || magic[1] !== 0x4f ||
-      magic[2] !== 0x4c || magic[3] !== 0x54 || magic[5] !== 0)
+      magic[2] !== 0x4c || magic[3] !== 0x54 ||
+      (magic[4] === 2 ? (magic[5] !== 0 && magic[5] !== 1) : magic[5] !== 0))
     throw new Error("not a .boltenc container — refusing to play.");
   const headerLen = (magic[6] << 8) | magic[7];
   const restHeader = await take(headerLen - 8);
@@ -2197,15 +2212,18 @@ async function playEncrypted(released, fallbackUri, mediaType, label, expectedHa
     const dv = new DataView(header.buffer);
     const pieceBytes = dv.getUint32(20), totalPieces = dv.getUint32(24);
     const plainBytes = Number(dv.getBigUint64(28));
+    const sizing = header[5];
     if (pieceBytes !== STREAM_PIECE_BYTES || totalPieces < 1 ||
         plainBytes < 1 || plainBytes > MAX_MASTER_BYTES ||
-        totalPieces !== Math.ceil(plainBytes / pieceBytes))
+        totalPieces !== (sizing === 1 ? streamTotalPieces(plainBytes)
+          : Math.ceil(plainBytes / pieceBytes)))
       throw new Error("unsupported .boltenc v2 header — refusing to play.");
     const { sha256 } = await loadWrapLibs();
     const plainHash = sha256.create();
     const baseIv = header.subarray(8, 20);
     for (let i = 0; i < totalPieces; i++) {
-      const plainLen = Math.min(pieceBytes, plainBytes - i * pieceBytes);
+      const plainLen = sizing === 1 ? streamPiecePlainLen(plainBytes, i)
+        : Math.min(pieceBytes, plainBytes - i * pieceBytes);
       const cipher = await take(plainLen + 16);
       if (!cipher) throw new Error("truncated .boltenc stream — refusing to play.");
       const plain = await crypto.subtle.decrypt(

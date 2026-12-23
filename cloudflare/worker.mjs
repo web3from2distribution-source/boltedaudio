@@ -99,30 +99,53 @@ const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
 // Piece i nonce = baseIV with last u32 XOR i; AAD = header || u32BE(i)
 // || u32BE(totalPieces) || finalFlag(0|1). Piece 0 on the wire/storage
 // is header || cipher0; later pieces are cipher only (plain+16 tag).
+// R2 multipart requires every non-trailing part to have the SAME length
+// (error 10048 otherwise), so sizing flag header[5]=1 shortens piece 0's
+// plaintext by the 64-byte header: every non-trailing part is then
+// piecePlainBytes+16. Flag 0 is the legacy equal-plaintext sizing
+// (readable, but its part 1 was 64 bytes longer and R2 refused to
+// complete any upload of 3+ pieces).
 export function isBoltencContainer(buf) {
   return buf instanceof Uint8Array && buf.length >= BOLTENC_HEADER_LEN + 16 &&
-    dec.decode(buf.subarray(0, 4)) === "BOLT" && buf[5] === 0 &&
-    ((buf[4] === 1 && ((buf[6] << 8) | buf[7]) === BOLTENC_HEADER_LEN) ||
-     (buf[4] === 2 && ((buf[6] << 8) | buf[7]) === BOLTENC_V2_HEADER_LEN));
+    dec.decode(buf.subarray(0, 4)) === "BOLT" &&
+    ((buf[4] === 1 && buf[5] === 0 && ((buf[6] << 8) | buf[7]) === BOLTENC_HEADER_LEN) ||
+     (buf[4] === 2 && (buf[5] === 0 || buf[5] === 1) &&
+      ((buf[6] << 8) | buf[7]) === BOLTENC_V2_HEADER_LEN));
 }
 const u32be = (b, o) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+export const streamTotalPieces = (plainBytes) =>
+  plainBytes <= STREAM_PIECE_PLAIN_BYTES - BOLTENC_V2_HEADER_LEN ? 1
+    : 1 + Math.ceil((plainBytes -
+        (STREAM_PIECE_PLAIN_BYTES - BOLTENC_V2_HEADER_LEN)) /
+        STREAM_PIECE_PLAIN_BYTES);
+export const streamPiecePlainBytes = (plainBytes, i) => i === 0
+  ? Math.min(STREAM_PIECE_PLAIN_BYTES - BOLTENC_V2_HEADER_LEN, plainBytes)
+  : Math.min(STREAM_PIECE_PLAIN_BYTES, plainBytes -
+      (STREAM_PIECE_PLAIN_BYTES - BOLTENC_V2_HEADER_LEN) -
+      (i - 1) * STREAM_PIECE_PLAIN_BYTES);
 export function parseBoltencV2Header(buf) {
   if (!(buf instanceof Uint8Array) || buf.length < BOLTENC_V2_HEADER_LEN ||
-      dec.decode(buf.subarray(0, 4)) !== "BOLT" || buf[4] !== 2 || buf[5] !== 0 ||
+      dec.decode(buf.subarray(0, 4)) !== "BOLT" || buf[4] !== 2 ||
+      (buf[5] !== 0 && buf[5] !== 1) ||
       ((buf[6] << 8) | buf[7]) !== BOLTENC_V2_HEADER_LEN)
     return null;
   const piecePlainBytes = u32be(buf, 20), totalPieces = u32be(buf, 24);
   const plainBytes = Number((BigInt(u32be(buf, 28)) << 32n) | BigInt(u32be(buf, 32)));
+  const sizing = buf[5];
+  const wantTotal = sizing === 1 ? streamTotalPieces(plainBytes)
+    : Math.ceil(plainBytes / piecePlainBytes);
   if (piecePlainBytes !== STREAM_PIECE_PLAIN_BYTES || totalPieces < 1 ||
       !Number.isSafeInteger(plainBytes) || plainBytes < 1 ||
-      totalPieces !== Math.ceil(plainBytes / piecePlainBytes))
+      totalPieces !== wantTotal)
     return null;
-  return { piecePlainBytes, totalPieces, plainBytes,
+  return { piecePlainBytes, totalPieces, plainBytes, sizing,
     containerBytes: BOLTENC_V2_HEADER_LEN + plainBytes + 16 * totalPieces };
 }
+// New uploads only (sizing 1): every non-trailing part is exactly
+// STREAM_PIECE_PLAIN_BYTES + 16, satisfying R2 multipart.
 export const streamPieceWireBytes = (plainBytes, totalPieces, i) =>
-  Math.min(STREAM_PIECE_PLAIN_BYTES, plainBytes - i * STREAM_PIECE_PLAIN_BYTES) +
-  16 + (i === 0 ? BOLTENC_V2_HEADER_LEN : 0);
+  streamPiecePlainBytes(plainBytes, i) + 16 +
+  (i === 0 ? BOLTENC_V2_HEADER_LEN : 0);
 
 // ---- ML-KEM-768 + X25519 hybrid wrap (identical bytes to Node server) ----
 export const keyWrapLabel = (contentHash, sample) =>
@@ -753,7 +776,7 @@ export function createRoutes({
     const cap = role === "sample" ? MAX_SAMPLE_BYTES : maxUploadBytes;
     if (!Number.isSafeInteger(plainBytes) || plainBytes < 1 || plainBytes > cap)
       throw new Error(`${role} is over ${Math.floor(cap / 1e6)} MB (upload limit)`);
-    if (totalPieces !== Math.ceil(plainBytes / STREAM_PIECE_PLAIN_BYTES))
+    if (totalPieces !== streamTotalPieces(plainBytes))
       throw new Error("bad piece count");
     return { plainBytes, totalPieces };
   }
@@ -796,7 +819,10 @@ export function createRoutes({
           UPLOAD_SESSION_TTL) };
     }
     const prior = await readUploadState(contentHash, role);
-    const reusable = prior && eq(prior.wallet ?? "", wallet) &&
+    // sizing: legacy (pre-fix) state holds an oversized part 1 that R2
+    // will never complete; never reuse it — abort and start clean.
+    const reusable = prior && prior.sizing === 1 &&
+      eq(prior.wallet ?? "", wallet) &&
       prior.plainBytes === plainBytes && prior.totalPieces === totalPieces &&
       (prior.sampleHash ?? null) === sampleHash &&
       Date.now() - Number(prior.updatedAt ?? 0) < UPLOAD_SESSION_TTL * 1000 &&
@@ -814,6 +840,7 @@ export function createRoutes({
     }
     await writeUploadState(contentHash, role, {
       wallet: String(wallet).toLowerCase(), plainBytes, totalPieces,
+      sizing: 1,
       sampleHash, uploadId, bakUploadId, parts: storedParts,
       updatedAt: Date.now()
     });
@@ -887,7 +914,8 @@ export function createRoutes({
         .catch(() => null);
       const headBytes = first ? new Uint8Array(await first.arrayBuffer()) : null;
       const parsed = headBytes && parseBoltencV2Header(headBytes);
-      if (!parsed || parsed.plainBytes !== claims.plainBytes ||
+      if (!parsed || parsed.sizing !== 1 ||
+          parsed.plainBytes !== claims.plainBytes ||
           parsed.totalPieces !== claims.totalPieces)
         throw new Error("master is not a .boltenc v2 container");
     } else {
@@ -983,7 +1011,8 @@ export function createRoutes({
           throw new Error("chunk size");
         if (i === 0) {
           const parsed = parseBoltencV2Header(bytes.subarray(0, BOLTENC_V2_HEADER_LEN));
-          if (!parsed || parsed.plainBytes !== claims.plainBytes ||
+          if (!parsed || parsed.sizing !== 1 ||
+              parsed.plainBytes !== claims.plainBytes ||
               parsed.totalPieces !== claims.totalPieces)
             throw new Error("not a .boltenc v2 container");
         }
