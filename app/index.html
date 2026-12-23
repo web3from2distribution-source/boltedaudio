@@ -85,6 +85,7 @@
     </div>
     <div class="spacer"></div>
     <div id="walletBox" class="meta">Not connected</div>
+    <button id="switchAccountBtn" class="ghost small" hidden>Switch account</button>
     <button id="connectBtn" class="accent">Connect wallet</button>
   </div>
 </header>
@@ -125,8 +126,8 @@
     </div>
     <p class="note">Pinned copies are locked onto the sales page by their owners. Copies of one track from one seller at one price group into a <b>product slot</b> — shown as "30x copies" — and you choose how many to buy. Fees apply <b>per copy</b> (listed price + send-fee split each), shown exactly before signing, with Polygon gas as a separate line. Slot counts update live as copies sell; a slot disappears at zero.</p>
     <div id="marketGrid" class="grid"></div>
-    <h2 style="margin-top:34px">Tracks open for minting</h2>
-    <p class="note">Mint a fresh copy straight from the artist. Creation fee is 0.01 USDC per copy, on top of the artist's price and network gas.</p>
+    <h2 style="margin-top:34px">Your creations</h2>
+    <p class="note">Only tracks created by the connected wallet appear here, where you can mint fresh copies. Other artists' unpinned creations are not listed — a new wallet sees pinned copies for sale above, plus its own creations and library.</p>
     <div id="trackGrid" class="grid"></div>
   </section>
 
@@ -140,7 +141,8 @@
       </div>
       <div id="storefrontProfile" class="meta" style="margin-top:14px"></div>
     </div>
-    <h3>Tracks</h3>
+    <h3>Creations</h3>
+    <p class="note">Creations show only on your own storefront. On another artist's storefront, only their pinned listings and pinned commission slots are shown.</p>
     <div id="storefrontTracks" class="grid"></div>
     <h3>Pinned listings</h3>
     <p class="note">Their own product slots, plus commission slots they have pinned to this
@@ -264,6 +266,8 @@
       proceeds</b>: the buyer's price never changes, and the artist/treasury fee cents are never
       touched. Campaigns settle atomically through the separate
       <b>BoltedCommissionCampaigns</b> contract, which never holds funds or NFTs.</p>
+      <p class="note">Campaigns contract (smart contract, not a wallet):
+      0x463F0d4129BF920C6841d1B9Ae924a9f02Ef9d63</p>
       <label for="campaignTrackId">Track ID (your pinned copies of this track)</label>
       <input id="campaignTrackId" type="number" min="1" step="1" placeholder="e.g. 1">
       <label for="campaignRate">Commission rate (% of listed price, max 50%)</label>
@@ -310,7 +314,7 @@
       <h3 style="margin-top:28px">3. Fans: sample, buy, sync, play</h3>
       <ol>
         <li>Hear a sample — $0.01 to the artist once per wallet per track.</li>
-        <li>Buy a pinned copy or mint from the artist. Price + fee split + gas shown exactly.</li>
+        <li>Buy a pinned copy from the sales page. Unpinned creations belong to their artist until pinned. Price + fee split + gas shown exactly.</li>
         <li>Sync your key file in your library so your line anchors for the new copy.</li>
         <li>Play. Content decrypts in memory only — no download, no plain URL.</li>
       </ol>
@@ -465,6 +469,16 @@ const ERC20_ABI = [
 const deployed = CONTRACT_ADDRESS !== "0x0000000000000000000000000000000000000000";
 const campaignsDeployed = deployed && CAMPAIGNS_ADDRESS !== "0x0000000000000000000000000000000000000000";
 let provider = null, signer = null, account = null, registry = null, usdc = null, campaigns = null;
+let injectedProvider = null, walletName = "", switchingAccount = false;
+const eip6963Wallets = new Map(); // uuid/rdns -> {info, provider}
+const wiredProviders = new WeakSet();
+window.addEventListener("eip6963:announceProvider", (event) => {
+  const detail = event && event.detail;
+  if (!detail || !detail.provider || !detail.info) return;
+  const key = detail.info.uuid || detail.info.rdns || detail.info.name;
+  if (key) eip6963Wallets.set(key, detail);
+});
+window.dispatchEvent(new Event("eip6963:requestProvider"));
 /* Share links are a door to the affiliate's PROFILE:
    ?profile=<affiliate wallet>&campaign=<id>. Attribution itself is the
    on-chain profile pin record — purchases from the affiliate's pinned
@@ -480,6 +494,23 @@ const trackCache = new Map(), profileCache = new Map();
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const short = (a) => a ? a.slice(0, 6) + "…" + a.slice(-4) : "";
+const sameAddress = (a, b) => !!a && !!b &&
+  String(a).toLowerCase() === String(b).toLowerCase();
+/* Catalog visibility: pinned copies are the public sales page. Unpinned
+   creations are owner-only — marketplace shows the connected wallet's
+   creations, and a storefront shows creations only to its owner. */
+function visibleMarketTracks(tracks, viewer) {
+  return (tracks || []).filter((t) => t && t.exists &&
+    sameAddress(t.artist, viewer));
+}
+function visibleStorefrontTracks(tracks, storefront, viewer) {
+  if (!sameAddress(storefront, viewer)) return [];
+  return visibleMarketTracks(tracks, viewer);
+}
+function identityLabel(name, address) {
+  const full = address ? ethers.getAddress(address) : "";
+  return name ? name + " (" + full + ")" : full;
+}
 const usdcFmt = (v) => "$" + Number(ethers.formatUnits(v, 6)).toFixed(2) + " USDC";
 const polFmt = (v) => Number(ethers.formatEther(v)).toFixed(6) + " POL";
 const mediaUrl = (uri) => !uri ? "" : uri.startsWith("ipfs://") ? IPFS_GATEWAY + uri.slice(7) : uri;
@@ -619,10 +650,113 @@ async function requireEntry(action) {
 }
 
 /* ---------- Wallet / profile ---------- */
-async function connect() {
-  if (!window.ethereum) { setStatus("No injected wallet found. Install MetaMask (or another Polygon-capable wallet) and reload."); return; }
-  provider = new ethers.BrowserProvider(window.ethereum);
-  await provider.send("eth_requestAccounts", []);
+/* EIP-6963 wallet discovery + explicit account choice. Two MetaMask
+   instances/profiles can both answer window.ethereum; picking the
+   announced provider and then the account (full address shown) is what
+   stops both from silently showing whichever account was authorized
+   first. */
+async function discoverWallets() {
+  window.dispatchEvent(new Event("eip6963:requestProvider"));
+  await new Promise((r) => setTimeout(r, 300));
+  const seen = new Set(), out = [];
+  for (const detail of eip6963Wallets.values()) {
+    if (seen.has(detail.provider)) continue;
+    seen.add(detail.provider);
+    out.push({ name: detail.info.name || "Injected wallet",
+      rdns: detail.info.rdns || "", provider: detail.provider });
+  }
+  if (!out.length && window.ethereum) {
+    const legacy = window.ethereum.providers || [window.ethereum];
+    for (const p of legacy)
+      out.push({ name: p.isMetaMask ? "MetaMask" : "Injected wallet",
+        rdns: "", provider: p });
+  }
+  return out;
+}
+async function chooseFromList(title, items) {
+  // items: [{label, value}] -> chosen value or null (cancelled)
+  const body = items.map((item, i) =>
+    `<div class="row" style="margin:8px 0"><button class="ghost grow" data-pick="${i}" style="text-align:left;overflow-wrap:anywhere">${esc(item.label)}</button></div>`).join("");
+  const confirmBtn = $("modalConfirm");
+  confirmBtn.hidden = true;
+  try {
+    const picked = new Promise((resolve) => {
+      showModal(title, body).then((ok) => { if (!ok) resolve(null); });
+      $("modalBody").querySelectorAll("[data-pick]").forEach((btn) => {
+        btn.onclick = () => {
+          $("modalWrap").classList.remove("show");
+          modalResolve = null;
+          resolve(items[Number(btn.dataset.pick)].value);
+        };
+      });
+    });
+    return await picked;
+  } finally { confirmBtn.hidden = false; }
+}
+async function pickWallet(forcePicker) {
+  const wallets = await discoverWallets();
+  if (!wallets.length) return null;
+  if (wallets.length === 1 && !forcePicker) return wallets[0];
+  return chooseFromList("Choose wallet", wallets.map((w) => ({
+    label: w.name + (w.rdns ? " — " + w.rdns : ""), value: w })));
+}
+async function pickAccount(accounts, forcePicker) {
+  const unique = [...new Map((accounts || [])
+    .filter((a) => ethers.isAddress(a))
+    .map((a) => [a.toLowerCase(), ethers.getAddress(a)])).values()];
+  if (!unique.length) throw new Error("Wallet returned no account.");
+  if (unique.length === 1 && !forcePicker) return unique[0];
+  const chosen = await chooseFromList("Choose account — full address",
+    unique.map((a) => ({ label: a, value: a })));
+  if (!chosen) throw new Error("Account selection cancelled. Nothing connected.");
+  return chosen;
+}
+function wireProviderEvents(p) {
+  if (!p || !p.on || wiredProviders.has(p)) return;
+  wiredProviders.add(p);
+  p.on("accountsChanged", (accounts) => {
+    if (p !== injectedProvider || switchingAccount) return;
+    stopPlayer();
+    if (!accounts || !accounts.length) { location.reload(); return; }
+    if (account && accounts.some((a) => sameAddress(a, account))) return;
+    activateAccount(ethers.getAddress(accounts[0]))
+      .then(() => setStatus("Account switched in wallet. Now connected as " + account + "."))
+      .catch(reportErr);
+  });
+  p.on("chainChanged", () => { if (p === injectedProvider) { stopPlayer(); location.reload(); } });
+}
+async function activateAccount(address) {
+  account = ethers.getAddress(address);
+  signer = await provider.getSigner(account);
+  if (deployed) {
+    registry = new ethers.Contract(CONTRACT_ADDRESS, REGISTRY_ABI, signer);
+    usdc = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, signer);
+    campaigns = campaignsDeployed
+      ? new ethers.Contract(CAMPAIGNS_ADDRESS, CAMPAIGNS_ABI, signer) : null;
+  }
+  profileCache.clear();
+  await refreshWalletBox();
+  await refreshProfile();
+  await refreshEntryGate();
+  await showAffiliateLink();
+  await loadMarketplace();
+  if (deployed) await loadLibrary();
+  if (campaigns) await loadCampaigns();
+}
+async function connect(options = {}) {
+  const wallet = await pickWallet(!!options.forceWalletPicker);
+  if (!wallet) {
+    if ((await discoverWallets()).length)
+      setStatus("Wallet selection cancelled. Nothing connected.");
+    else
+      setStatus("No injected wallet found. Install MetaMask (or another Polygon-capable wallet) and reload.");
+    return;
+  }
+  injectedProvider = wallet.provider;
+  walletName = wallet.name;
+  wireProviderEvents(injectedProvider);
+  provider = new ethers.BrowserProvider(injectedProvider);
+  const accounts = await provider.send("eth_requestAccounts", []);
   const network = await provider.getNetwork();
   if (Number(network.chainId) !== POLYGON_CHAIN_ID) {
     try {
@@ -636,34 +770,47 @@ async function connect() {
         }]);
       } else { throw e; }
     }
-    provider = new ethers.BrowserProvider(window.ethereum);
+    provider = new ethers.BrowserProvider(injectedProvider);
   }
-  signer = await provider.getSigner();
-  account = await signer.getAddress();
-  if (deployed) {
-    registry = new ethers.Contract(CONTRACT_ADDRESS, REGISTRY_ABI, signer);
-    usdc = new ethers.Contract(USDC_ADDRESS, ERC20_ABI, signer);
-    if (campaignsDeployed) campaigns = new ethers.Contract(CAMPAIGNS_ADDRESS, CAMPAIGNS_ABI, signer);
-  }
-  await refreshWalletBox();
-  await refreshProfile();
-  await refreshEntryGate();
-  await showAffiliateLink();
-  await loadMarketplace();
-  if (deployed) await loadLibrary();
-  if (campaigns) await loadCampaigns();
+  const chosen = await pickAccount(accounts, !!options.forceAccountPicker);
+  await activateAccount(chosen);
+  setStatus("Connected " + walletName + " as " + account + ".");
+}
+async function switchAccount() {
+  if (!injectedProvider || !provider)
+    return connect({ forceWalletPicker: true, forceAccountPicker: true });
+  // Re-open the wallet's account permission picker, then choose by full
+  // address from what it authorizes.
+  switchingAccount = true;
+  let chosen;
+  try {
+    try {
+      await provider.send("wallet_requestPermissions", [{ eth_accounts: {} }]);
+    } catch (_) { /* some wallets only expose eth_requestAccounts */ }
+    const accounts = await provider.send("eth_requestAccounts", []);
+    chosen = await pickAccount(accounts, true);
+  } finally { switchingAccount = false; }
+  stopPlayer();
+  await activateAccount(chosen);
+  setStatus("Switched account. Now connected " + walletName + " as " + account + ".");
 }
 
 async function refreshWalletBox() {
-  if (!account) { $("walletBox").textContent = "Not connected"; return; }
+  if (!account) {
+    $("walletBox").textContent = "Not connected";
+    $("connectBtn").textContent = "Connect wallet";
+    $("switchAccountBtn").hidden = true;
+    return;
+  }
   let extra = "";
   try {
     const pol = await provider.getBalance(account);
     extra = " · " + polFmt(pol);
     if (usdc) extra += " · " + usdcFmt(await usdc.balanceOf(account));
   } catch (_) { /* balances are display-only */ }
-  $("walletBox").textContent = short(account) + extra;
-  $("connectBtn").textContent = "Connected";
+  $("walletBox").textContent = (walletName ? walletName + " · " : "") + account + extra;
+  $("connectBtn").textContent = "Switch wallet";
+  $("switchAccountBtn").hidden = false;
 }
 
 async function refreshProfile() {
@@ -673,17 +820,19 @@ async function refreshProfile() {
   try {
     const p = await registry.profiles(account);
     if (p.exists) {
-      box.innerHTML = "<b>Profile active</b> — " + esc(p.name || short(account)) +
+      box.innerHTML = "<b>Profile active</b> — " + esc(identityLabel(p.name, account)) +
         ". One free profile per wallet: library + player + storefront.";
-      if (p.name) $("profileName").value = p.name;
-      if (p.metadataURI) $("profileURI").value = p.metadataURI;
+      $("profileName").value = p.name || "";
+      $("profileURI").value = p.metadataURI || "";
       try {
         const router = await registry.commissionRouter();
-        box.innerHTML += "<br>Commission router wired on-chain: " +
+        box.innerHTML += "<br>Campaigns contract (smart contract, not a wallet), wired on-chain as commission router: " +
           (router === ethers.ZeroAddress ? "not set yet" : esc(router)) + ".";
       } catch (_) { /* display-only */ }
     } else {
-      box.innerHTML = "<b>No profile yet.</b> Your free profile is created automatically on first interaction " +
+      $("profileName").value = "";
+      $("profileURI").value = "";
+      box.innerHTML = "<b>No profile yet for " + esc(account) + ".</b> Your free profile is created automatically on first interaction " +
         "(mint, sample, or track creation), or create it now — gas only, no fee. " +
         '<button class="small accent" id="autoProfileBtn">Create my free profile</button>';
       $("autoProfileBtn").onclick = () => saveProfile().catch(reportErr);
@@ -825,8 +974,8 @@ async function artistLabel(address) {
   if (!profileCache.has(key)) {
     try {
       const p = await registry.profiles(address);
-      profileCache.set(key, p.exists && p.name ? p.name : short(address));
-    } catch (_) { profileCache.set(key, short(address)); }
+      profileCache.set(key, identityLabel(p.exists ? p.name : "", address));
+    } catch (_) { profileCache.set(key, identityLabel("", address)); }
   }
   return profileCache.get(key);
 }
@@ -857,7 +1006,7 @@ async function loadMarketplace() {
     return;
   }
   market.innerHTML = `<div class="empty">Loading pinned listings…</div>`;
-  tracksEl.innerHTML = `<div class="empty">Loading tracks…</div>`;
+  tracksEl.innerHTML = `<div class="empty">Loading your creations…</div>`;
   try {
     const [nextToken, nextTrack] = await Promise.all([registry.nextTokenId(), registry.nextTrackId()]);
     const tokenIds = [], trackIds = [];
@@ -874,8 +1023,8 @@ async function loadMarketplace() {
     for (const slot of slots) market.appendChild(await slotCard(slot));
 
     const tracks = await Promise.all(trackIds.map(getTrack));
-    const live = tracks.filter((t) => t.exists);
-    tracksEl.innerHTML = live.length ? "" : `<div class="empty">No tracks registered yet.</div>`;
+    const live = visibleMarketTracks(tracks, account);
+    tracksEl.innerHTML = live.length ? "" : `<div class="empty">No creations from this wallet yet. Other artists' unpinned creations are not listed; pinned copies for sale are above.</div>`;
     for (const track of live) tracksEl.appendChild(await trackCard(track));
   } catch (e) {
     market.innerHTML = `<div class="empty">Marketplace load failed: ${esc(errText(e))}</div>`;
@@ -960,7 +1109,7 @@ async function buySlot(slot, qty, attribution = null) {
     affiliate = attribution.affiliate;
     viaProfile = true;
     campaignNote = "Affiliate profile slot — campaign #" + campaignId.toString() + ": " +
-      (Number(attribution.bps) / 100).toFixed(2) + "% per copy to " + short(affiliate) +
+      (Number(attribution.bps) / 100).toFixed(2) + "% per copy to " + affiliate +
       ", paid from the seller's proceeds — your total is unchanged.";
   } else if (affiliateLink && campaigns) {
     const c = await campaigns.campaigns(affiliateLink.campaignId);
@@ -971,7 +1120,7 @@ async function buySlot(slot, qty, attribution = null) {
       affiliate = affiliateLink.affiliate;
       viaProfile = true;
       campaignNote = "Affiliate profile slot — campaign #" + campaignId.toString() + ": " +
-        (Number(c.bps) / 100).toFixed(2) + "% per copy to " + short(affiliate) +
+        (Number(c.bps) / 100).toFixed(2) + "% per copy to " + affiliate +
         ", paid from the seller's proceeds — your total is unchanged.";
     }
   }
@@ -2245,17 +2394,17 @@ async function loadStorefront(addressText) {
   try {
     const p = await registry.profiles(address);
     profileEl.innerHTML = p.exists
-      ? "<b>" + esc(p.name || short(address)) + "</b> · " + esc(address) +
+      ? "<b>" + esc(identityLabel(p.name, address)) + "</b>" +
         (p.metadataURI ? "<br>" + esc(p.metadataURI) : "")
       : "No profile for " + esc(address) + " yet (profiles are free and automatic on first interaction).";
     const [nextTrack, nextToken] = await Promise.all([registry.nextTrackId(), registry.nextTokenId()]);
     tracksEl.innerHTML = ""; listingsEl.innerHTML = "";
     let trackCount = 0, listingCount = 0;
-    for (let i = 1n; i < nextTrack && i <= BigInt(SCAN_LIMIT); i++) {
-      const track = await getTrack(i);
-      if (track.exists && track.artist.toLowerCase() === address.toLowerCase()) {
-        tracksEl.appendChild(await trackCard(track)); trackCount++;
-      }
+    const storefrontTracks = [];
+    for (let i = 1n; i < nextTrack && i <= BigInt(SCAN_LIMIT); i++)
+      storefrontTracks.push(await getTrack(i));
+    for (const track of visibleStorefrontTracks(storefrontTracks, address, account)) {
+      tracksEl.appendChild(await trackCard(track)); trackCount++;
     }
     const pinnedHere = [];
     for (let i = 1n; i < nextToken && i <= BigInt(SCAN_LIMIT); i++) {
@@ -2289,7 +2438,9 @@ async function loadStorefront(addressText) {
         }
       }
     }
-    if (!trackCount) tracksEl.innerHTML = `<div class="empty">No tracks from this artist yet.</div>`;
+    if (!trackCount) tracksEl.innerHTML = sameAddress(address, account)
+      ? `<div class="empty">No creations from this wallet yet.</div>`
+      : `<div class="empty">Creations are owner-only. This artist's pinned listings are below.</div>`;
     if (!listingCount) listingsEl.innerHTML = `<div class="empty">No pinned listings or pinned commission slots on this profile.</div>`;
   } catch (e) {
     profileEl.textContent = "Storefront load failed: " + errText(e);
@@ -2433,7 +2584,7 @@ function keyFileStatus(msg) {
   const el = $("keyFileStatus");
   if (!keyFile) { el.textContent = msg || "No key file loaded — player locked. Generate one, or upload your existing .bolt key file."; return; }
   el.innerHTML = "<b>" + keyFile.lines.length + " unlock line" + (keyFile.lines.length === 1 ? "" : "s") +
-    "</b> · wallet " + esc(short(keyFile.wallet)) + " · each NFT's own pattern anchored on-chain" +
+    "</b> · wallet " + esc(keyFile.wallet) + " · each NFT's own pattern anchored on-chain" +
     " · updated " + esc(keyFile.updatedAt) + (msg ? "<br>" + esc(msg) : "");
 }
 /* Optional passphrase at rest. When the passphrase field is filled, every
@@ -2538,7 +2689,7 @@ async function importKeyFile(file) {
     throw new Error("This key file belongs to " + parsed.wallet + ", not the connected wallet.");
   keyFile = parsed;
   keyFileStatus("Uploaded. " + keyFile.lines.length + " lines loaded.");
-  setStatus("Key file uploaded: " + keyFile.lines.length + " unlock lines for " + short(keyFile.wallet) +
+  setStatus("Key file uploaded: " + keyFile.lines.length + " unlock lines for " + keyFile.wallet +
     ". Checking alignment with your owned NFTs — the player starts only when both align.");
   checkAlignment().catch(() => {});
   refreshEntryGate().catch(() => {});
@@ -2681,7 +2832,7 @@ async function showAffiliateLink() {
     box.hidden = false;
     const pin = await campaigns.affiliatePins(affiliateLink.campaignId, affiliateLink.affiliate);
     box.innerHTML = "<b>Affiliate profile</b> — campaign #" + affiliateLink.campaignId.toString() +
-      " pinned on " + esc(short(affiliateLink.affiliate)) + "'s profile (" +
+      " pinned on " + esc(affiliateLink.affiliate) + "'s profile (" +
       (Number(c.bps) / 100).toFixed(2) + "% commission to the affiliate, paid from the seller's " +
       "proceeds on purchases from their profile slot). Your price is unchanged." +
       (pin.active ? "" : " Note: this slot is not currently pinned on their profile.") +
@@ -2735,7 +2886,7 @@ async function loadCampaigns() {
       " — paid instantly per sale, straight to your wallet. Nothing to withdraw.";
     try {
       const router = await registry.commissionRouter();
-      earnings.innerHTML += "<br>Commission router wired on-chain: " +
+      earnings.innerHTML += "<br>Campaigns contract (smart contract, not a wallet), wired on-chain as commission router: " +
         (router === ethers.ZeroAddress ? "not set yet" : esc(router)) +
         (router.toLowerCase() === CAMPAIGNS_ADDRESS.toLowerCase() ? " (matches this app's campaigns contract)" : " (does NOT match this app's campaigns contract — do not buy through campaigns until this is resolved)") + ".";
     } catch (_) { /* display-only */ }
@@ -2891,7 +3042,9 @@ loadMarketplace().catch(reportErr);
     if (btn.dataset.tab === "campaigns") loadCampaigns().catch(reportErr);
   };
 });
-$("connectBtn").onclick = () => connect().catch(reportErr);
+$("connectBtn").onclick = () => connect(account
+  ? { forceWalletPicker: true, forceAccountPicker: true } : {}).catch(reportErr);
+$("switchAccountBtn").onclick = () => switchAccount().catch(reportErr);
 $("refreshMarket").onclick = () => { trackCache.clear(); loadMarketplace().catch(reportErr); };
 $("refreshLibrary").onclick = () => { trackCache.clear(); loadLibrary().catch(reportErr); };
 $("loadStorefront").onclick = () => loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
@@ -2960,10 +3113,8 @@ $("hashFile").onchange = (ev) => {
       ? "When you create the track, it is hashed, encrypted, and uploaded in streaming pieces; only ciphertext leaves this device, with one signature for the whole upload."
       : "No key server is configured, so it cannot be encrypted here — registering a plain master URI would make it public and permanent (test-only box required)."));
 };
-if (window.ethereum) {
-  window.ethereum.on && window.ethereum.on("accountsChanged", () => { stopPlayer(); location.reload(); });
-  window.ethereum.on && window.ethereum.on("chainChanged", () => { stopPlayer(); location.reload(); });
-}
+/* Provider events are wired to the EIP-6963-chosen wallet in connect(),
+   not to whichever extension happens to own window.ethereum. */
 
 $("deployBanner").hidden = deployed;
 if (!KEY_SERVER_URL) $("uploadNote").textContent =
