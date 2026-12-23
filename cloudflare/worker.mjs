@@ -304,19 +304,41 @@ function asString(b, w) {
   return dec.decode(b.subarray(off + 32, off + 32 + len));
 }
 
-export function createChain({ rpcUrl, registry, fetchFn = fetch }) {
+export const DEFAULT_RPC_URLS = [
+  "https://polygon-bor-rpc.publicnode.com",
+  "https://polygon-rpc.com",
+  "https://polygon.llamarpc.com"
+];
+export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
+  rpcRetryDelaysMs = [300, 900] }) {
+  // One throttled/down public RPC must not block an upload session
+  // ("rpc failed" killed a retry 2026-12-22): try every configured
+  // endpoint, then retry the list with backoff. Still fail-closed —
+  // a result is only accepted from a real eth_call response.
+  const urls = [...new Set([rpcUrl, ...(rpcUrls ?? []),
+    ...DEFAULT_RPC_URLS].filter(Boolean))];
   async function call(sig, argsHex) {
-    const r = await fetchFn(rpcUrl, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0", id: 1, method: "eth_call",
-        params: [{ to: registry, data: SELECTORS[sig] + argsHex }, "latest"]
-      })
-    });
-    if (!r.ok) throw new Error("rpc failed");
-    const out = await r.json();
-    if (!out.result || out.result === "0x") throw new Error("rpc revert");
-    return decodeWords(out.result);
+    let lastErr = new Error("rpc failed");
+    for (let round = 0; round <= rpcRetryDelaysMs.length; round++) {
+      for (const url of urls) {
+        try {
+          const r = await fetchFn(url, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              jsonrpc: "2.0", id: 1, method: "eth_call",
+              params: [{ to: registry, data: SELECTORS[sig] + argsHex }, "latest"]
+            })
+          });
+          if (!r.ok) throw new Error("rpc failed");
+          const out = await r.json();
+          if (!out.result || out.result === "0x") throw new Error("rpc revert");
+          return decodeWords(out.result);
+        } catch (e) { lastErr = e; }
+      }
+      if (round < rpcRetryDelaysMs.length && rpcRetryDelaysMs[round] > 0)
+        await new Promise((res) => setTimeout(res, rpcRetryDelaysMs[round]));
+    }
+    throw lastErr;
   }
   return {
     async tracks(id) {
@@ -382,7 +404,8 @@ export function r2AsKv(bucket){return{
   if(type==="json")return JSON.parse(await o.text());
   if(type==="arrayBuffer")return await o.arrayBuffer();
   return await o.text();},
- async put(key,value){await bucket.put(key,value);}
+ async put(key,value){await bucket.put(key,value);},
+ async delete(key){await bucket.delete(key);}
 };}
 export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
 export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;} // 100GB=$4.95
@@ -734,28 +757,71 @@ export function createRoutes({
       throw new Error("bad piece count");
     return { plainBytes, totalPieces };
   }
+  // Partial-upload state (multipart IDs + stored etags) persisted
+  // server-side so a retry reuses the SAME R2 multipart uploads
+  // instead of orphaning the stored pieces and starting over.
+  const uploadStateKey = (contentHash, role) =>
+    `upload-state/${contentHash}.${role}.json`;
+  async function readUploadState(contentHash, role) {
+    return await media.get(uploadStateKey(contentHash, role), "json")
+      .catch(() => null);
+  }
+  async function writeUploadState(contentHash, role, state) {
+    await media.put(uploadStateKey(contentHash, role), JSON.stringify(state))
+      .catch(() => {});
+  }
+  async function abortUploadState(name, state) {
+    // Orphan cleanup: abort incomplete multipart uploads we replace.
+    if (!r2 || !state) return;
+    for (const [key, id] of [[name, state.uploadId],
+        [`${name}.bak`, state.bakUploadId]])
+      if (id) try {
+        await r2.resumeMultipartUpload(key, id).abort();
+      } catch { /* already completed/aborted — nothing to clean */ }
+  }
   async function openStreamSession(wallet, contentHash, role, d, record) {
     const { plainBytes, totalPieces } = checkStreamDescriptor(d, role);
     const name = mediaName(contentHash, role === "sample");
+    const sampleHash = d.sampleHash ? String(d.sampleHash).toLowerCase() : null;
     const already = role === "master"
       ? !!record
       : !!(record && d.sampleHash && eq(record.sampleHash ?? "", d.sampleHash));
-    if (already)
+    if (already) {
+      const stale = await readUploadState(contentHash, role);
+      await abortUploadState(name, stale);
+      await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
       return { alreadyStored: true, totalPieces, plainBytes,
         ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
-          totalPieces, alreadyStored: true,
-          sampleHash: d.sampleHash ? String(d.sampleHash).toLowerCase() : null },
+          totalPieces, alreadyStored: true, sampleHash },
           UPLOAD_SESSION_TTL) };
-    let uploadId = null, bakUploadId = null;
-    if (r2) {
-      uploadId = (await r2.createMultipartUpload(name)).uploadId;
-      bakUploadId = (await r2.createMultipartUpload(`${name}.bak`)).uploadId;
     }
+    const prior = await readUploadState(contentHash, role);
+    const reusable = prior && eq(prior.wallet ?? "", wallet) &&
+      prior.plainBytes === plainBytes && prior.totalPieces === totalPieces &&
+      (prior.sampleHash ?? null) === sampleHash &&
+      Date.now() - Number(prior.updatedAt ?? 0) < UPLOAD_SESSION_TTL * 1000 &&
+      (!r2 || (prior.uploadId && prior.bakUploadId));
+    let uploadId = null, bakUploadId = null, storedParts = [];
+    if (reusable) {
+      uploadId = prior.uploadId; bakUploadId = prior.bakUploadId;
+      storedParts = Array.isArray(prior.parts) ? prior.parts : [];
+    } else {
+      if (prior) await abortUploadState(name, prior);
+      if (r2) {
+        uploadId = (await r2.createMultipartUpload(name)).uploadId;
+        bakUploadId = (await r2.createMultipartUpload(`${name}.bak`)).uploadId;
+      }
+    }
+    await writeUploadState(contentHash, role, {
+      wallet: String(wallet).toLowerCase(), plainBytes, totalPieces,
+      sampleHash, uploadId, bakUploadId, parts: storedParts,
+      updatedAt: Date.now()
+    });
     return { alreadyStored: false, totalPieces, plainBytes,
+      resumed: !!reusable, storedParts,
       storage: r2 ? "r2-multipart" : "kv-pieces",
       ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
-        totalPieces, uploadId, bakUploadId,
-        sampleHash: d.sampleHash ? String(d.sampleHash).toLowerCase() : null },
+        totalPieces, uploadId, bakUploadId, sampleHash },
         UPLOAD_SESSION_TTL) };
   }
   function uploadClaims(token, wallet, contentHash, role) {
@@ -798,10 +864,17 @@ export function createRoutes({
           return { partNumber: i + 1, etag: String(x.etag) };
         });
       };
-      await r2.resumeMultipartUpload(name, claims.uploadId)
-        .complete(norm(part.chunked?.parts));
-      await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
-        .complete(norm(part.chunked?.bakParts));
+      const parts = norm(part.chunked?.parts);
+      const bakParts = norm(part.chunked?.bakParts);
+      // Idempotent commit: if a previous final call already completed
+      // both objects (response lost in transit), do not complete again.
+      const heads = await Promise.all([name, `${name}.bak`].map((k) =>
+        r2.head(k).catch(() => null)));
+      if (!heads.every((h) => h && h.size === bytes)) {
+        await r2.resumeMultipartUpload(name, claims.uploadId).complete(parts);
+        await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
+          .complete(bakParts);
+      }
       for (const key of [name, `${name}.bak`]) {
         const head = await r2.head(key).catch(() => null);
         if (!head || head.size !== bytes)
@@ -830,6 +903,7 @@ export function createRoutes({
       sha256: part.ciphertextHash.toLowerCase(), storage: r2 ? "r2-object" : "kv-pieces" };
     await media.put(manifestKey(name), JSON.stringify(manifest));
     await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
+    await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
     return manifest;
   }
 
@@ -916,6 +990,15 @@ export function createRoutes({
             .uploadPart(i + 1, bytes);
           const bakPart = await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
             .uploadPart(i + 1, bytes);
+          const state = await readUploadState(h, role);
+          if (state && state.uploadId === claims.uploadId) {
+            state.parts = (Array.isArray(state.parts) ? state.parts : [])
+              .filter((x) => x.partNumber !== i + 1);
+            state.parts.push({ partNumber: i + 1, etag: part.etag,
+              bakEtag: bakPart.etag });
+            state.updatedAt = Date.now();
+            await writeUploadState(h, role, state);
+          }
           return { json: { ok: true, index: i, total, backup: true,
             partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
             sha256: sha256Hex(bytes) } };
@@ -1243,7 +1326,10 @@ export default {
         return new Response(null, { status: 204, headers: cors });
       const url = new URL(request.url);
       const routes = createRoutes({
-        bav: createChain({ rpcUrl: env.RPC_URL, registry: env.BAV_ADDRESS }),
+        bav: createChain({ rpcUrl: env.RPC_URL,
+          rpcUrls: String(env.RPC_URLS ?? "").split(",").map((u) => u.trim())
+            .filter(Boolean),
+          registry: env.BAV_ADDRESS }),
         registry: env.BAV_ADDRESS,
         db: env.DB,
         media: env.MEDIA_R2 ? r2AsKv(env.MEDIA_R2) : env.MEDIA,

@@ -11,7 +11,7 @@ import * as nodeServer from "../../bav-key-server.mjs";
 import worker, {
   createRoutes, unlockChallenge, wrapTrackKey, unwrapTrackKey,
   parseServerKeypair, sha256Hex, recoverSigner, WRAPPED_KEY_BYTES,
-  r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header
+  r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header, createChain
 } from "../worker.mjs";
 const readStream = async (stream) =>
   Buffer.from(await new Response(stream).arrayBuffer());
@@ -75,6 +75,7 @@ function mockKv() {
   const objs = new Map();
   return {
     objs,
+    async delete(k) { objs.delete(k); },
     async put(k, v) {
       const bytes = typeof v === "string" ? new TextEncoder().encode(v) : Uint8Array.from(v);
       assert(bytes.length <= 25 * 1024 * 1024, "KV 25 MiB value cap");
@@ -486,7 +487,9 @@ function mockR2() {
   const objs = new Map(), uploads = new Map();
   let seq = 0;
   return {
-    objs,
+    objs, uploads,
+    async delete(k) { objs.delete(k); }, uploads,
+    async delete(k) { objs.delete(k); },
     async put(k, v) {
       objs.set(k, typeof v === "string" ? Buffer.from(v) : Buffer.from(v));
     },
@@ -654,6 +657,73 @@ function mockR2() {
     sess2.json.master.alreadyStored === true);
 }
 
+
+// ---- Upload resume: same multipart + etags, orphan abort, RPC fallback ----
+{
+  const r2 = mockR2(), db3 = mockDb();
+  const routes3 = createRoutes({
+    bav, registry, db: db3, media: r2AsKv(r2), legacyMedia: mockKv(), r2,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    maxUploadBytes: 2_000_000_000
+  });
+  const plain = Buffer.alloc(STREAM_PIECE_PLAIN_BYTES + 999, 7);
+  const hash = sha256Hex(new Uint8Array(plain));
+  const open = async () => routes3.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: hash,
+    master: { plainBytes: plain.length, totalPieces: 2 } }));
+  const s1 = await open();
+  const uploadsAfterFirst = r2.uploads.size;
+  // Store piece 1, then simulate the dropped-fetch stop.
+  const header = Buffer.alloc(64);
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0);
+  header.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
+  header.writeUInt32BE(2, 24);
+  header.writeBigUInt64BE(BigInt(plain.length), 28);
+  const wire0 = Buffer.concat([header,
+    Buffer.alloc(STREAM_PIECE_PLAIN_BYTES + 16, 3)]);
+  const piece1 = await routes3.uploadChunk({
+    wallet: artist.address, contentHash: hash, role: "master",
+    index: 0, total: 2, uploadSession: s1.json.master.sessionToken
+  }, wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length));
+  // Retry opens a new session: must reuse multipart uploads + etags.
+  const s2 = await open();
+  ok("resume session reuses same multipart uploads (no orphans)",
+    s2.json.master.resumed === true && r2.uploads.size === uploadsAfterFirst);
+  ok("resume session returns stored piece etags",
+    s2.json.master.storedParts.length === 1 &&
+    s2.json.master.storedParts[0].partNumber === 1 &&
+    s2.json.master.storedParts[0].etag === piece1.json.etag &&
+    s2.json.master.storedParts[0].bakEtag === piece1.json.bakEtag);
+  // Stale state (different size) aborts the orphaned multipart uploads.
+  const s3 = await routes3.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: hash,
+    master: { plainBytes: 12345, totalPieces: 1 } }));
+  ok("mismatched retry aborts orphan multipart, opens fresh",
+    s3.json.master.resumed === false && r2.uploads.size === 2);
+  // RPC fallback: first endpoint down, second answers.
+  const profileResult = "0x" + "0".repeat(64 * 4 - 1) + "1";
+  let rpcCalls = [];
+  const chainRpc = createChain({
+    rpcUrl: "https://down.example", rpcUrls: ["https://up.example"],
+    registry, rpcRetryDelaysMs: [0],
+    fetchFn: async (url) => {
+      rpcCalls.push(url);
+      if (url.includes("down")) throw new Error("fetch failed");
+      return { ok: true, json: async () => ({ result: profileResult }) };
+    }
+  });
+  const prof = await chainRpc.profiles(artist.address);
+  ok("RPC fallback answers after primary failure",
+    prof.exists === true && rpcCalls[0].includes("down") &&
+    rpcCalls.some((u) => u.includes("up")));
+  const deadRpc = createChain({
+    rpcUrl: "https://down.example", registry, rpcRetryDelaysMs: [0],
+    fetchFn: async () => ({ ok: false, json: async () => ({}) })
+  });
+  await rejects("all RPCs down still fails closed",
+    () => deadRpc.profiles(artist.address), /rpc failed/);
+}
 
 // Fail-closed secrets.
 assert.throws(() => createRoutes({ bav, registry, db, media: kv,

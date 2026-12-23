@@ -9,6 +9,9 @@ compatibility_date = "2026-12-01"
 
 [vars]
 RPC_URL = "https://polygon-bor-rpc.publicnode.com"
+# Fallbacks tried (with retry) when the primary RPC throttles/fails,
+# so one down endpoint cannot block an upload session.
+RPC_URLS = "https://polygon-rpc.com,https://polygon.llamarpc.com"
 BAV_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd"
 SESSION_TTL_SECONDS = "600"
 MAX_UPLOAD_BYTES = "2000000000"
