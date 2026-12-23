@@ -829,7 +829,7 @@ const frozenBadge = (track) => track && track.frozen
 async function requireTrackNotFrozen(trackId, action) {
   let frozen = false;
   try { frozen = await registry.trackFrozen(trackId); } catch (_) { frozen = false; }
-  if (frozen) throw new Error("Track #" + trackId.toString() + " is frozen by the platform; " + action + " is blocked.");
+  if (frozen) throw new Error("Track " + trackId.toString() + " is frozen by the platform; " + action + " is blocked.");
   return frozen;
 }
 function coverHtml(track) {
@@ -1034,7 +1034,7 @@ async function trackCard(track) {
   el.innerHTML = `${coverHtml(track)}
     <h3>${esc(track.description)}</h3>
     ${isEntryTrack(track.trackId) ? `<div class="row"><span class="pill warn">Entry key — ${ENTRY_MINUTES}-minute work, invite-gifted only</span></div>` : ""}
-    <div class="meta">Track #${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
+    <div class="meta">${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
     Artist: ${esc(await artistLabel(track.artist))}</div>
     ${track.frozen ? `<div class="row">${frozenBadge(track)}</div>` : ""}
     <div class="price">${usdcFmt(track.price)} <span class="meta">per copy</span></div>
@@ -1425,7 +1425,7 @@ async function replaceCover(track, file) {
   const imageURI = await uploadCoverOnly(coverPart, track.trackId);
   const fresh = await registry.tracks(track.trackId);
   const receipt = await confirmAndSend({
-    title: "Replace cover — track #" + track.trackId.toString(),
+    title: "Replace cover — track " + track.trackId.toString(),
     rows: [["New cover", imageURI],
            ["Sample / master URIs", "unchanged (read fresh from chain)"],
            ["Fee", "$0.00 USDC — gas only"]],
@@ -1434,7 +1434,7 @@ async function replaceCover(track, file) {
   });
   if (receipt) {
     trackCache.delete(String(track.trackId));
-    setStatus("Cover replaced for track #" + track.trackId.toString() +
+    setStatus("Cover replaced for track " + track.trackId.toString() +
       " — picture only; every copy keeps playing.");
     await loadLibrary(); await loadMarketplace();
   }
@@ -1616,7 +1616,7 @@ async function createTrack() {
       try { newTrackId = (await registry.nextTrackId()) - 1n; } catch (_) { /* display only */ }
     }
     if (newTrackId !== null && newTrackId > 0n)
-      showNextStep("<b>Your track is registered (track #" + newTrackId.toString() +
+      showNextStep("<b>Your track is registered (track " + newTrackId.toString() +
         "). Next: mint your first copy</b> — then pin it for sale at your track price.",
         "Mint my first copy", async () => { hideNextStep(); await mintCopy(newTrackId); });
     else
@@ -2519,7 +2519,7 @@ async function campaignCard(id, c) {
   el.className = "card";
   el.innerHTML = `
     <h3>Campaign #${id.toString()} — ${(Number(c.bps) / 100).toFixed(2)}% commission</h3>
-    <div class="meta">${track ? esc(track.description) + "<br>" : ""}Track #${c.trackId.toString()} ·
+    <div class="meta">${track ? esc(track.description) + "<br>" : ""}${c.trackId.toString()} ·
     Seller: ${esc(await artistLabel(c.seller))}<br>
     ${c.active && !expired ? "Active" : expired ? "Expired" : "Inactive"} ·
     ${c.expiry === 0n ? "no expiry" : "expires " + new Date(Number(c.expiry) * 1000).toLocaleDateString()}<br>
