@@ -1,6 +1,6 @@
 # Bolted Audio
 
-**Gumroad, but with music distribution via locked NFT content inside the platform.**
+**Your work. Your price. Locked to your buyers.**
 
 Artists sell music directly to listeners. What the buyer gets is not a download link or a stream that can be taken away — it is a locked music file NFT (a `.bolt` file) that lives in the buyer's own wallet and plays inside the Bolted Audio platform. Lose your phone, keep your music: the copy is yours, recorded on-chain, and it comes back with your wallet.
 
