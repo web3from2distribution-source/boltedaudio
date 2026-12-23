@@ -1226,7 +1226,7 @@ async function sendFile(tokenId, toText) {
 
 /* Artist-side encryption. The master is encrypted HERE, in the app,
    before anything leaves the device: fresh per-track AES-256-GCM key,
-   .boltenc v1 container (docs/encryption-format.md), contentHash =
+   .boltenc v2 streaming container (docs/encryption-format.md), contentHash =
    SHA-256(plaintext). Only ciphertext is uploaded, with the track key
    hybrid-wrapped (ML-KEM-768 + X25519 -> HKDF-SHA256 -> AES-256-GCM,
    wrap v2) to the key server's public key so the server can release it
@@ -1252,11 +1252,13 @@ const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
 let nobleWrapLibs = null;
 async function loadWrapLibs() {
   if (!nobleWrapLibs) {
-    const [kem, curves] = await Promise.all([
+    const [kem, curves, hashes] = await Promise.all([
       import("https://cdn.jsdelivr.net/npm/@noble/post-quantum@0.8.0/ml-kem.js/+esm"),
-      import("https://cdn.jsdelivr.net/npm/@noble/curves@2.5.0/ed25519.js/+esm")
+      import("https://cdn.jsdelivr.net/npm/@noble/curves@2.5.0/ed25519.js/+esm"),
+      import("https://cdn.jsdelivr.net/npm/@noble/hashes@2.5.0/sha2.js/+esm")
     ]);
-    nobleWrapLibs = { ml_kem768: kem.ml_kem768, x25519: curves.x25519 };
+    nobleWrapLibs = { ml_kem768: kem.ml_kem768, x25519: curves.x25519,
+      sha256: hashes.sha256 };
   }
   return nobleWrapLibs;
 }
@@ -1308,42 +1310,122 @@ async function hybridWrapTrackKey(serverPublicKey, trackKey, labelHash, role) {
   ikm.fill(0); kek.fill(0);
   return wrapped;
 }
-/* Encrypt one file locally and wrap its key for the server. Returns the
-   upload part plus the plaintext hash the artist attests by signing.
-   Wrap label binds contentHash + role (sample wraps bind the MASTER
-   contentHash, matching the server unwrap). Self-test: decrypt the
-   container and re-hash before uploading, so a
-   malformed container or wrap never reaches the server. */
-async function encryptForUpload(file, wrapKey, role, labelHash) {
-  const plain = new Uint8Array(await file.arrayBuffer());
-  const plainHash = await sha256HexOf(plain);
+/* Streaming v2: the file is read in 5 MiB slices only — hash pass,
+   then encrypt+upload pass — so a 1.55 GB video never sits in tab
+   memory whole. Per-piece AES-256-GCM: nonce = baseIV with last u32
+   XOR piece index; AAD = header || u32BE(index) || u32BE(total) ||
+   finalFlag. Each piece is decrypt-verified against its plaintext
+   slice before upload. One wallet signature opens the upload session
+   (master + sample); pieces carry the HMAC session token only. */
+const STREAM_PIECE_BYTES = 5 * 1024 * 1024;
+const MAX_MASTER_BYTES = 2_000_000_000;
+const MAX_SAMPLE_BYTES = 100_000_000;
+const hexOf = (bytes) => "0x" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+async function hashFileStreaming(file, label) {
+  const { sha256 } = await loadWrapLibs();
+  const h = sha256.create();
+  const total = Math.ceil(file.size / STREAM_PIECE_BYTES);
+  for (let i = 0; i < total; i++) {
+    const slice = new Uint8Array(await file.slice(
+      i * STREAM_PIECE_BYTES, (i + 1) * STREAM_PIECE_BYTES).arrayBuffer());
+    h.update(slice);
+    if (label) setStatus("Hashing " + label + " piece " + (i + 1) + " of " + total +
+      " (streaming, file stays on this device)…");
+  }
+  return hexOf(h.digest());
+}
+function v2Header(baseIv, plainBytes, totalPieces) {
+  const header = new Uint8Array(64);
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0); // "BOLT" v2, headerLen 64 BE
+  header.set(baseIv, 8);
+  const dv = new DataView(header.buffer);
+  dv.setUint32(20, STREAM_PIECE_BYTES);
+  dv.setUint32(24, totalPieces);
+  dv.setBigUint64(28, BigInt(plainBytes));
+  return header;
+}
+function v2Nonce(baseIv, index) {
+  const nonce = Uint8Array.from(baseIv);
+  const dv = new DataView(nonce.buffer);
+  dv.setUint32(8, (dv.getUint32(8) ^ index) >>> 0);
+  return nonce;
+}
+function v2Aad(header, index, totalPieces) {
+  const aad = new Uint8Array(64 + 9);
+  aad.set(header, 0);
+  const dv = new DataView(aad.buffer);
+  dv.setUint32(64, index);
+  dv.setUint32(68, totalPieces);
+  aad[72] = index === totalPieces - 1 ? 1 : 0;
+  return aad;
+}
+async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHash, session) {
+  const totalPieces = Math.ceil(file.size / STREAM_PIECE_BYTES);
+  if (session.alreadyStored)
+    return { plainHash, part: { chunked: { version: 2, alreadyStored: true },
+      uploadSession: session.sessionToken } };
+  const { sha256 } = await loadWrapLibs();
   const trackKey = crypto.getRandomValues(new Uint8Array(32));
   try {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const header = new Uint8Array(20);
-    header.set([0x42, 0x4f, 0x4c, 0x54, 1, 0, 0, 20], 0); // "BOLT" v1, headerLen 20 BE
-    header.set(iv, 8);
-    const aesKey = await crypto.subtle.importKey("raw", trackKey, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
-    const body = new Uint8Array(await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: header }, aesKey, plain));
-    const container = new Uint8Array(header.length + body.length);
-    container.set(header, 0); container.set(body, header.length);
-    // Self-test decrypt + hash before anything is uploaded.
-    const check = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, additionalData: header }, aesKey, body);
-    if ((await sha256HexOf(new Uint8Array(check))) !== plainHash)
-      throw new Error("local encryption self-test failed — nothing uploaded");
-    const wrapped = await hybridWrapTrackKey(
-      wrapKey, trackKey, labelHash || plainHash, role);
-    return {
-      plainHash,
-      part: {
-        ciphertext: bytesToBase64(container),
-        wrappedKey: bytesToBase64(wrapped),
-        keyHash: await sha256HexOf(trackKey),
-        ciphertextHash: await sha256HexOf(container)
+    const baseIv = crypto.getRandomValues(new Uint8Array(12));
+    const header = v2Header(baseIv, file.size, totalPieces);
+    const aesKey = await crypto.subtle.importKey("raw", trackKey,
+      { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+    const cipherHash = sha256.create();
+    cipherHash.update(header);
+    const parts = [], bakParts = [];
+    let containerBytes = header.length;
+    for (let i = 0; i < totalPieces; i++) {
+      const plain = new Uint8Array(await file.slice(
+        i * STREAM_PIECE_BYTES, (i + 1) * STREAM_PIECE_BYTES).arrayBuffer());
+      const nonce = v2Nonce(baseIv, i), aad = v2Aad(header, i, totalPieces);
+      const cipher = new Uint8Array(await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad }, aesKey, plain));
+      // Self-test this piece before it leaves the device.
+      const check = new Uint8Array(await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad }, aesKey, cipher));
+      if (check.length !== plain.length ||
+          check.some((b, j) => b !== plain[j]))
+        throw new Error("local encryption self-test failed — nothing uploaded");
+      cipherHash.update(cipher);
+      containerBytes += cipher.length;
+      const wire = i === 0
+        ? (() => { const w = new Uint8Array(64 + cipher.length);
+            w.set(header, 0); w.set(cipher, 64); return w; })()
+        : cipher;
+      let out = null, lastErr = "";
+      for (let attempt = 0; attempt < 3 && !out; attempt++) {
+        try {
+          const cr = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/uploadChunk", {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream",
+              "X-BAV-Wallet": account, "X-BAV-Track-Id": "0",
+              "X-BAV-Content-Hash": labelHash, "X-BAV-Index": String(i),
+              "X-BAV-Total": String(totalPieces), "X-BAV-Role": role,
+              "X-BAV-Upload-Session": session.sessionToken },
+            body: wire });
+          if (cr.ok) out = await cr.json();
+          else lastErr = await cr.text();
+        } catch (e) { lastErr = e.message; }
+        if (!out) await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
       }
-    };
+      if (!out) throw new Error(role + " piece " + (i + 1) + " of " + totalPieces +
+        " failed — retry resumes with the same session: " + lastErr);
+      parts.push({ partNumber: i + 1, etag: out.etag });
+      bakParts.push({ partNumber: i + 1, etag: out.bakEtag });
+      setStatus("Uploading " + role + " piece " + (i + 1) + " of " + totalPieces +
+        " — encrypted streaming, no more signatures for this upload.");
+    }
+    const wrapped = await hybridWrapTrackKey(wrapKey, trackKey, labelHash, role);
+    return { plainHash, part: {
+      chunked: { version: 2, total: totalPieces, bytes: containerBytes,
+        plainBytes: file.size, piecePlainBytes: STREAM_PIECE_BYTES,
+        parts, bakParts },
+      uploadSession: session.sessionToken,
+      wrappedKey: bytesToBase64(wrapped),
+      keyHash: await sha256HexOf(trackKey),
+      ciphertextHash: hexOf(cipherHash.digest())
+    } };
   } finally {
     trackKey.fill(0); // raw key zeroed; only the wrapped copy leaves the device
   }
@@ -1360,6 +1442,8 @@ function coverMagicKind(bytes) {
    oversize/over-dimension so a phone photo does not bloat storage.
    Original file on the artist's device is untouched. */
 async function prepareCover(file) {
+  if (file.size > 20 * 1024 * 1024)
+    throw new Error("Cover image is over 20 MB — pick a smaller image (it downscales to 1024px here).");
   const raw = new Uint8Array(await file.arrayBuffer());
   if (!coverMagicKind(raw))
     throw new Error("That cover file is not a JPG, PNG, or WebP image (checked by file contents). Pick the image file itself.");
@@ -1441,10 +1525,8 @@ async function replaceCover(track, file) {
 }
 async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
-  if (file.size > 4_000_000_000) throw new Error("Master file is over 4 GB — too large.");
-  if (sampleFile && sampleFile.size > 100_000_000) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
-  // The key server requires an on-chain profile before it accepts an
-  // upload; create the free profile first if this wallet has none.
+  if (file.size > MAX_MASTER_BYTES) throw new Error("Master file is over 2 GB — too large.");
+  if (sampleFile && sampleFile.size > MAX_SAMPLE_BYTES) throw new Error("Sample file is over 100 MB — too large for the key-server upload.");
   try {
     const profile = await registry.profiles(account);
     if (!profile.exists) {
@@ -1454,64 +1536,51 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
     }
   } catch (e) {
     if (/profile/i.test(errText(e))) throw e;
-    /* profile read failure surfaces at upload instead */
   }
   const { publicKey: wrapKey, fingerprint } = await fetchServerWrapKey();
   setStatus("Key-server wrapping-key fingerprint: " + fingerprint +
     " — pin this out-of-band; if it ever changes unexpectedly, do not upload.\n" +
-    "Encrypting " + file.name + " in this app — only ciphertext will be uploaded…");
-  const master = await encryptForUpload(file, wrapKey, "master");
+    "Hashing " + file.name + " in streaming pieces — only ciphertext will be uploaded…");
+  const masterHash = await hashFileStreaming(file, "master");
+  const sampleHash = sampleFile ? await hashFileStreaming(sampleFile, "sample") : null;
+  // ONE wallet signature opens the whole upload session (master+sample).
+  const { message, signature } = await signedServerMessage("upload", 0);
+  const sr = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/uploadSession", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet: account, trackId: 0, contentHash: masterHash,
+      master: { plainBytes: file.size,
+        totalPieces: Math.ceil(file.size / STREAM_PIECE_BYTES) },
+      sample: sampleFile ? { plainBytes: sampleFile.size, sampleHash,
+        totalPieces: Math.ceil(sampleFile.size / STREAM_PIECE_BYTES) } : null,
+      entryWots: entryWotsPayload(), message, signature })
+  });
+  if (!sr.ok) throw new Error("key server refused the upload session: " + (await sr.text()));
+  const session = await sr.json();
+  const master = await encryptAndUploadStreaming(
+    file, wrapKey, "master", masterHash, masterHash, session.master);
   const body = {
-    wallet: account,
-    trackId: 0, // pre-registration upload; the artist registers the returned URIs
-    contentHash: master.plainHash,
-    ...master.part,
-    fileName: file.name,
+    wallet: account, trackId: 0, contentHash: masterHash,
+    ...master.part, fileName: file.name,
     mediaType: Number($("mediaType").value)
   };
   if (sampleFile) {
-    const sample = await encryptForUpload(sampleFile, wrapKey, "sample", master.plainHash);
-    body.sample = { sampleHash: sample.plainHash, ...sample.part };
+    const sample = await encryptAndUploadStreaming(
+      sampleFile, wrapKey, "sample", masterHash, sampleHash, session.sample);
+    body.sample = { sampleHash, ...sample.part };
   }
-  if (coverPart) body.cover = coverPart; // rides the same signed upload — no new step
-  body.entryWots = entryWotsPayload(); // entry-gate line; creator/disabled = null
-  // Sign after encryption so the fresh signature covers the upload window.
-  const { message, signature } = await signedServerMessage("upload", 0);
-  body.message = message; body.signature = signature;
-  setStatus("Uploading ciphertext to the key server (plaintext never leaves this device)…");
-  // Chunked upload: 5MB binary pieces (octet-stream + X-BAV-* headers), resume by re-send, manifest commit in final /upload.
-  // Order of operations unchanged: encrypt -> upload -> register -> mint -> pin.
-  if (body.ciphertext && body.ciphertext.length > 5*1024*1024) {
-    const raw = Uint8Array.from(atob(body.ciphertext), c=>c.charCodeAt(0));
-    const total = Math.ceil(raw.length/(5*1024*1024));
-    for(let i=0;i<total;i++){
-      const piece = raw.subarray(i*5*1024*1024,(i+1)*5*1024*1024);
-      // binary piece sent as-is (octet-stream), no base64
-      let cr=null,lastErr="";
-      for(let attempt=0;attempt<3;attempt++){
-        const {message:m2,signature:s2}=await signedServerMessage("upload",0);
-        try{ cr=await fetch(KEY_SERVER_URL.replace(/\/$/,"")+"/uploadChunk",{method:"POST",headers:{"Content-Type":"application/octet-stream","X-BAV-Wallet":account,"X-BAV-Track-Id":"0","X-BAV-Content-Hash":master.plainHash,"X-BAV-Index":String(i),"X-BAV-Total":String(total),"X-BAV-Message":encodeURIComponent(m2),"X-BAV-Signature":s2},
-        body:piece});
-        if(cr.ok) break; lastErr=await cr.text(); }catch(e){ lastErr=e.message; }
-        await new Promise(r=>setTimeout(r,2000*(attempt+1)));
-      }
-      if(!cr||!cr.ok) throw new Error("chunk "+i+" failed — retry resumes: "+lastErr);
-      setStatus("Uploading piece "+(i+1)+" of "+total+" — sign each signature when MetaMask asks. If you don't pay attention you will miss a signature and have to sign it again.");
-    }
-    body.chunked={total,bytes:raw.length}; delete body.ciphertext;
-    const {message:m3,signature:s3}=await signedServerMessage("upload",0);
-    body.message=m3; body.signature=s3;
-  }
+  if (coverPart) body.cover = coverPart;
+  body.entryWots = entryWotsPayload();
+  setStatus("Finishing upload — key server commits the streamed ciphertext…");
   const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
   if (!r.ok) throw new Error("key server refused the upload: " + (await r.text()));
-  const out = await r.json(); // { mediaURI, contentHash }
+  const out = await r.json();
   if (!out.mediaURI || !/^0x[0-9a-fA-F]{64}$/.test(out.contentHash || ""))
     throw new Error("key server upload returned no usable mediaURI/contentHash — track not registered.");
-  if (out.contentHash.toLowerCase() !== master.plainHash.toLowerCase())
+  if (out.contentHash.toLowerCase() !== masterHash.toLowerCase())
     throw new Error("key server returned a different contentHash than the locally computed one — track not registered.");
   return out;
 }
@@ -1705,14 +1774,15 @@ function sessionExpiryMs(released) {
   if (!Number.isFinite(n)) return null;
   return n < 1e12 ? n * 1000 : n; // accept epoch seconds or milliseconds
 }
-/* Decrypt a .boltenc payload in memory and play it. `released` is the key
-   server's { key (base64, 32 bytes), url, expiresAt/session } response;
+/* Decrypt a .boltenc payload and play it. v2 streams piece by piece:
+   ciphertext is pulled from the response reader, each 5 MiB piece is
+   GCM-decrypted and appended to Blob parts (browser spools to disk),
+   plaintext hash is incremental — a 1.55 GB video never sits in tab
+   memory whole. v1 legacy containers decrypt whole (beta-sized).
+   `released` is the key server's { key, url, expiresAt/session };
    the ciphertext URL itself is never written into the DOM or status.
-   Only the .boltenc v1 container is accepted (20-byte "BOLT" header, IV
-   at offset 8, header as AAD, tag appended) — docs/encryption-format.md
-   is the spec. When expectedHash is given, SHA-256(plaintext) must match
-   it before playing; this player-side check is what binds the decrypted
-   master to the on-chain contentHash. */
+   When expectedHash is given, SHA-256(plaintext) must match it before
+   playing; this binds the decrypted master to the on-chain hash. */
 async function playEncrypted(released, fallbackUri, mediaType, label, expectedHash) {
   stopPlayer();
   const expiry = sessionExpiryMs(released);
@@ -1725,30 +1795,106 @@ async function playEncrypted(released, fallbackUri, mediaType, label, expectedHa
   try {
     cryptoKey = await crypto.subtle.importKey("raw", currentKeyBytes, { name: "AES-GCM" }, false, ["decrypt"]);
   } finally {
-    clearCurrentKey(); // raw key bytes zeroed; only the non-extractable CryptoKey remains, briefly
+    clearCurrentKey();
   }
   const cipherUrl = mediaUrl(released.url || fallbackUri);
   const r = await fetch(cipherUrl);
   if (!r.ok) throw new Error("ciphertext fetch failed: " + r.status);
-  const buf = new Uint8Array(await r.arrayBuffer());
-  if (!(buf.length >= 36 && buf[0] === 0x42 && buf[1] === 0x4f && buf[2] === 0x4c && buf[3] === 0x54))
-    throw new Error("not a .boltenc v1 container — refusing to play.");
-  const headerLen = (buf[6] << 8) | buf[7];
-  if (buf[4] !== 1 || buf[5] !== 0 || headerLen !== 20)
-    throw new Error("unsupported .boltenc container version/header.");
-  const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: buf.subarray(8, 20), additionalData: buf.subarray(0, headerLen) },
-    cryptoKey, buf.subarray(headerLen));
-  cryptoKey = null;
-  if (expectedHash) {
-    const digest = await crypto.subtle.digest("SHA-256", plain);
-    const hex = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    if (hex.toLowerCase() !== String(expectedHash).toLowerCase()) {
+  if (!r.body || !r.body.getReader) throw new Error("streaming playback not supported in this browser.");
+  const reader = r.body.getReader();
+  const queue = [];
+  let queued = 0, ended = false;
+  async function fill(min) {
+    while (queued < min && !ended) {
+      const { done, value } = await reader.read();
+      if (done) { ended = true; break; }
+      queue.push(value); queued += value.length;
+    }
+  }
+  async function take(n) {
+    await fill(n);
+    if (queued < n) return null;
+    const out = new Uint8Array(n);
+    let off = 0;
+    while (off < n) {
+      const head = queue[0], takeN = Math.min(head.length, n - off);
+      out.set(head.subarray(0, takeN), off);
+      off += takeN; queued -= takeN;
+      if (takeN === head.length) queue.shift();
+      else queue[0] = head.subarray(takeN);
+    }
+    return out;
+  }
+  const magic = await take(8);
+  if (!magic || magic[0] !== 0x42 || magic[1] !== 0x4f ||
+      magic[2] !== 0x4c || magic[3] !== 0x54 || magic[5] !== 0)
+    throw new Error("not a .boltenc container — refusing to play.");
+  const headerLen = (magic[6] << 8) | magic[7];
+  const restHeader = await take(headerLen - 8);
+  if (!restHeader) throw new Error("truncated .boltenc container — refusing to play.");
+  const header = new Uint8Array(headerLen);
+  header.set(magic, 0); header.set(restHeader, 8);
+  const blobParts = [];
+  if (magic[4] === 2 && headerLen === 64) {
+    const dv = new DataView(header.buffer);
+    const pieceBytes = dv.getUint32(20), totalPieces = dv.getUint32(24);
+    const plainBytes = Number(dv.getBigUint64(28));
+    if (pieceBytes !== STREAM_PIECE_BYTES || totalPieces < 1 ||
+        plainBytes < 1 || plainBytes > MAX_MASTER_BYTES ||
+        totalPieces !== Math.ceil(plainBytes / pieceBytes))
+      throw new Error("unsupported .boltenc v2 header — refusing to play.");
+    const { sha256 } = await loadWrapLibs();
+    const plainHash = sha256.create();
+    const baseIv = header.subarray(8, 20);
+    for (let i = 0; i < totalPieces; i++) {
+      const plainLen = Math.min(pieceBytes, plainBytes - i * pieceBytes);
+      const cipher = await take(plainLen + 16);
+      if (!cipher) throw new Error("truncated .boltenc stream — refusing to play.");
+      const plain = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: v2Nonce(baseIv, i),
+          additionalData: v2Aad(header, i, totalPieces) }, cryptoKey, cipher);
+      plainHash.update(new Uint8Array(plain));
+      blobParts.push(plain);
+      if (totalPieces > 1)
+        setStatus("Decrypting piece " + (i + 1) + " of " + totalPieces + "…");
+    }
+    if (expectedHash && hexOf(plainHash.digest()).toLowerCase() !==
+        String(expectedHash).toLowerCase()) {
       stopPlayer("Player locked.");
       throw new Error("decrypted master does not match the on-chain contentHash — refusing to play (possible URI swap).");
     }
+  } else if (magic[4] === 1 && headerLen === 20) {
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const chunk = await take(Math.min(queued || 1, 8 * 1024 * 1024));
+      if (!chunk) break;
+      parts.push(chunk); total += chunk.length;
+      if (total > 256 * 1024 * 1024)
+        throw new Error("legacy .boltenc v1 file too large for whole-file playback — re-upload as v2.");
+      if (ended && queued === 0) break;
+    }
+    const body = new Uint8Array(total);
+    let off = 0;
+    for (const part of parts) { body.set(part, off); off += part.length; }
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: header.subarray(8, 20), additionalData: header },
+      cryptoKey, body);
+    if (expectedHash) {
+      const digest = await crypto.subtle.digest("SHA-256", plain);
+      if (hexOf(new Uint8Array(digest)).toLowerCase() !==
+          String(expectedHash).toLowerCase()) {
+        stopPlayer("Player locked.");
+        throw new Error("decrypted master does not match the on-chain contentHash — refusing to play (possible URI swap).");
+      }
+    }
+    blobParts.push(plain);
+  } else {
+    throw new Error("unsupported .boltenc container version/header.");
   }
-  const blob = new Blob([plain], { type: MIME_BY_TYPE[Number(mediaType)] || "application/octet-stream" });
+  cryptoKey = null;
+  const blob = new Blob(blobParts,
+    { type: MIME_BY_TYPE[Number(mediaType)] || "application/octet-stream" });
   playBlobUrl(URL.createObjectURL(blob), mediaType, label);
   if (expiry) {
     playerLockTimer = setTimeout(
@@ -2679,6 +2825,11 @@ $("coverFile").onchange = (ev) => {
     status.textContent = "That file didn't load as an image — pick a JPG, PNG, or WebP cover file."; };
   img.src = url;
 };
+$("sampleFile").onchange = (ev) => {
+  const file = ev.target.files[0];
+  if (file && file.size > MAX_SAMPLE_BYTES)
+    setStatus("Sample is over 100 MB — pick a shorter preview clip.");
+};
 $("imageURI").onchange = async (ev) => {
   const uri = ev.target.value.trim();
   if (!uri || ($("coverFile").files && $("coverFile").files[0])) return;
@@ -2695,14 +2846,18 @@ $("imageURI").onchange = async (ev) => {
     status.textContent = errText(e);
   }
 };
-$("hashFile").onchange = async (ev) => {
+$("hashFile").onchange = (ev) => {
+  // Metadata only on select: hashing a 1.55 GB file whole here crashed
+  // the tab. The streaming hash runs in pieces at create time.
   const file = ev.target.files[0];
   if (!file) return;
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  $("contentHash").value = "0x" + [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  setStatus("SHA-256 computed locally for " + file.name + " and filled in." + (KEY_SERVER_URL
-    ? " When you create the track, this master will be encrypted in this app and only ciphertext uploaded; the server never receives the plaintext."
-    : " No key server is configured, so it cannot be encrypted here — registering a plain master URI would make it public and permanent (test-only box required)."));
+  $("contentHash").value = "";
+  const mb = (file.size / 1e6).toFixed(1);
+  setStatus(file.name + " selected (" + mb + " MB). " + (file.size > MAX_MASTER_BYTES
+    ? "Over the 2 GB master limit — pick a smaller file."
+    : KEY_SERVER_URL
+      ? "When you create the track, it is hashed, encrypted, and uploaded in streaming pieces; only ciphertext leaves this device, with one signature for the whole upload."
+      : "No key server is configured, so it cannot be encrypted here — registering a plain master URI would make it public and permanent (test-only box required)."));
 };
 if (window.ethereum) {
   window.ethereum.on && window.ethereum.on("accountsChanged", () => { stopPlayer(); location.reload(); });

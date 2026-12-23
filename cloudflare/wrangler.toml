@@ -2,10 +2,10 @@ name = "bav-key-server"
 main = "worker.mjs"
 compatibility_date = "2026-12-01"
 # Standard runtime only: no nodejs_compat flag needed (@noble + WebCrypto).
-# R2 enabled 2026-12-21 for video: bucket bav-media-r2 (create in dashboard
-# R2 > Create bucket, payment method required by Cloudflare). Worker prefers
-# MEDIA_R2, falls back to KV MEDIA until bucket exists. Storage charge:
-# first GB free, then $0.10/GB/month (cost ~$0.015), separate line.
+# R2 bucket bav-media-r2 created 2026-12-22. New ciphertext streams to
+# R2 (MEDIA_R2, multipart object + .bak double-back); KV MEDIA stays
+# attached as the legacy fallback for ciphertext/covers already stored
+# there. Storage charge: first GB free, then $0.05/GB/month, separate line.
 
 [vars]
 RPC_URL = "https://polygon-bor-rpc.publicnode.com"
@@ -40,5 +40,6 @@ binding = "MEDIA"
 # attached manually under Worker > Settings > Bindings.
 id = "eaaf719705bb48fdb43ed2fca5d3a424"
 
-# R2 binding re-add after bucket bav-media-r2 created (payment step pending)
-# [[r2_buckets]] binding="MEDIA_R2" bucket_name="bav-media-r2"
+[[r2_buckets]]
+binding = "MEDIA_R2"
+bucket_name = "bav-media-r2"

@@ -10,8 +10,11 @@ import { ethers } from "ethers";
 import * as nodeServer from "../../bav-key-server.mjs";
 import worker, {
   createRoutes, unlockChallenge, wrapTrackKey, unwrapTrackKey,
-  parseServerKeypair, sha256Hex, recoverSigner, WRAPPED_KEY_BYTES
+  parseServerKeypair, sha256Hex, recoverSigner, WRAPPED_KEY_BYTES,
+  r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header
 } from "../worker.mjs";
+const readStream = async (stream) =>
+  Buffer.from(await new Response(stream).arrayBuffer());
 
 let passed = 0;
 const ok = (name, cond) => { assert(cond, name); passed++; console.log("ok -", name); };
@@ -320,8 +323,8 @@ ok("entitled sample releases sample key",
 
 // Media serving + hash-name guard.
 const media = await routes.media(`${masterHash}.boltenc`);
-ok("media serves ciphertext", Buffer.from(media.raw).equals(
-  Buffer.from(mp.ciphertext, "base64")));
+ok("media serves ciphertext (streamed)", (await readStream(media.stream)).equals(
+  Buffer.from(mp.ciphertext, "base64")) && media.bytes > 0);
 await rejects("media rejects non-hash name", () =>
   routes.media("../../etc/passwd"), /not found/);
 
@@ -346,7 +349,7 @@ await rejects("media rejects non-hash name", () =>
   kv.objs.set(`${masterHash}.boltenc#manifest`,
     new TextEncoder().encode(JSON.stringify(manifest)));
   const again = await routes.media(`${masterHash}.boltenc`);
-  ok("media restored after KV repair", Buffer.from(again.raw).equals(
+  ok("media restored after KV repair", (await readStream(again.stream)).equals(
     Buffer.from(mp.ciphertext, "base64")));
 }
 
@@ -477,6 +480,180 @@ await rejects("media rejects non-hash name", () =>
     rEntry.status === 200 && entryJson.configured === true &&
     entryJson.entryTrackId === 7);
 }
+
+// ---- Streaming v2 + R2 multipart double-back + legacy KV fallback ----
+function mockR2() {
+  const objs = new Map(), uploads = new Map();
+  let seq = 0;
+  return {
+    objs,
+    async put(k, v) {
+      objs.set(k, typeof v === "string" ? Buffer.from(v) : Buffer.from(v));
+    },
+    async get(k, opts) {
+      const v = objs.get(k);
+      if (!v) return null;
+      const body = opts?.range
+        ? v.subarray(opts.range.offset, opts.range.offset + opts.range.length)
+        : v;
+      return { size: v.length, body: new Response(body).body,
+        async text() { return body.toString(); },
+        async arrayBuffer() {
+          return body.buffer.slice(body.byteOffset, body.byteOffset + body.length);
+        } };
+    },
+    async head(k) {
+      const v = objs.get(k);
+      return v ? { size: v.length } : null;
+    },
+    async createMultipartUpload(k) {
+      const uploadId = "up-" + (++seq);
+      uploads.set(uploadId, { key: k, parts: new Map() });
+      return { uploadId, key: k };
+    },
+    resumeMultipartUpload(k, uploadId) {
+      const up = uploads.get(uploadId);
+      assert(up && up.key === k, "multipart resume key/id");
+      return {
+        async uploadPart(partNumber, bytes) {
+          const buf = Buffer.from(bytes);
+          up.parts.set(partNumber, buf);
+          return { partNumber, etag: "etag-" + partNumber + "-" + buf.length };
+        },
+        async complete(parts) {
+          const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+          objs.set(k, Buffer.concat(ordered.map(x => up.parts.get(x.partNumber))));
+          uploads.delete(uploadId);
+          return { key: k };
+        },
+        async abort() { uploads.delete(uploadId); }
+      };
+    }
+  };
+}
+{
+  const r2 = mockR2();
+  const db2 = mockDb();
+  const legacyKv = mockKv();
+  // Legacy cover/ciphertext already in KV must stay readable with R2 on.
+  const routes2 = createRoutes({
+    bav, registry, db: db2, media: r2AsKv(r2), legacyMedia: legacyKv, r2,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    maxUploadBytes: 2_000_000_000
+  });
+  // Plaintext just over one piece -> 2 pieces, deterministic pattern.
+  const plain = Buffer.alloc(STREAM_PIECE_PLAIN_BYTES + 12345);
+  for (let i = 0; i < plain.length; i += 4096) plain[i] = i / 4096 % 251;
+  const v2Hash = sha256Hex(new Uint8Array(plain));
+  const totalPieces = 2;
+  const sess = await routes2.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: v2Hash,
+    master: { plainBytes: plain.length, totalPieces }
+  }));
+  ok("v2 session opens with one signature, R2 multipart",
+    sess.json.master.storage === "r2-multipart" &&
+    !!sess.json.master.sessionToken && sess.json.piecePlainBytes === STREAM_PIECE_PLAIN_BYTES);
+  await rejects("v2 session over 2 GB cap refused", async () =>
+    routes2.uploadSession(await signed(artist, "upload", 0, {
+      trackId: 0, contentHash: v2Hash,
+      master: { plainBytes: 2_000_000_001, totalPieces: 382 }
+    })), /over 2000 MB/);
+  // Encrypt pieces exactly as the app does.
+  const trackKey = crypto.randomBytes(32);
+  const baseIv = crypto.randomBytes(12);
+  const header = Buffer.alloc(64);
+  header.set([0x42, 0x4f, 0x4c, 0x54, 2, 0, 0, 64], 0);
+  baseIv.copy(header, 8);
+  header.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
+  header.writeUInt32BE(totalPieces, 24);
+  header.writeBigUInt64BE(BigInt(plain.length), 28);
+  ok("v2 header parses", parseBoltencV2Header(new Uint8Array(header))?.plainBytes === plain.length);
+  const cipherHash = crypto.createHash("sha256").update(header);
+  const parts = [], bakParts = [];
+  for (let i = 0; i < totalPieces; i++) {
+    const slice = plain.subarray(i * STREAM_PIECE_PLAIN_BYTES,
+      (i + 1) * STREAM_PIECE_PLAIN_BYTES);
+    const nonce = Buffer.from(baseIv);
+    nonce.writeUInt32BE((nonce.readUInt32BE(8) ^ i) >>> 0, 8);
+    const aad = Buffer.alloc(73);
+    header.copy(aad, 0); aad.writeUInt32BE(i, 64);
+    aad.writeUInt32BE(totalPieces, 68); aad[72] = i === totalPieces - 1 ? 1 : 0;
+    const cipher = crypto.createCipheriv("aes-256-gcm", trackKey, nonce);
+    cipher.setAAD(aad);
+    const body = Buffer.concat([cipher.update(slice), cipher.final(),
+      cipher.getAuthTag()]);
+    cipherHash.update(body);
+    const wire = i === 0 ? Buffer.concat([header, body]) : body;
+    const out = await routes2.uploadChunk({
+      wallet: artist.address, contentHash: v2Hash, role: "master",
+      index: i, total: totalPieces,
+      uploadSession: sess.json.master.sessionToken
+    }, wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
+    parts.push({ partNumber: i + 1, etag: out.json.etag });
+    bakParts.push({ partNumber: i + 1, etag: out.json.bakEtag });
+  }
+  ok("v2 pieces accepted under session token, etags returned",
+    parts.every(x => x.etag) && bakParts.every(x => x.etag));
+  await rejects("v2 piece with bad session refused", () =>
+    routes2.uploadChunk({ wallet: artist.address, contentHash: v2Hash,
+      role: "master", index: 0, total: totalPieces,
+      uploadSession: "bad.token" }, new ArrayBuffer(10)), /bad session/);
+  const wrapped = await wrapTrackKey(new Uint8Array(serverPublicKey),
+    new Uint8Array(trackKey), v2Hash, false);
+  const fin = await routes2.upload({
+    wallet: artist.address, trackId: 0, contentHash: v2Hash,
+    uploadSession: sess.json.master.sessionToken,
+    chunked: { version: 2, total: totalPieces, parts, bakParts },
+    wrappedKey: Buffer.from(wrapped).toString("base64"),
+    keyHash: sha256Hex(new Uint8Array(trackKey)),
+    ciphertextHash: "0x" + cipherHash.digest("hex")
+  });
+  const objName = `${v2Hash}.boltenc`;
+  ok("v2 final commits R2 object + .bak double-back + manifests",
+    fin.json.mediaURI === `https://keys.example/media/${objName}` &&
+    r2.objs.get(objName).length === 64 + plain.length + 32 &&
+    r2.objs.get(`${objName}.bak`).equals(r2.objs.get(objName)) &&
+    r2.objs.has(`${objName}#manifest`) && r2.objs.has(`${objName}.bak#manifest`) &&
+    db2.records.has(v2Hash));
+  const served = await routes2.media(objName);
+  const servedBytes = await readStream(served.stream);
+  ok("v2 media streams exact container bytes",
+    servedBytes.equals(r2.objs.get(objName)) && served.bytes === servedBytes.length);
+  // Decrypt streamed container piece by piece (player algorithm).
+  {
+    const hdr = servedBytes.subarray(0, 64);
+    const out = [];
+    let off = 64;
+    for (let i = 0; i < totalPieces; i++) {
+      const plainLen = Math.min(STREAM_PIECE_PLAIN_BYTES,
+        plain.length - i * STREAM_PIECE_PLAIN_BYTES);
+      const body = servedBytes.subarray(off, off + plainLen + 16);
+      off += plainLen + 16;
+      const nonce = Buffer.from(hdr.subarray(8, 20));
+      nonce.writeUInt32BE((nonce.readUInt32BE(8) ^ i) >>> 0, 8);
+      const aad = Buffer.alloc(73);
+      hdr.copy(aad, 0); aad.writeUInt32BE(i, 64);
+      aad.writeUInt32BE(totalPieces, 68); aad[72] = i === totalPieces - 1 ? 1 : 0;
+      const decipher = crypto.createDecipheriv("aes-256-gcm", trackKey, nonce);
+      decipher.setAAD(aad);
+      decipher.setAuthTag(body.subarray(body.length - 16));
+      out.push(Buffer.concat([decipher.update(body.subarray(0, body.length - 16)),
+        decipher.final()]));
+    }
+    ok("v2 per-piece decrypt round-trips plaintext + hash",
+      Buffer.concat(out).equals(plain) &&
+      sha256Hex(new Uint8Array(Buffer.concat(out))) === v2Hash);
+  }
+  // Re-session same master: alreadyStored, no new multipart, key kept.
+  const sess2 = await routes2.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: v2Hash,
+    master: { plainBytes: plain.length, totalPieces }
+  }));
+  ok("v2 re-upload session alreadyStored (key never rotates)",
+    sess2.json.master.alreadyStored === true);
+}
+
 
 // Fail-closed secrets.
 assert.throws(() => createRoutes({ bav, registry, db, media: kv,

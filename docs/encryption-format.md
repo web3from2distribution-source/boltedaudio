@@ -1,4 +1,4 @@
-# Bolted Audio encryption format — `.boltenc` v1 container, key-wrap v2
+# Bolted Audio encryption format — `.boltenc` v2 streaming container (v1 readable), key-wrap v2
 
 One format, shared by the artist upload flow, the key server
 (`bav-key-server.mjs`), and the app player. If any of the three disagrees
@@ -27,22 +27,24 @@ receives plaintext and rejects plaintext uploads outright.
    should also pin it out-of-band — a fake server could otherwise
    collect wrapped keys it can unwrap. This is automatic: no extra
    artist step.
-2. The app generates a fresh per-track AES-256-GCM key, encrypts the
-   master (and optionally a sample clip, own key) into a `.boltenc`
-   container, computes `contentHash = SHA-256(plaintext master)`,
-   self-tests by decrypting and re-hashing, then hybrid-wraps the track
-   key to the server public key (wrap v2 below; label
+2. The app hashes the master (and sample) in 5 MiB streaming slices —
+   selecting a file reads metadata only, never the whole file — then
+   generates a fresh per-track AES-256-GCM key and hybrid-wraps it to
+   the server public key (wrap v2 below; label
    `BAV-KEY-WRAP-v2|<contentHash>|master`; sample: same master
    `contentHash`, role `|sample` — never the sampleHash).
-3. The app `POST /upload`s **ciphertext only** under a fresh wallet
-   signature (on-chain profile required):
-   `{ trackId, contentHash, ciphertext, wrappedKey, keyHash,
-   ciphertextHash, sample?: { sampleHash, ciphertext, wrappedKey,
-   keyHash, ciphertextHash } }` where `keyHash = SHA-256(track key)` and
-   `ciphertextHash = SHA-256(container)`. The server validates container
-   shape and every hash it can check without plaintext, stores/pins the
-   ciphertext, stores the wrapped key (never a raw key), and returns
-   `{ contentHash, mediaURI, sampleURI }`.
+3. **One wallet signature** opens the upload session
+   (`POST /uploadSession`, on-chain profile required, master cap 2 GB,
+   sample cap 100 MB). The app then encrypts and uploads piece by piece
+   (`POST /uploadChunk`, binary, HMAC session token only — no per-piece
+   signatures), self-testing each piece by decrypting it against its
+   plaintext slice. The Worker stores pieces as R2 multipart objects
+   (primary + `.bak` double-back; KV piece fallback without R2) and
+   `POST /upload` under the session token commits: multipart complete,
+   size + header checks, manifest written last, wrapped key stored
+   (never a raw key), `{ contentHash, mediaURI, sampleURI }` returned.
+   `keyHash = SHA-256(track key)`, `ciphertextHash = SHA-256(container)`
+   computed incrementally in the app.
 4. The artist registers those URIs themselves via `createTrack(...)`
    (pre-registration upload, `trackId: 0`) or `updateTrackURIs(...)`
    (existing track; the server first checks
@@ -81,9 +83,9 @@ post-sale swaps.
 |---|---|
 | Algorithm | AES-256-GCM (AEAD) |
 | Key | 32 random bytes, **per track** (samples: separate 32-byte key per track sample) |
-| IV / nonce | 12 random bytes, fresh per encryption, stored in the header |
-| Auth tag | 16 bytes, appended at the end of the container |
-| AAD | The 20-byte container header |
+| IV / nonce | v2: 12-byte random base IV in header; piece nonce = base IV, last u32 XOR piece index. v1: 12-byte IV |
+| Auth tag | 16 bytes per piece (v2) / at container end (v1) |
+| AAD | v2: header ‖ u32BE(index) ‖ u32BE(totalPieces) ‖ finalFlag. v1: 20-byte header |
 | `contentHash` | `SHA-256(plaintext master)`, `bytes32` on-chain |
 | `sampleHash` | `SHA-256(plaintext sample)`, server record only (not on-chain) |
 | Key on the wire | Base64 of the raw 32 bytes, in the `/play` / `/sample` JSON `key` field (release only) |
@@ -134,34 +136,49 @@ compatibility to preserve).
 
 ## Container layout (`.boltenc`)
 
-Whole-file for beta — one container per master, one per sample.
+### v2 (current, streaming)
 
 ```
 offset  size  field
 0       4     magic "BOLT" (0x42 0x4F 0x4C 0x54)
+4       1     version = 2
+5       1     reserved = 0
+6       2     header length, uint16 big-endian = 64
+8       12    base IV (random)
+20      4     piecePlainBytes, uint32 BE = 5242880 (5 MiB)
+24      4     totalPieces, uint32 BE
+28      8     plainBytes, uint64 BE
+36      28    reserved zeros
+64      ...   piece bodies: piece i = AES-256-GCM(plain slice i) + 16-byte tag
+```
+
+Piece 0 on the wire/in storage is `header ‖ cipher0`; later pieces are
+cipher only. Total overhead: `64 + 16 × totalPieces` bytes. The player
+streams the response, decrypts piece by piece into Blob parts, hashes
+plaintext incrementally, and MUST verify
+`SHA-256(plaintext) == contentHash` before playing. Any GCM tag failure
+= wrong key or tampered/reordered ciphertext; refuse to play. Storage:
+R2 multipart object `<contentHash>.boltenc` plus `<contentHash>.boltenc.bak`
+double-back, manifest `<contentHash>.boltenc#manifest` written last;
+`GET /media/*` streams the object, never assembling it in the Worker.
+Legacy KV ciphertext stays readable via fallback. The Node reference
+server (`bav-key-server.mjs`) speaks v1 only; the Worker is the v2 server.
+
+### v1 (legacy, readable)
+
+```
+offset  size  field
+0       4     magic "BOLT"
 4       1     version = 1
 5       1     reserved = 0
-6       2     header length, uint16 big-endian = 20
+6       2     header length, uint16 BE = 20
 8       12    IV (random)
-20      n     ciphertext (same length as plaintext)
+20      n     ciphertext
 20+n    16    GCM authentication tag
 ```
 
-Total overhead: 36 bytes. Decryption: parse the header, AES-256-GCM
-decrypt `ciphertext` with the released key, the header IV, the trailing
-tag, and the 20 header bytes as AAD. Tag failure = wrong key or tampered
-ciphertext; refuse to play. After decrypting, the player MUST verify
-`SHA-256(plaintext) == contentHash` from the chain before playing — the
-server cannot check this without plaintext (by design), so the player
-check is what closes the loop against a swapped ciphertext host.
-
-**Chunking (later, for large video):** whole-file decrypt-then-play is
-acceptable for beta track sizes. When video masters outgrow memory, v2
-will chunk the plaintext (e.g. 4 MiB chunks, each AES-256-GCM with
-IV = base IV XOR chunk index, chunk index + final-flag in AAD) so the
-player can stream via MediaSource. v1 containers stay readable; the
-version byte is how the player tells them apart. Do not invent chunking
-ad hoc in the app.
+Whole-file decrypt; player refuses v1 over 256 MB (re-upload as v2).
+The version byte is how the player tells them apart.
 
 ## URIs
 
@@ -185,8 +202,9 @@ Server, before key release:
 1. the on-chain `mediaURI` must be the URI the server issued for that
    `contentHash` (same IPFS CID in any gateway form, or same `/media/`
    path if the host moved),
-2. the stored ciphertext must still hash to the recorded
-   `ciphertextHash`, and
+2. the stored ciphertext manifest must match the recorded
+   `ciphertextHash` (v1 beta-sized containers are also whole-hash
+   verified server-side; v2 integrity is per-piece GCM + player hash), and
 3. the wrapped key must unwrap to a key whose SHA-256 is the recorded
    `keyHash`.
 
@@ -221,7 +239,7 @@ That is the artist's explicit choice; the default upload path encrypts.
 
 ```json
 { "key": "<base64 32 bytes>", "url": "<https ciphertext URL>",
-  "format": "boltenc-v1", "sessionToken": "<hmac token>",
+  "format": "boltenc-v2", "sessionToken": "<hmac token>",
   "expiresAt": "<ISO time>", "expiresInSeconds": 600 }
 ```
 

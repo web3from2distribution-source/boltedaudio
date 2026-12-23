@@ -15,19 +15,19 @@
 // no contract change either way.
 //
 // Storage: D1 holds track records + wrapped keys + used nonces (persistent,
-// no expiry); Workers KV (binding MEDIA) holds ciphertext, served back
-// through GET /media/*. KV chosen because R2 enablement requires a
-// subscription/payment method on file, which the operator declined; KV is
-// on the Workers free plan with no card. KV values cap at 25 MiB, so
-// ciphertext is chunked (16 MiB chunks + a manifest key written last as
-// the commit point). mediaURI stays an https URL on this Worker's own
-// origin, which uriMatchesIssued binds by path exactly as the Node server
-// did. Ciphertext is useless without the key, so public serving is fine.
-// KV is eventually consistent: a just-uploaded object can take up to ~60s
-// to be readable everywhere; reads fail closed until it appears.
+// no expiry). New ciphertext goes to R2 (binding MEDIA_R2, bucket
+// bav-media-r2) as one multipart object plus a .bak double-back object,
+// with a small manifest written last as the commit point; GET /media/*
+// streams the object body, never assembling it in the isolate. Legacy
+// ciphertext/covers already in KV (binding MEDIA) stay readable through
+// the KV fallback, so enabling R2 orphans nothing. mediaURI stays an
+// https URL on this Worker's own origin, which uriMatchesIssued binds by
+// path exactly as the Node server did. Ciphertext is useless without the
+// key, so public serving is fine.
 //
 // Crypto preserved byte-for-byte: ML-KEM-768 + X25519 hybrid wrap
-// (BAV-KEY-WRAP-v2 labels), AES-256-GCM .boltenc v1, WOTS w=16 alignment
+// (BAV-KEY-WRAP-v2 labels), AES-256-GCM .boltenc v1 (legacy, readable)
+// and v2 (per-piece GCM, streaming; docs/encryption-format.md), WOTS w=16 alignment
 // gate (wallet signature + token WOTS line vs anchored pattern + ownership
 // + canPlay), generic refusal. Artist-side encryption unchanged; this
 // Worker never receives plaintext and rejects plaintext uploads.
@@ -62,6 +62,9 @@ export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
 export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
 export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
 export const BOLTENC_HEADER_LEN = 20;
+export const BOLTENC_V2_HEADER_LEN = 64;
+export const STREAM_PIECE_PLAIN_BYTES = 5 * 1024 * 1024;
+export const MAX_SAMPLE_BYTES = 100_000_000;
 const ZERO_HASH = "0x" + "00".repeat(32);
 
 // ---- byte helpers ----
@@ -87,12 +90,39 @@ export const sha256Hex = (buf) => toHex(sha256(buf));
 const keccakHex = (buf) => toHex(keccak_256(buf));
 const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
 
-// ---- .boltenc v1 (shape validation only; server has no plaintext) ----
+// ---- .boltenc containers (shape validation only; server has no plaintext) ----
+// v1: 20-byte header, one whole-file GCM body (legacy, still playable).
+// v2: 64-byte header, then per-piece GCM bodies. Header layout:
+//   0 magic "BOLT" | 4 version=2 | 5 reserved | 6 headerLen u16BE=64
+//   8 baseIV(12) | 20 piecePlainBytes u32BE | 24 totalPieces u32BE
+//   28 plainBytes u64BE | 36 reserved zeros(28)
+// Piece i nonce = baseIV with last u32 XOR i; AAD = header || u32BE(i)
+// || u32BE(totalPieces) || finalFlag(0|1). Piece 0 on the wire/storage
+// is header || cipher0; later pieces are cipher only (plain+16 tag).
 export function isBoltencContainer(buf) {
   return buf instanceof Uint8Array && buf.length >= BOLTENC_HEADER_LEN + 16 &&
-    dec.decode(buf.subarray(0, 4)) === "BOLT" && buf[4] === 1 && buf[5] === 0 &&
-    ((buf[6] << 8) | buf[7]) === BOLTENC_HEADER_LEN;
+    dec.decode(buf.subarray(0, 4)) === "BOLT" && buf[5] === 0 &&
+    ((buf[4] === 1 && ((buf[6] << 8) | buf[7]) === BOLTENC_HEADER_LEN) ||
+     (buf[4] === 2 && ((buf[6] << 8) | buf[7]) === BOLTENC_V2_HEADER_LEN));
 }
+const u32be = (b, o) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3];
+export function parseBoltencV2Header(buf) {
+  if (!(buf instanceof Uint8Array) || buf.length < BOLTENC_V2_HEADER_LEN ||
+      dec.decode(buf.subarray(0, 4)) !== "BOLT" || buf[4] !== 2 || buf[5] !== 0 ||
+      ((buf[6] << 8) | buf[7]) !== BOLTENC_V2_HEADER_LEN)
+    return null;
+  const piecePlainBytes = u32be(buf, 20), totalPieces = u32be(buf, 24);
+  const plainBytes = Number((BigInt(u32be(buf, 28)) << 32n) | BigInt(u32be(buf, 32)));
+  if (piecePlainBytes !== STREAM_PIECE_PLAIN_BYTES || totalPieces < 1 ||
+      !Number.isSafeInteger(plainBytes) || plainBytes < 1 ||
+      totalPieces !== Math.ceil(plainBytes / piecePlainBytes))
+    return null;
+  return { piecePlainBytes, totalPieces, plainBytes,
+    containerBytes: BOLTENC_V2_HEADER_LEN + plainBytes + 16 * totalPieces };
+}
+export const streamPieceWireBytes = (plainBytes, totalPieces, i) =>
+  Math.min(STREAM_PIECE_PLAIN_BYTES, plainBytes - i * STREAM_PIECE_PLAIN_BYTES) +
+  16 + (i === 0 ? BOLTENC_V2_HEADER_LEN : 0);
 
 // ---- ML-KEM-768 + X25519 hybrid wrap (identical bytes to Node server) ----
 export const keyWrapLabel = (contentHash, sample) =>
@@ -366,10 +396,14 @@ export async function kvPutCipher(media, name, cipher, sha256, chunkBytes = KV_C
   if (existing && existing.sha256 === sha256 && existing.bytes === cipher.length)
     return existing; // idempotent re-upload; never rewrite identical bytes
   const chunks = Math.max(1, Math.ceil(cipher.length / chunkBytes));
-  for (let i = 0; i < chunks; i++)
-    await media.put(chunkKey(name, i), cipher.subarray(i * chunkBytes, (i + 1) * chunkBytes));
+  for (let i = 0; i < chunks; i++) {
+    const part = cipher.subarray(i * chunkBytes, (i + 1) * chunkBytes);
+    await media.put(chunkKey(name, i), part);
+    await media.put(`${name}.bak#${i}`, part); // double-back copy
+  }
   const manifest = { v: 1, chunks, bytes: cipher.length, sha256 };
   await media.put(manifestKey(name), JSON.stringify(manifest));
+  await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
   return manifest;
 }
 
@@ -390,6 +424,61 @@ export async function kvGetCipher(media, name) {
   const out = concat(...parts);
   if (manifest.sha256 && !eq(sha256Hex(out), manifest.sha256)) return null;
   return out;
+}
+
+// Manifest lookup across primary (R2) then legacy (KV), incl. .bak slot.
+// Returns { manifest, store, bak } or null; never reads ciphertext.
+export async function readManifest(primary, legacy, name) {
+  for (const store of [primary, legacy]) {
+    if (!store) continue;
+    for (const bak of [false, true]) {
+      const m = await store.get(bak ? `${name}.bak#manifest` : manifestKey(name), "json")
+        .catch(() => null);
+      if (m && (m.v === 1 || m.v === 2) && Number.isInteger(m.bytes) && m.bytes > 0)
+        return { manifest: m, store, bak };
+    }
+  }
+  return null;
+}
+// Stream ciphertext without assembling it: v2 = one R2 object body;
+// v1 legacy = sequential KV/R2 chunks pulled one at a time. A missing
+// chunk errors the stream (fail closed, never a silent partial file —
+// the player's per-piece GCM tags + plaintext hash also refuse it).
+export async function streamCipher(primary, legacy, r2, name) {
+  const found = await readManifest(primary, legacy, name);
+  if (!found) return null;
+  const { manifest, store, bak } = found;
+  if (manifest.v === 2) {
+    if (!r2) return null;
+    const obj = await r2.get(bak ? `${name}.bak` : name).catch(() => null) ??
+      await r2.get(bak ? name : `${name}.bak`).catch(() => null);
+    if (!obj || obj.size !== manifest.bytes) return null;
+    return { stream: obj.body, bytes: manifest.bytes, manifest };
+  }
+  if (!Number.isInteger(manifest.chunks) || manifest.chunks < 1) return null;
+  if (manifest.bytes <= 32 * 1024 * 1024) {
+    // Legacy beta-sized v1: whole-verify (missing chunk / tampered
+    // manifest hash fail closed) before serving a byte.
+    const raw = await kvGetCipher(store, bak ? `${name}.bak` : name);
+    if (!raw) return null;
+    return { stream: new Response(raw).body, bytes: raw.length, manifest };
+  }
+  let i = 0, seen = 0;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (i >= manifest.chunks) {
+        if (seen !== manifest.bytes) controller.error(new Error("ciphertext truncated"));
+        else controller.close();
+        return;
+      }
+      const buf = await store.get(bak ? `${name}.bak#${i}` : chunkKey(name, i), "arrayBuffer")
+        .catch(() => null);
+      if (!buf) { controller.error(new Error("ciphertext chunk missing")); return; }
+      i++; seen += buf.byteLength;
+      controller.enqueue(new Uint8Array(buf));
+    }
+  });
+  return { stream, bytes: manifest.bytes, manifest };
 }
 
 // ---- Cover art (public, content-addressed; magic bytes decide type) ----
@@ -425,7 +514,7 @@ export function validateCover(part) {
 //   sessionSecret, sessionTtlSeconds, maxUploadBytes, serverKeyJson,
 //   pinataGateway }
 export function createRoutes({
-  bav, registry, db, media, bucket, publicBaseUrl = "",
+  bav, registry, db, media, legacyMedia = null, r2 = null, bucket, publicBaseUrl = "",
   sessionSecret, sessionTtlSeconds = 600, maxUploadBytes = 100e6,
   serverKeyJson, pinataGateway = "https://gateway.pinata.cloud",
   mediaChunkBytes = KV_CHUNK_BYTES,
@@ -435,7 +524,7 @@ export function createRoutes({
   if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
   if (!sessionSecret) throw new Error("SESSION_SECRET secret not set (fail-closed)");
   if (!db) throw new Error("DB (D1) binding not set (fail-closed)");
-  if (!media) throw new Error("MEDIA (KV) binding not set (fail-closed)");
+  if (!media) throw new Error("MEDIA_R2/MEDIA binding not set (fail-closed)");
   // Entry-gate config: designated track + sole creator bypass. Invalid
   // config fails closed at construction, never silently opens the gate.
   const entryTrack = Number(entryTrackId ?? 0);
@@ -448,6 +537,9 @@ export function createRoutes({
   const serverKeypair = parseServerKeypair(serverKeyJson);
   const serverPublicKey = serverKeypair.publicKey;
   const mediaName = (h, sample) => sample ? `${h}.sample.boltenc` : `${h}.boltenc`;
+  const storeGet = async (key, type) =>
+    await media.get(key, type).catch(() => null) ??
+    (legacyMedia ? await legacyMedia.get(key, type).catch(() => null) : null);
 
   async function readRecord(h) {
     const row = await db.prepare("SELECT * FROM records WHERE content_hash = ?")
@@ -482,16 +574,16 @@ export function createRoutes({
     } catch { throw new Error("replayed request"); }
   }
 
-  function makeSession(scope, wallet, id) {
-    const exp = Math.floor(Date.now() / 1000) + sessionTtlSeconds;
+  function makeSession(scope, wallet, id, extra = {}, ttl = sessionTtlSeconds) {
+    const exp = Math.floor(Date.now() / 1000) + ttl;
     const payload = b64url(enc.encode(JSON.stringify({
       scope, wallet: String(wallet).toLowerCase(), id: String(id),
-      exp, jti: toHex(randomBytes(8)).slice(2)
+      exp, jti: toHex(randomBytes(8)).slice(2), ...extra
     })));
     const sig = b64url(hmac(sha256, enc.encode(sessionSecret), enc.encode(payload)));
     return { sessionToken: `${payload}.${sig}`,
       expiresAt: new Date(exp * 1000).toISOString(),
-      expiresInSeconds: sessionTtlSeconds };
+      expiresInSeconds: ttl };
   }
 
   function verifySession(token) {
@@ -509,17 +601,34 @@ export function createRoutes({
   }
 
   async function releaseKey(contentHash, record, sample) {
-    const cipher = await kvGetCipher(media, mediaName(contentHash, sample));
-    if (!cipher) throw new Error("ciphertext unavailable");
+    // Existence + manifest binding only: ciphertext may be 1.55 GB and is
+    // never assembled here. Integrity is enforced by the player's
+    // per-piece GCM tags and plaintext-hash check before playback.
+    const found = await readManifest(media, legacyMedia, mediaName(contentHash, sample));
+    if (!found) throw new Error("ciphertext unavailable");
     const want = sample ? record.sampleCiphertextHash : record.ciphertextHash;
-    if (want && !eq(sha256Hex(cipher), want)) throw new Error("ciphertext mismatch");
+    if (want && found.manifest.sha256 && !eq(found.manifest.sha256, want))
+      throw new Error("ciphertext mismatch");
+    if (found.manifest.v === 1 && found.manifest.bytes <= 32 * 1024 * 1024) {
+      const raw = await kvGetCipher(found.store,
+        found.bak ? `${mediaName(contentHash, sample)}.bak` : mediaName(contentHash, sample));
+      if (!raw) throw new Error("ciphertext unavailable");
+      if (want && !eq(sha256Hex(raw), want)) throw new Error("ciphertext mismatch");
+    }
+    if (found.manifest.v === 2 && r2) {
+      const name = mediaName(contentHash, sample);
+      const head = await r2.head(name).catch(() => null) ??
+        await r2.head(`${name}.bak`).catch(() => null);
+      if (!head || head.size !== found.manifest.bytes)
+        throw new Error("ciphertext unavailable");
+    }
     const wrappedB64 = sample ? record.sampleWrappedKey : record.wrappedKey;
     if (!wrappedB64) throw new Error("no stored key");
     const key = await unwrapTrackKey(serverKeypair, fromB64(wrappedB64), contentHash, sample);
     if (key.length !== 32) throw new Error("bad stored key");
     const wantKeyHash = sample ? record.sampleKeyHash : record.keyHash;
     if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) throw new Error("key mismatch");
-    return b64(key);
+    return { key: b64(key), format: found.manifest.v === 2 ? "boltenc-v2" : "boltenc-v1" };
   }
 
   async function validateCipherPart(part, plainHash, label, labelHash = plainHash) {
@@ -528,8 +637,8 @@ export function createRoutes({
       throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
     let cipher;
     try { cipher = fromB64(part.ciphertext); } catch { cipher = new Uint8Array(0); }
-    if (!isBoltencContainer(cipher))
-      throw new Error(`${label} is not a .boltenc v1 container — encrypt in the app before upload`);
+    if (!isBoltencContainer(cipher) || cipher[4] !== 1)
+      throw new Error(`${label} is not a .boltenc v1 container — encrypt in the app before upload (v2 uses the streaming session)`);
     if (cipher.length > maxUploadBytes + 36)
       throw new Error(`${label} is over ${Math.floor(maxUploadBytes / 1e6)} MB (upload limit)`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(plainHash ?? ""))
@@ -614,6 +723,117 @@ export function createRoutes({
     return gate;
   }
 
+  // ---- Streaming v2 upload (one wallet signature per upload session) ----
+  const UPLOAD_SESSION_TTL = 6 * 3600; // a 1.55 GB upload may take a while
+  function checkStreamDescriptor(d, role) {
+    const plainBytes = Number(d?.plainBytes), totalPieces = Number(d?.totalPieces);
+    const cap = role === "sample" ? MAX_SAMPLE_BYTES : maxUploadBytes;
+    if (!Number.isSafeInteger(plainBytes) || plainBytes < 1 || plainBytes > cap)
+      throw new Error(`${role} is over ${Math.floor(cap / 1e6)} MB (upload limit)`);
+    if (totalPieces !== Math.ceil(plainBytes / STREAM_PIECE_PLAIN_BYTES))
+      throw new Error("bad piece count");
+    return { plainBytes, totalPieces };
+  }
+  async function openStreamSession(wallet, contentHash, role, d, record) {
+    const { plainBytes, totalPieces } = checkStreamDescriptor(d, role);
+    const name = mediaName(contentHash, role === "sample");
+    const already = role === "master"
+      ? !!record
+      : !!(record && d.sampleHash && eq(record.sampleHash ?? "", d.sampleHash));
+    if (already)
+      return { alreadyStored: true, totalPieces, plainBytes,
+        ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
+          totalPieces, alreadyStored: true,
+          sampleHash: d.sampleHash ? String(d.sampleHash).toLowerCase() : null },
+          UPLOAD_SESSION_TTL) };
+    let uploadId = null, bakUploadId = null;
+    if (r2) {
+      uploadId = (await r2.createMultipartUpload(name)).uploadId;
+      bakUploadId = (await r2.createMultipartUpload(`${name}.bak`)).uploadId;
+    }
+    return { alreadyStored: false, totalPieces, plainBytes,
+      storage: r2 ? "r2-multipart" : "kv-pieces",
+      ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
+        totalPieces, uploadId, bakUploadId,
+        sampleHash: d.sampleHash ? String(d.sampleHash).toLowerCase() : null },
+        UPLOAD_SESSION_TTL) };
+  }
+  function uploadClaims(token, wallet, contentHash, role) {
+    const c = verifySession(token);
+    if (c.scope !== "upload" || !eq(c.wallet, wallet) ||
+        !eq(c.contentHash, contentHash) || (role && c.role !== role))
+      throw new Error("bad upload session");
+    return c;
+  }
+  async function validateWrapped(part, contentHash, role) {
+    let wrapped;
+    try { wrapped = fromB64(part?.wrappedKey); } catch { wrapped = new Uint8Array(0); }
+    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+      throw new Error(`${role} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM})`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(part?.keyHash ?? ""))
+      throw new Error(`${role} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
+    if (!/^0x[0-9a-fA-F]{64}$/.test(part?.ciphertextHash ?? ""))
+      throw new Error(`${role} ciphertextHash (SHA-256 of the container, 0x + 64 hex) required`);
+    let unwrapped;
+    try { unwrapped = await unwrapTrackKey(serverKeypair, wrapped, contentHash, role === "sample"); }
+    catch { throw new Error(`${role} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`); }
+    const ok = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
+    unwrapped.fill(0);
+    if (!ok) throw new Error(`${role} wrappedKey does not match keyHash`);
+    return { wrapped, keyHash: String(part.keyHash).toLowerCase(),
+      ciphertextHash: String(part.ciphertextHash).toLowerCase() };
+  }
+  // Complete a v2 stream: R2 multipart primary + .bak, head-size check,
+  // header range check, manifests last. KV fallback: pieces already put.
+  async function completeStream(claims, part, contentHash, role) {
+    const name = mediaName(contentHash, role === "sample");
+    const bytes = BOLTENC_V2_HEADER_LEN + claims.plainBytes + 16 * claims.totalPieces;
+    if (r2) {
+      const norm = (parts) => {
+        if (!Array.isArray(parts) || parts.length !== claims.totalPieces)
+          throw new Error("missing upload parts — resume upload");
+        return parts.map((x, i) => {
+          if (Number(x.partNumber) !== i + 1 || !x.etag)
+            throw new Error("bad upload parts — resume upload");
+          return { partNumber: i + 1, etag: String(x.etag) };
+        });
+      };
+      await r2.resumeMultipartUpload(name, claims.uploadId)
+        .complete(norm(part.chunked?.parts));
+      await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
+        .complete(norm(part.chunked?.bakParts));
+      for (const key of [name, `${name}.bak`]) {
+        const head = await r2.head(key).catch(() => null);
+        if (!head || head.size !== bytes)
+          throw new Error("stored ciphertext size mismatch — resume upload");
+      }
+      const first = await r2.get(name, { range: { offset: 0, length: BOLTENC_V2_HEADER_LEN } })
+        .catch(() => null);
+      const headBytes = first ? new Uint8Array(await first.arrayBuffer()) : null;
+      const parsed = headBytes && parseBoltencV2Header(headBytes);
+      if (!parsed || parsed.plainBytes !== claims.plainBytes ||
+          parsed.totalPieces !== claims.totalPieces)
+        throw new Error("master is not a .boltenc v2 container");
+    } else {
+      let seen = 0;
+      for (let i = 0; i < claims.totalPieces; i++) {
+        const buf = await media.get(chunkKey(name, i), "arrayBuffer").catch(() => null);
+        if (!buf) throw new Error(`missing chunk ${i} — resume upload`);
+        if (buf.byteLength !== streamPieceWireBytes(claims.plainBytes, claims.totalPieces, i))
+          throw new Error("chunk size mismatch — resume upload");
+        seen += buf.byteLength;
+      }
+      if (seen !== bytes) throw new Error("chunk bytes mismatch — resume upload");
+    }
+    const manifest = { v: 2, chunks: claims.totalPieces, bytes,
+      plainBytes: claims.plainBytes, piecePlainBytes: STREAM_PIECE_PLAIN_BYTES,
+      sha256: part.ciphertextHash.toLowerCase(), storage: r2 ? "r2-object" : "kv-pieces" };
+    await media.put(manifestKey(name), JSON.stringify(manifest));
+    await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
+    return manifest;
+  }
+
+
   return {
     entryConfig() {
       return { json: {
@@ -649,12 +869,68 @@ export function createRoutes({
       } };
     },
 
+    // One signed request opens the whole streaming upload (master and
+    // optional sample); pieces then carry the HMAC session token only —
+    // no per-piece MetaMask signatures.
+    async uploadSession(b) {
+      await verify(b, "upload", b.trackId ?? 0);
+      await requireEntry(b);
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(contentHash)) throw new Error("bad contentHash");
+      const profile = await bav.profiles(b.wallet);
+      if (!profile.exists) throw new Error("no on-chain profile for this wallet");
+      const record = await readRecord(contentHash);
+      if (record && !eq(record.artist, b.wallet)) throw new Error("upload rejected");
+      const master = await openStreamSession(b.wallet, contentHash, "master", b.master, record);
+      const sample = b.sample
+        ? await openStreamSession(b.wallet, contentHash, "sample", b.sample, record)
+        : null;
+      return { json: { contentHash, master, sample,
+        piecePlainBytes: STREAM_PIECE_PLAIN_BYTES } };
+    },
+
     async uploadChunk(b, raw) {
+      if (b.uploadSession) {
+        const h = String(b.contentHash ?? "").toLowerCase();
+        const role = b.role === "sample" ? "sample" : "master";
+        const claims = uploadClaims(b.uploadSession, b.wallet, h, role);
+        if (claims.alreadyStored) throw new Error("already stored — no pieces needed");
+        const i = Number(b.index), total = Number(b.total);
+        if (!Number.isInteger(i) || i < 0 || i >= claims.totalPieces ||
+            total !== claims.totalPieces)
+          throw new Error("bad chunk");
+        let bytes;
+        try { bytes = raw ? new Uint8Array(raw) : fromB64(b.data); }
+        catch { bytes = new Uint8Array(0); }
+        if (bytes.length !== streamPieceWireBytes(claims.plainBytes, claims.totalPieces, i))
+          throw new Error("chunk size");
+        if (i === 0) {
+          const parsed = parseBoltencV2Header(bytes.subarray(0, BOLTENC_V2_HEADER_LEN));
+          if (!parsed || parsed.plainBytes !== claims.plainBytes ||
+              parsed.totalPieces !== claims.totalPieces)
+            throw new Error("not a .boltenc v2 container");
+        }
+        const name = mediaName(h, role === "sample");
+        if (r2) {
+          const part = await r2.resumeMultipartUpload(name, claims.uploadId)
+            .uploadPart(i + 1, bytes);
+          const bakPart = await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
+            .uploadPart(i + 1, bytes);
+          return { json: { ok: true, index: i, total, backup: true,
+            partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
+            sha256: sha256Hex(bytes) } };
+        }
+        await media.put(chunkKey(name, i), bytes);
+        await media.put(`${name}.bak#${i}`, bytes);
+        return { json: { ok: true, index: i, total, backup: true,
+          partNumber: i + 1, etag: sha256Hex(bytes), bakEtag: sha256Hex(bytes),
+          sha256: sha256Hex(bytes) } };
+      }
       await verify(b, "upload", b.trackId ?? 0);
       const h=String(b.contentHash??"").toLowerCase();
       if(!/^0x[0-9a-f]{64}$/.test(h)) throw new Error("bad contentHash");
       const i=Number(b.index), total=Number(b.total);
-      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>5000) throw new Error("bad chunk");
+      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>Math.ceil(maxUploadBytes/(5*1024*1024))+1) throw new Error("bad chunk");
       let bytes; try{bytes=raw?new Uint8Array(raw):fromB64(b.data);}catch{bytes=new Uint8Array(0);}
       if(!bytes.length||bytes.length>20*1024*1024) throw new Error("chunk size");
       await media.put(`${mediaName(h,false)}#${i}`, bytes); await media.put(`${mediaName(h,false)}.bak#${i}`, bytes);
@@ -662,7 +938,13 @@ export function createRoutes({
     },
     async upload(b) {
       const trackId = b.trackId ?? 0;
-      await verify(b, "upload", trackId);
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      let masterClaims = null;
+      if (b.uploadSession) {
+        masterClaims = uploadClaims(b.uploadSession, b.wallet, contentHash, "master");
+      } else {
+        await verify(b, "upload", trackId);
+      }
       await requireEntry(b); // member action; creator bypass inside
       if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
           (b.sample && typeof b.sample === "string"))
@@ -672,7 +954,7 @@ export function createRoutes({
       const storeCover = async () => {
         if (!cover) return null;
         const key = `cover/${cover.name}`;
-        const existing = await media.get(key, "arrayBuffer").catch(() => null);
+        const existing = await storeGet(key, "arrayBuffer");
         if (!existing) await media.put(key, cover.bytes); // dedupe: content-addressed
         return `${base}/cover/${cover.name}`;
       };
@@ -688,29 +970,64 @@ export function createRoutes({
         }
         return { json: { imageURI: await storeCover() } };
       }
-      const contentHash = String(b.contentHash ?? "").toLowerCase();
-      let chunkedMaster=null;
-      if (b.chunked) {
-        const total=Number(b.chunked.total);
-        let seen=0, first=null;
-        for(let i=0;i<total;i++){const buf=await media.get(`${mediaName(contentHash,false)}#${i}`,"arrayBuffer").catch(()=>null);
-          if(!buf) throw new Error(`missing chunk ${i} — resume upload`); if(i===0)first=buf; seen+=buf.byteLength;}
-        if(seen!==Number(b.chunked.bytes)) throw new Error("chunk bytes mismatch — resume upload");
-        const head=new Uint8Array(first).subarray(0,64);
-        if(!isBoltencContainer(head)) throw new Error("master is not a .boltenc v1 container");
-        const _uw=await unwrapTrackKey(serverKeypair,fromB64(b.wrappedKey),contentHash,false).catch(()=>null);
-        if(!_uw||_uw.length!==32||!eq(sha256Hex(_uw),b.keyHash)) throw new Error("wrappedKey does not match keyHash");
-        _uw.fill(0);
-        // manifest commit: pieces already storage, no assembly in memory
-        await media.put(`${mediaName(contentHash,false)}#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash})); await media.put(`${mediaName(contentHash,false)}.bak#manifest`, JSON.stringify({v:1,chunks:total,bytes:Number(b.chunked.bytes||0),sha256:b.ciphertextHash}));
-        chunkedMaster={cipher:new Uint8Array(0),ciphertextHash:String(b.ciphertextHash).toLowerCase(),
-          wrapped:fromB64(b.wrappedKey),keyHash:String(b.keyHash).toLowerCase()};
+      let chunkedMaster = null;
+      const priorRecord = await readRecord(contentHash);
+      if (priorRecord && !eq(priorRecord.artist, b.wallet))
+        throw new Error("upload rejected");
+      if (b.chunked?.version === 2) {
+        if (!masterClaims) throw new Error("bad upload session");
+        if (masterClaims.alreadyStored || priorRecord) {
+          chunkedMaster = { cipher: new Uint8Array(0), alreadyStored: true,
+            ciphertextHash: priorRecord?.ciphertextHash,
+            wrapped: null, keyHash: priorRecord?.keyHash };
+        } else {
+          const wrappedInfo = await validateWrapped(b, contentHash, "master");
+          await completeStream(masterClaims, b, contentHash, "master");
+          chunkedMaster = { cipher: new Uint8Array(0), ...wrappedInfo };
+        }
+      } else if (b.chunked) {
+        // Legacy v1 chunked commit (pre-streaming app): pieces in KV/R2.
+        const total = Number(b.chunked.total);
+        if (!Number.isInteger(total) || total < 1 ||
+            total > Math.ceil(maxUploadBytes / (5 * 1024 * 1024)) + 1 ||
+            Number(b.chunked.bytes) > maxUploadBytes + 36)
+          throw new Error("chunked upload over limit");
+        let seen = 0, first = null;
+        for (let i = 0; i < total; i++) {
+          const buf = await storeGet(`${mediaName(contentHash, false)}#${i}`, "arrayBuffer");
+          if (!buf) throw new Error(`missing chunk ${i} — resume upload`);
+          if (i === 0) first = buf;
+          seen += buf.byteLength;
+        }
+        if (seen !== Number(b.chunked.bytes)) throw new Error("chunk bytes mismatch — resume upload");
+        if (!isBoltencContainer(new Uint8Array(first).subarray(0, 64)))
+          throw new Error("master is not a .boltenc container");
+        const wrappedInfo = await validateWrapped(b, contentHash, "master");
+        const manifest = { v: 1, chunks: total, bytes: seen,
+          sha256: wrappedInfo.ciphertextHash };
+        await media.put(`${mediaName(contentHash, false)}#manifest`, JSON.stringify(manifest));
+        await media.put(`${mediaName(contentHash, false)}.bak#manifest`, JSON.stringify(manifest));
+        chunkedMaster = { cipher: new Uint8Array(0), ...wrappedInfo };
       }
       const master = chunkedMaster ?? await validateCipherPart(b, contentHash, "master");
-      const sample = b.sample
-        ? { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
-            sampleHash: String(b.sample.sampleHash).toLowerCase() }
-        : null;
+      let sample = null;
+      if (b.sample?.chunked?.version === 2) {
+        const claims = uploadClaims(b.sample.uploadSession, b.wallet, contentHash, "sample");
+        const sampleHash = String(b.sample.sampleHash ?? "").toLowerCase();
+        if (!eq(claims.sampleHash ?? "", sampleHash)) throw new Error("bad upload session");
+        if (claims.alreadyStored ||
+            (priorRecord && eq(priorRecord.sampleHash ?? "", sampleHash))) {
+          sample = null; // identical sample already stored; keep its key
+        } else {
+          const wrappedInfo = await validateWrapped(b.sample, contentHash, "sample");
+          await completeStream(claims, b.sample, contentHash, "sample");
+          sample = { cipher: new Uint8Array(0), ...wrappedInfo, sampleHash,
+            streamed: true };
+        }
+      } else if (b.sample) {
+        sample = { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
+          sampleHash: String(b.sample.sampleHash).toLowerCase() };
+      }
 
       const profile = await bav.profiles(b.wallet);
       if (!profile.exists) throw new Error("no on-chain profile for this wallet");
@@ -746,8 +1063,9 @@ export function createRoutes({
         if (!record || !eq(record.artist, b.wallet)) throw new Error("upload rejected");
       }
       if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
-        await kvPutCipher(media, mediaName(contentHash, true),
-          sample.cipher, sample.ciphertextHash, mediaChunkBytes);
+        if (!sample.streamed)
+          await kvPutCipher(media, mediaName(contentHash, true),
+            sample.cipher, sample.ciphertextHash, mediaChunkBytes);
         const sampleURI = `${base}/media/${mediaName(contentHash, true)}`;
         await db.prepare(
           `UPDATE records SET sample_uri = ?, sample_hash = ?,
@@ -809,18 +1127,18 @@ export function createRoutes({
           !eq(track.contentHash, contentHash) ||
           !uriMatchesIssued(data.mediaURI, record.mediaURI))
         fail("the track's registered media does not match the key server record");
-      let key;
-      try { key = await releaseKey(contentHash, record, false); }
+      let released;
+      try { released = await releaseKey(contentHash, record, false); }
       catch { fail("the locked media is still syncing to the key server — wait a minute and try again"); }
       return { json: {
-        key,
+        key: released.key,
         url: resolveUri(data.mediaURI, pinataGateway),
         mediaURI: data.mediaURI,
         contentHash,
         trackId: Number(trackId),
         tokenId: Number(b.tokenId),
         mediaType: Number(data.mediaType),
-        format: "boltenc-v1",
+        format: released.format,
         ...makeSession("play", b.wallet, b.tokenId)
       } };
     },
@@ -848,14 +1166,15 @@ export function createRoutes({
 
       const contentHash = String(t.contentHash).toLowerCase();
       const record = await readRecord(contentHash);
-      let key = null;
+      let key = null, sampleFormat = "boltenc-v1";
       if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI)
         fail("the sample is still syncing to the key server — wait a minute and try again");
       if (record?.sampleURI && /\.boltenc($|\?)/i.test(playback.sampleURI)) {
         if (!eq(t.artist, record.artist) ||
             !uriMatchesIssued(playback.sampleURI, record.sampleURI))
           fail("the track's registered sample does not match the key server record");
-        try { key = await releaseKey(contentHash, record, true); }
+        try { const rel = await releaseKey(contentHash, record, true);
+          key = rel.key; sampleFormat = rel.format; }
         catch { fail("the sample is still syncing to the key server — wait a minute and try again"); }
       }
       return { json: {
@@ -866,7 +1185,7 @@ export function createRoutes({
         mediaType: Number(playback.mediaType),
         contentHash,
         sampleHash: record?.sampleHash ?? null,
-        format: key ? "boltenc-v1" : "plain",
+        format: key ? sampleFormat : "plain",
         ...makeSession("sample", b.wallet, b.trackId)
       } };
     },
@@ -882,7 +1201,7 @@ export function createRoutes({
     async cover(name) {
       const m = String(name).match(/^([0-9a-f]{64})\.(jpg|png|webp)$/);
       if (!m) throw new Error("not found");
-      const buf = await media.get(`cover/${m[1]}.${m[2]}`, "arrayBuffer");
+      const buf = await storeGet(`cover/${m[1]}.${m[2]}`, "arrayBuffer");
       if (!buf) throw new Error("not found");
       const raw = new Uint8Array(buf);
       const kind = coverKind(raw);
@@ -897,9 +1216,13 @@ export function createRoutes({
     async media(name) {
       const m = String(name).match(/^(0x[0-9a-fA-F]{64})(\.sample)?\.boltenc$/);
       if (!m) throw new Error("not found");
-      const raw = await kvGetCipher(media, mediaName(m[1].toLowerCase(), !!m[2]));
-      if (!raw) throw new Error("not found");
-      return { raw, type: "application/octet-stream" };
+      const out = await streamCipher(media, legacyMedia, r2,
+        mediaName(m[1].toLowerCase(), !!m[2]));
+      if (!out) throw new Error("not found");
+      return { stream: out.stream, bytes: out.bytes,
+        type: "application/octet-stream",
+        headers: { "Content-Length": String(out.bytes),
+          "X-Content-Type-Options": "nosniff" } };
     }
   };
 }
@@ -909,7 +1232,7 @@ export default {
   async fetch(request, env) {
     const cors = {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, X-BAV-Wallet, X-BAV-Track-Id, X-BAV-Content-Hash, X-BAV-Index, X-BAV-Total, X-BAV-Message, X-BAV-Signature",
+      "Access-Control-Allow-Headers": "Content-Type, X-BAV-Wallet, X-BAV-Track-Id, X-BAV-Content-Hash, X-BAV-Index, X-BAV-Total, X-BAV-Message, X-BAV-Signature, X-BAV-Upload-Session, X-BAV-Role",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
     };
     const end = (code, body, type = "text/plain", extraHeaders = {}) =>
@@ -922,7 +1245,10 @@ export default {
       const routes = createRoutes({
         bav: createChain({ rpcUrl: env.RPC_URL, registry: env.BAV_ADDRESS }),
         registry: env.BAV_ADDRESS,
-        db: env.DB, media: env.MEDIA_R2 ? r2AsKv(env.MEDIA_R2) : env.MEDIA,
+        db: env.DB,
+        media: env.MEDIA_R2 ? r2AsKv(env.MEDIA_R2) : env.MEDIA,
+        legacyMedia: env.MEDIA_R2 ? env.MEDIA : null,
+        r2: env.MEDIA_R2 || null,
         publicBaseUrl: env.PUBLIC_BASE_URL || url.origin,
         sessionSecret: env.SESSION_SECRET,
         sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS || 600),
@@ -938,7 +1264,7 @@ export default {
         return end(200, JSON.stringify(routes.serverKey().json), "application/json");
       if (request.method === "GET" && url.pathname.startsWith("/media/")) {
         const out = await routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
-        return end(200, out.raw, out.type, out.headers);
+        return end(200, out.stream, out.type, out.headers);
       }
       if (request.method === "GET" && url.pathname.startsWith("/cover/")) {
         const out = await routes.cover(decodeURIComponent(url.pathname.slice("/cover/".length)));
@@ -949,11 +1275,11 @@ export default {
           name === "media" || name === "cover" || name === "serverKey" ||
           name === "entryConfig")
         return end(404, "not found");
-      const isRawChunk = name === "uploadChunk" && (request.headers.get("content-type") || "").includes("application/octet-stream"); const hdr = (n) => request.headers.get(n) || ""; let rawMsg = hdr("x-bav-message"); try { rawMsg = decodeURIComponent(rawMsg); } catch {} const body = isRawChunk ? { wallet: hdr("x-bav-wallet"), trackId: hdr("x-bav-track-id"), contentHash: hdr("x-bav-content-hash"), index: hdr("x-bav-index"), total: hdr("x-bav-total"), message: rawMsg, signature: hdr("x-bav-signature") } : await request.json(); const out = await routes[name](body, isRawChunk ? await request.arrayBuffer() : undefined);
+      const isRawChunk = name === "uploadChunk" && (request.headers.get("content-type") || "").includes("application/octet-stream"); const hdr = (n) => request.headers.get(n) || ""; let rawMsg = hdr("x-bav-message"); try { rawMsg = decodeURIComponent(rawMsg); } catch {} const body = isRawChunk ? { wallet: hdr("x-bav-wallet"), trackId: hdr("x-bav-track-id"), contentHash: hdr("x-bav-content-hash"), index: hdr("x-bav-index"), total: hdr("x-bav-total"), message: rawMsg, signature: hdr("x-bav-signature"), uploadSession: hdr("x-bav-upload-session"), role: hdr("x-bav-role") } : await request.json(); const out = await routes[name](body, isRawChunk ? await request.arrayBuffer() : undefined);
       // raw octet-stream chunk dispatched above; JSON routes unchanged
       return out.json
         ? end(200, JSON.stringify(out.json), "application/json")
-        : end(200, out.raw, out.type, out.headers);
+        : end(200, out.stream ?? out.raw, out.type, out.headers);
     } catch (e) {
       return end(400, e.message || "error");
     }

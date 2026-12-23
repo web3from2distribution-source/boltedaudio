@@ -79,12 +79,12 @@ npx wrangler deploy
 Generate once, offline. Back `SERVER_KEY_JSON` up offline like money:
 losing it orphans every wrapped key; rotating it does the same. The Worker
 never generates a key and fails closed without the secret. Cloudflare is
-the infrastructure landlord — wrapped keys (D1), ciphertext (KV) and server
+the infrastructure landlord — wrapped keys (D1), ciphertext (R2, legacy KV fallback) and server
 key (secrets) are separated so no single store decrypts anything, but the
 operator account controls all three. Strong password + 2FA on Cloudflare
 and GitHub. Own box before other artists' masters; migration = same key,
-records export from D1, ciphertext chunks copy from KV (reassemble by
-manifest, verify sha256, re-store anywhere — mediaURI path is unchanged).
+records export from D1, ciphertext objects copy from R2/KV (verify by
+manifest sha256, re-store anywhere — mediaURI path is unchanged).
 
 ## Restart drill (throwaway track, before any real track)
 Workers have no restart to drill; the drill proves persistence across
@@ -93,7 +93,7 @@ deploys, which is the Render failure this design replaces:
    pin; buy from a second wallet; play aligned. Confirm decrypt + hash.
 2. Redeploy the Worker (dashboard Deploy again, or `wrangler deploy`).
 3. Play again from the buyer wallet — must succeed with no re-upload.
-   This proves D1 record + wrapped key and KV ciphertext survived.
+   This proves D1 record + wrapped key and R2/KV ciphertext survived.
 4. Negative checks: play without key file (generic refusal), play from
    non-owner wallet (generic refusal), replay the same signed request
    (replayed refusal).
@@ -101,24 +101,24 @@ deploys, which is the Render failure this design replaces:
    records — a deleted wrapped key makes sold copies unplayable forever.
 
 ## Limits and risks
-- Free Workers: 100k requests/day; request body limit on free plan is
-  100 MB and uploads are base64 (+33%). `MAX_UPLOAD_BYTES=70000000`, so
-  practical master ceiling is 70 MB ciphertext (~5 KV chunks) until a
-  paid plan or chunked upload protocol.
-- CPU time per request on free tier is limited; ML-KEM + WOTS verify are
-  milliseconds-scale, but very large uploads hash in-memory — watch logs
-  during the drill.
+- Streaming v2 upload: one signed `POST /uploadSession`, then binary
+  5 MiB pieces under an HMAC session token (6 h) into R2 multipart
+  objects (primary + `.bak` double-back). Master cap 2 GB
+  (`MAX_UPLOAD_BYTES=2000000000`), sample cap 100 MB, cover cap 5 MB
+  stored (20 MB pick limit, downscaled in app). No per-piece signatures.
+- Playback: `GET /media/*` streams the R2 object; the app decrypts
+  piece by piece into Blob parts. Legacy v1/KV ciphertext stays
+  readable (whole-verify under 32 MB server-side; player v1 cap 256 MB).
+- R2 bucket `bav-media-r2` (binding `MEDIA_R2`); KV `MEDIA` stays
+  attached as legacy fallback — do not detach it, existing ciphertext
+  and covers live there. R2 free tier 10 GB-month Standard; a 1.55 GB
+  video double-backed is ~3.1 GB. Storage charge to artists: first GB
+  free, then $0.05/GB/month, separate line.
+- Free Workers: 100k requests/day. A 296-piece upload is ~300 requests.
 - Public RPC (`polygon-bor-rpc.publicnode.com`) is rate-limited; swap
   `RPC_URL` if throttled. Chain reads fail closed (generic refusal).
 - D1 free: 5 GB, generous row reads/writes for this workload; records are
   ~2–4 KB/track.
-- KV free: 1 GB total storage, 25 MiB max value (16 MiB chunks used),
-  100k reads/day, 1k writes/day. A 5 MB song = 1 chunk + manifest
-  (2 writes, ~4 reads per play incl. hash verification); catalog ceiling
-  ~200 such songs before 1 GB. Then: paid KV, R2 (subscription), Pinata,
-  or own box — migration by manifest + sha256, mediaURI path unchanged.
-- KV eventual consistency: fresh uploads may 404/refuse for up to ~60s
-  in some locations. Fail-closed; retry succeeds. No user step added.
 - Nonces table grows; prune rows older than a day opportunistically
   (replay safety does not depend on pruning).
 - No rate limiting in the Worker itself; add Cloudflare WAF/rate-limit

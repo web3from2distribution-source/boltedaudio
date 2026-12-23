@@ -198,7 +198,7 @@ await ok("app hybridWrapTrackKey code path interops with server unwrap", async (
   // encapsulate path is proven against the server decapsulate path.
   const html = fs.readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
   const start = html.indexOf("async function hybridWrapTrackKey");
-  const end = html.indexOf("/* Encrypt one file locally", start);
+  const end = html.indexOf("/* Streaming v2:", start);
   assert.ok(start > 0 && end > start, "hybridWrapTrackKey not found in app");
   const src = html.slice(start, end)
     .replace("const { ml_kem768, x25519 } = await loadWrapLibs();", "");
