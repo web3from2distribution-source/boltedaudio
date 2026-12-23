@@ -511,6 +511,28 @@ function identityLabel(name, address) {
   const full = address ? ethers.getAddress(address) : "";
   return name ? name + " (" + full + ")" : full;
 }
+/* Library/send guards (2026-12-22 duplicate-card report): token ids are
+   deduped before rendering, and a send is preflighted against the actual
+   owner, recipient and USDC balance BEFORE any approval is signed — an
+   approval alone is not a send, and a fee the sender cannot pay must
+   never reach the approve-then-revert path. */
+function dedupeTokenIds(ids) {
+  const seen = new Set(), out = [];
+  for (const id of ids || []) {
+    const key = String(id);
+    if (seen.has(key)) continue;
+    seen.add(key); out.push(BigInt(id));
+  }
+  return out;
+}
+function sendPreflight({ owner, account, to, usdcBalance, usdcTotal }) {
+  if (!sameAddress(owner, account)) return { ok: false, code: "not-owner" };
+  if (sameAddress(to, account)) return { ok: false, code: "self-send" };
+  if (BigInt(usdcBalance) < BigInt(usdcTotal))
+    return { ok: false, code: "insufficient-usdc",
+      have: BigInt(usdcBalance), need: BigInt(usdcTotal) };
+  return { ok: true, code: "ok" };
+}
 const usdcFmt = (v) => "$" + Number(ethers.formatUnits(v, 6)).toFixed(2) + " USDC";
 const polFmt = (v) => Number(ethers.formatEther(v)).toFixed(6) + " POL";
 const mediaUrl = (uri) => !uri ? "" : uri.startsWith("ipfs://") ? IPFS_GATEWAY + uri.slice(7) : uri;
@@ -884,6 +906,14 @@ async function gasQuote(method, args, contract = registry) {
    send, then report actual gas + remainder and the FeeBreakdown event. */
 async function confirmAndSend({ title, rows, usdcTotal, method, args, contract = registry }) {
   requireReady();
+  if (usdcTotal > 0n) {
+    const bal = await usdc.balanceOf(account);
+    if (bal < usdcTotal) throw new Error(
+      "Connected wallet " + account + " holds " + usdcFmt(bal) +
+      " but this action needs " + usdcFmt(usdcTotal) +
+      ". Nothing was approved or sent — fund THIS wallet (an approval " +
+      "alone does not move anything) and retry.");
+  }
   let gas = null, gasNote = "";
   try { gas = await gasQuote(method, args, contract); }
   catch (e) { gasNote = "Gas estimation failed (" + errText(e) + "). The transaction may revert — check balances/allowance."; }
@@ -993,8 +1023,11 @@ function coverHtml(track) {
     : `<div class="cover">♪</div>`;
 }
 
+let marketplaceLoadSeq = 0, storefrontLoadSeq = 0, campaignsLoadSeq = 0;
 async function loadMarketplace() {
   const market = $("marketGrid"), tracksEl = $("trackGrid");
+  const seq = ++marketplaceLoadSeq, forAccount = account;
+  const current = () => seq === marketplaceLoadSeq && sameAddress(account, forAccount);
   if (!deployed) {
     market.innerHTML = `<div class="empty">Marketplace opens when the registry is deployed. Test beta — nothing is for sale yet.</div>`;
     tracksEl.innerHTML = `<div class="empty">No tracks yet. Artists register tracks here at public release.</div>`;
@@ -1018,15 +1051,22 @@ async function loadMarketplace() {
       if (!l.active) return null;
       return { tokenId: id, seller: l.seller, price: l.price, trackId: await registry.fileTrack(id) };
     }));
+    if (!current()) return;
     const slots = groupSlots(listings.filter(Boolean));
-    market.innerHTML = slots.length ? "" : `<div class="empty">Nothing pinned for sale yet. Owners pin copies onto the sales page from their library.</div>`;
-    for (const slot of slots) market.appendChild(await slotCard(slot));
+    const slotCards = [];
+    for (const slot of slots) { slotCards.push(await slotCard(slot)); if (!current()) return; }
+    if (slotCards.length) market.replaceChildren(...slotCards);
+    else market.innerHTML = `<div class="empty">Nothing pinned for sale yet. Owners pin copies onto the sales page from their library.</div>`;
 
     const tracks = await Promise.all(trackIds.map(getTrack));
-    const live = visibleMarketTracks(tracks, account);
-    tracksEl.innerHTML = live.length ? "" : `<div class="empty">No creations from this wallet yet. Other artists' unpinned creations are not listed; pinned copies for sale are above.</div>`;
-    for (const track of live) tracksEl.appendChild(await trackCard(track));
+    if (!current()) return;
+    const live = visibleMarketTracks(tracks, forAccount);
+    const trackCards = [];
+    for (const track of live) { trackCards.push(await trackCard(track)); if (!current()) return; }
+    if (trackCards.length) tracksEl.replaceChildren(...trackCards);
+    else tracksEl.innerHTML = `<div class="empty">No creations from this wallet yet. Other artists' unpinned creations are not listed; pinned copies for sale are above.</div>`;
   } catch (e) {
+    if (!current()) return;
     market.innerHTML = `<div class="empty">Marketplace load failed: ${esc(errText(e))}</div>`;
     tracksEl.innerHTML = "";
   }
@@ -1360,23 +1400,54 @@ async function unpinFile(tokenId) {
   if (receipt) { await loadLibrary(); await loadMarketplace(); }
 }
 
+const sendInFlight = new Set();
 async function sendFile(tokenId, toText) {
   requireReady();
   requireKeyFile();
   if (!ethers.isAddress(toText)) throw new Error("Enter a valid recipient wallet address.");
   const to = ethers.getAddress(toText);
-  const q = await registry.quoteTransfer(tokenId, account);
-  const receipt = await confirmAndSend({
-    title: "Send copy #" + tokenId.toString() + " — your decision, no permit",
-    rows: [["Send-fee share to artist", usdcFmt(q.artistAmount)],
-           ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)]],
-    usdcTotal: q.total, method: "transferFile", args: [tokenId, to]
-  });
-  if (receipt) {
-    removeUnlockLine(tokenId);
-    await rewriteKeyFile("Copy sent — its unlock line was removed from your key file, since you don't own that NFT anymore.");
-    await loadLibrary();
-  }
+  const flightKey = String(tokenId);
+  if (sendInFlight.has(flightKey))
+    throw new Error("A send for copy #" + flightKey + " is already in progress — wait for it to finish; do not sign twice.");
+  sendInFlight.add(flightKey);
+  try {
+    const [owner, q, bal] = await Promise.all([
+      registry.ownerOf(tokenId), registry.quoteTransfer(tokenId, account),
+      usdc.balanceOf(account)]);
+    const pre = sendPreflight({ owner, account, to, usdcBalance: bal, usdcTotal: q.total });
+    if (!pre.ok) {
+      if (pre.code === "not-owner") throw new Error(
+        "Copy #" + flightKey + " is owned by " + owner + ", not the connected wallet " +
+        account + ". Switch account to the owner wallet first. Nothing was approved or sent.");
+      if (pre.code === "self-send") throw new Error(
+        "Recipient is the connected wallet itself — sending to yourself does not move the copy. " +
+        "Enter the OTHER wallet's full address. Nothing was approved or sent.");
+      throw new Error(
+        "Send fee is " + usdcFmt(pre.need) + " but the connected sender wallet " + account +
+        " holds " + usdcFmt(pre.have) + ". Fund the sender wallet with at least " +
+        usdcFmt(pre.need) + " USDC, then send again. Nothing was approved or sent — " +
+        "an approval alone does not move the copy.");
+    }
+    const receipt = await confirmAndSend({
+      title: "Send copy #" + tokenId.toString() + " — your decision, no permit",
+      rows: [["Send-fee share to artist", usdcFmt(q.artistAmount)],
+             ["Send-fee share to treasury", usdcFmt(q.treasuryAmount)],
+             ["Recipient (full address)", to]],
+      usdcTotal: q.total, method: "transferFile", args: [tokenId, to]
+    });
+    if (receipt) {
+      const nowOwner = await registry.ownerOf(tokenId);
+      if (!sameAddress(nowOwner, to)) {
+        setStatus("Send transaction confirmed but copy #" + flightKey + " is still owned by " +
+          nowOwner + " — unlock line kept. Refresh the library and check before signing anything else.");
+        await loadLibrary();
+        return;
+      }
+      removeUnlockLine(tokenId);
+      await rewriteKeyFile("Copy sent — its unlock line was removed from your key file, since you don't own that NFT anymore.");
+      await loadLibrary();
+    }
+  } finally { sendInFlight.delete(flightKey); }
 }
 
 /* Artist-side encryption. The master is encrypted HERE, in the app,
@@ -1604,7 +1675,13 @@ async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHa
           else {
             lastErr = await cr.text();
             // A refused session/size will not heal by retrying.
-            if ([400, 401, 403].includes(cr.status)) break;
+            if ([400, 401, 403].includes(cr.status)) {
+              // Evict the cached session so the next Create reopens one
+              // (server reuses the same multipart uploads + etags, this
+              // tab keeps the same key) instead of looping on a dead token.
+              uploadSessionCache.delete(cacheKey.replace(/\|(master|sample)$/, ""));
+              break;
+            }
           }
         } catch (e) { lastErr = e.message; }
         if (!out && attempt < PIECE_MAX_ATTEMPTS) {
@@ -1618,12 +1695,14 @@ async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHa
           await new Promise((r) => setTimeout(r, waitMs));
         }
       }
-      if (!out) throw new Error("Stopped: " + role + " piece " + (i + 1) +
+      if (!out) {
+        uploadSessionCache.delete(cacheKey.replace(/\|(master|sample)$/, ""));
+        throw new Error("Stopped: " + role + " piece " + (i + 1) +
         " of " + totalPieces + " failed after " + PIECE_MAX_ATTEMPTS +
         " attempts (" + lastErr + "). " + state.parts.size +
         " pieces are stored. Press Create again in this tab (do not " +
         "refresh) to resume at piece " + (i + 1) +
-        " with the same session and key — no restart, no new signature.");
+        " with the same key and stored pieces — no restart of stored work."); }
       state.parts.set(i + 1, out.etag);
       state.bakParts.set(i + 1, out.bakEtag);
       setStatus("Uploading " + role + " piece " + (i + 1) + " of " + totalPieces +
@@ -1818,12 +1897,33 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   if (coverPart) body.cover = coverPart;
   body.entryWots = entryWotsPayload();
   setStatus("Finishing upload — key server commits the streamed ciphertext…");
-  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  if (!r.ok) throw new Error("key server refused the upload: " + (await r.text()));
+  // Commit is idempotent server-side, so a dropped response retries in
+  // place instead of forcing a whole Create press again.
+  let r = null, commitErr = "";
+  for (let attempt = 1; attempt <= 4 && !r; attempt++) {
+    try {
+      const resp = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (resp.ok) r = resp;
+      else {
+        commitErr = await resp.text();
+        if ([400, 401, 403].includes(resp.status)) break;
+      }
+    } catch (e) { commitErr = e.message; }
+    if (!r && attempt < 4) {
+      setStatus("Finishing upload attempt " + attempt + " failed (" + commitErr +
+        ") — retrying the commit; stored pieces stay stored…");
+      await new Promise((res) => setTimeout(res, 3000 * attempt));
+    }
+  }
+  if (!r) {
+    uploadSessionCache.delete(cacheBase);
+    throw new Error("key server refused the upload: " + commitErr +
+      " — press Create again in this tab to resume the commit; stored pieces stay stored.");
+  }
   const out = await r.json();
   if (!out.mediaURI || !/^0x[0-9a-fA-F]{64}$/.test(out.contentHash || ""))
     throw new Error("key server upload returned no usable mediaURI/contentHash — track not registered.");
@@ -1846,7 +1946,15 @@ function mediaDurationSeconds(file) {
   });
 }
 
+let createTrackInFlight = false;
 async function createTrack() {
+  if (createTrackInFlight)
+    throw new Error("A track creation/upload is already in progress — wait for it; pressing Create twice would race the same upload pieces.");
+  createTrackInFlight = true;
+  try { return await createTrackInner(); }
+  finally { createTrackInFlight = false; }
+}
+async function createTrackInner() {
   requireReady();
   await requireEntry("register tracks");
   const description = $("trackDescription").value.trim();
@@ -2306,25 +2414,39 @@ async function playFile(tokenId) {
   await playPlainUri(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
 }
 
+let libraryLoadSeq = 0;
 async function loadLibrary() {
   const grid = $("libraryGrid");
+  // Generation guard: overlapping loads (tab click + refresh + post-send
+  // reload + account switch) must never interleave appends into one grid —
+  // that rendered the same copy twice. Only the newest load, for the
+  // account it started with, may render, and it renders atomically.
+  const seq = ++libraryLoadSeq;
+  const forAccount = account;
+  const current = () => seq === libraryLoadSeq && sameAddress(account, forAccount);
   if (!deployed) { grid.innerHTML = `<div class="empty">Library opens when the registry is deployed.</div>`; return; }
   if (!registry || !account) { grid.innerHTML = `<div class="empty">Connect your wallet to see your library.</div>`; return; }
   grid.innerHTML = `<div class="empty">Loading your .bolt files…</div>`;
   try {
-    const balance = Number(await registry.balanceOf(account));
+    const balance = Number(await registry.balanceOf(forAccount));
+    if (!current()) return;
     if (balance === 0) {
       grid.innerHTML = `<div class="empty">No .bolt files yet. Mint a copy or buy a pinned copy in the marketplace.</div>`;
       return;
     }
-    grid.innerHTML = "";
     checkAlignment().catch(() => {});
-    for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) {
-      const tokenId = await registry.tokenOfOwnerByIndex(account, i);
-      grid.appendChild(await libraryCard(tokenId));
+    const ids = [];
+    for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++)
+      ids.push(await registry.tokenOfOwnerByIndex(forAccount, i));
+    if (!current()) return;
+    const cards = [];
+    for (const tokenId of dedupeTokenIds(ids)) {
+      cards.push(await libraryCard(tokenId));
+      if (!current()) return;
     }
+    grid.replaceChildren(...cards);
   } catch (e) {
-    grid.innerHTML = `<div class="empty">Library load failed: ${esc(errText(e))}</div>`;
+    if (current()) grid.innerHTML = `<div class="empty">Library load failed: ${esc(errText(e))}</div>`;
   }
 }
 
@@ -2387,6 +2509,8 @@ async function libraryCard(tokenId) {
 /* ---------- Storefront ---------- */
 async function loadStorefront(addressText) {
   const tracksEl = $("storefrontTracks"), listingsEl = $("storefrontListings"), profileEl = $("storefrontProfile");
+  const seq = ++storefrontLoadSeq;
+  const current = () => seq === storefrontLoadSeq;
   if (!deployed || !registry) { profileEl.textContent = "Connect after deployment to load a storefront."; return; }
   const address = addressText && ethers.isAddress(addressText) ? ethers.getAddress(addressText) : account;
   if (!address) { profileEl.textContent = "Connect your wallet or enter an artist address."; return; }
@@ -2398,13 +2522,15 @@ async function loadStorefront(addressText) {
         (p.metadataURI ? "<br>" + esc(p.metadataURI) : "")
       : "No profile for " + esc(address) + " yet (profiles are free and automatic on first interaction).";
     const [nextTrack, nextToken] = await Promise.all([registry.nextTrackId(), registry.nextTokenId()]);
-    tracksEl.innerHTML = ""; listingsEl.innerHTML = "";
+    if (!current()) return;
     let trackCount = 0, listingCount = 0;
+    const trackCards = [], listingCards = [];
     const storefrontTracks = [];
     for (let i = 1n; i < nextTrack && i <= BigInt(SCAN_LIMIT); i++)
       storefrontTracks.push(await getTrack(i));
     for (const track of visibleStorefrontTracks(storefrontTracks, address, account)) {
-      tracksEl.appendChild(await trackCard(track)); trackCount++;
+      trackCards.push(await trackCard(track)); trackCount++;
+      if (!current()) return;
     }
     const pinnedHere = [];
     for (let i = 1n; i < nextToken && i <= BigInt(SCAN_LIMIT); i++) {
@@ -2413,7 +2539,8 @@ async function loadStorefront(addressText) {
         pinnedHere.push({ tokenId: i, seller: l.seller, price: l.price, trackId: await registry.fileTrack(i) });
     }
     for (const slot of groupSlots(pinnedHere)) {
-      listingsEl.appendChild(await slotCard(slot)); listingCount++;
+      listingCards.push(await slotCard(slot)); listingCount++;
+      if (!current()) return;
     }
     // Commission slots pinned to THIS profile as an affiliate: deliberate
     // on-chain pins, displayed alongside their own listings, badged with
@@ -2432,18 +2559,22 @@ async function loadStorefront(addressText) {
             sellerPinned.push({ tokenId: i, seller: l.seller, price: l.price, trackId: c.trackId });
         }
         for (const slot of groupSlots(sellerPinned)) {
-          listingsEl.appendChild(await slotCard(slot,
+          listingCards.push(await slotCard(slot,
             { campaignId: cid, affiliate: address, bps: c.bps }));
           listingCount++;
+          if (!current()) return;
         }
       }
     }
+    if (!current()) return;
+    if (trackCards.length) tracksEl.replaceChildren(...trackCards);
+    if (listingCards.length) listingsEl.replaceChildren(...listingCards);
     if (!trackCount) tracksEl.innerHTML = sameAddress(address, account)
       ? `<div class="empty">No creations from this wallet yet.</div>`
       : `<div class="empty">Creations are owner-only. This artist's pinned listings are below.</div>`;
     if (!listingCount) listingsEl.innerHTML = `<div class="empty">No pinned listings or pinned commission slots on this profile.</div>`;
   } catch (e) {
-    profileEl.textContent = "Storefront load failed: " + errText(e);
+    if (current()) profileEl.textContent = "Storefront load failed: " + errText(e);
   }
 }
 
@@ -2871,6 +3002,8 @@ async function createCampaign() {
 
 async function loadCampaigns() {
   const grid = $("campaignGrid"), earnings = $("earningsBox");
+  const seq = ++campaignsLoadSeq, forAccount = account;
+  const current = () => seq === campaignsLoadSeq && sameAddress(account, forAccount);
   if (!campaignsDeployed) {
     grid.innerHTML = `<div class="empty">Campaigns open when the BoltedCommissionCampaigns contract is deployed. Test beta — nothing is live yet.</div>`;
     earnings.textContent = "";
@@ -2891,16 +3024,18 @@ async function loadCampaigns() {
         (router.toLowerCase() === CAMPAIGNS_ADDRESS.toLowerCase() ? " (matches this app's campaigns contract)" : " (does NOT match this app's campaigns contract — do not buy through campaigns until this is resolved)") + ".";
     } catch (_) { /* display-only */ }
     const next = await campaigns.nextCampaignId();
-    grid.innerHTML = "";
-    let shown = 0;
-    for (let id = 1n; id < next && shown < SCAN_LIMIT; id++, shown++) {
+    if (!current()) return;
+    const cards = [];
+    for (let id = 1n; id < next && cards.length < SCAN_LIMIT; id++) {
       const c = await campaigns.campaigns(id);
       if (c.seller === ethers.ZeroAddress) continue;
-      grid.appendChild(await campaignCard(id, c));
+      cards.push(await campaignCard(id, c));
+      if (!current()) return;
     }
-    if (!shown) grid.innerHTML = `<div class="empty">No campaigns yet. Sellers: create the first one above.</div>`;
+    if (cards.length) grid.replaceChildren(...cards);
+    else grid.innerHTML = `<div class="empty">No campaigns yet. Sellers: create the first one above.</div>`;
   } catch (e) {
-    grid.innerHTML = `<div class="empty">Campaign load failed: ${esc(errText(e))}</div>`;
+    if (current()) grid.innerHTML = `<div class="empty">Campaign load failed: ${esc(errText(e))}</div>`;
   }
 }
 

@@ -868,12 +868,15 @@ export function createRoutes({
       const bakParts = norm(part.chunked?.bakParts);
       // Idempotent commit: if a previous final call already completed
       // both objects (response lost in transit), do not complete again.
-      const heads = await Promise.all([name, `${name}.bak`].map((k) =>
-        r2.head(k).catch(() => null)));
-      if (!heads.every((h) => h && h.size === bytes)) {
-        await r2.resumeMultipartUpload(name, claims.uploadId).complete(parts);
-        await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
-          .complete(bakParts);
+      // Per-object: if a previous commit completed only one object
+      // (response lost between the two completes), completing it again
+      // would error on the dead multipart and wedge every retry.
+      for (const [key, uploadId, objParts] of [
+          [name, claims.uploadId, parts],
+          [`${name}.bak`, claims.bakUploadId, bakParts]]) {
+        const head = await r2.head(key).catch(() => null);
+        if (!head || head.size !== bytes)
+          await r2.resumeMultipartUpload(key, uploadId).complete(objParts);
       }
       for (const key of [name, `${name}.bak`]) {
         const head = await r2.head(key).catch(() => null);

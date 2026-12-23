@@ -602,6 +602,16 @@ function mockR2() {
     routes2.uploadChunk({ wallet: artist.address, contentHash: v2Hash,
       role: "master", index: 0, total: totalPieces,
       uploadSession: "bad.token" }, new ArrayBuffer(10)), /bad session/);
+  // Forced partial commit: a previous final call completed ONLY the
+  // primary object, then the response was lost. The retry must complete
+  // only the .bak — re-completing the primary errors on its dead
+  // multipart and would wedge every retry.
+  {
+    const state = JSON.parse(r2.objs.get(
+      `upload-state/${v2Hash}.master.json`).toString());
+    await r2.resumeMultipartUpload(`${v2Hash}.boltenc`, state.uploadId)
+      .complete(parts);
+  }
   const wrapped = await wrapTrackKey(new Uint8Array(serverPublicKey),
     new Uint8Array(trackKey), v2Hash, false);
   const fin = await routes2.upload({
