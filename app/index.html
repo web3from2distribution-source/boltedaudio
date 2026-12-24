@@ -1865,9 +1865,12 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
   if (session) {
     setStatus("Resuming the same upload session — no new signature needed…");
   } else {
-    const { message, signature } = await signedServerMessage("upload", 0);
     let sr = null, sessionErr = "";
     for (let attempt = 1; attempt <= 4 && !sr; attempt++) {
+      // Fresh timestamp + nonce EVERY attempt: a slow MetaMask approval
+      // or a retry after rpc/stale/replayed must never resend an old
+      // signature (server window is minutes, nonce is single-use).
+      const { message, signature } = await signedServerMessage("upload", 0);
       try {
         const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/uploadSession", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -1881,7 +1884,7 @@ async function uploadMasterToKeyServer(file, sampleFile, coverPart) {
         if (r.ok) sr = r;
         else {
           sessionErr = await r.text();
-          if (!/rpc failed|rpc revert/i.test(sessionErr)) break;
+          if (!/rpc failed|rpc revert|stale request|replayed request/i.test(sessionErr)) break;
         }
       } catch (e) { sessionErr = e.message; }
       if (!sr && attempt < 4) {

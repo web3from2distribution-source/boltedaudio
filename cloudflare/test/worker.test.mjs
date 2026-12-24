@@ -589,6 +589,21 @@ function mockR2() {
   ok("v2 session opens with one signature, R2 multipart",
     sess.json.master.storage === "r2-multipart" &&
     !!sess.json.master.sessionToken && sess.json.piecePlainBytes === STREAM_PIECE_PLAIN_BYTES);
+    // Stale-session regression: slow MetaMask approval (4 min) still opens;
+    // 6 min is stale; fresh re-sign after stale succeeds (app retry path).
+    const signedAt = async (ts) => {
+      const message = `BAV|upload|0|${ts}|nonce-${++nonce}`;
+      return { wallet: artist.address, message,
+        signature: await artist.signMessage(message), trackId: 0,
+        contentHash: v2Hash, master: { plainBytes: plain.length, totalPieces } };
+    };
+    const slow = await routes2.uploadSession(await signedAt(Date.now() - 240_000));
+    ok("4-minute-old signature opens session (slow approval/clock skew)",
+      !!slow.json.master.sessionToken);
+    await rejects("6-minute-old signature is stale", async () =>
+      routes2.uploadSession(await signedAt(Date.now() - 360_000)), /stale request/);
+    const fresh = await routes2.uploadSession(await signedAt(Date.now()));
+    ok("fresh re-sign after stale opens session", !!fresh.json.master.sessionToken);
   await rejects("v2 session over 2 GB cap refused", async () =>
     routes2.uploadSession(await signed(artist, "upload", 0, {
       trackId: 0, contentHash: v2Hash,

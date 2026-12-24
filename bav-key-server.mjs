@@ -442,7 +442,7 @@ export function createRoutes({
     const [tag, act, mid, ts, nonce] = String(b?.message ?? "").split("|");
     if (tag !== "BAV" || act !== action || mid !== String(id) || !nonce || !b.wallet || !b.signature)
       throw new Error("bad message");
-    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 60_000)
+    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 300_000)
       throw new Error("stale request");
     if (seen.has(nonce)) throw new Error("replayed request");
     let signer;
