@@ -13,17 +13,17 @@ contract BavExodusResidualsTest {
     VmR vm = VmR(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
     address artist = address(0xA1); address fan = address(0xF1);
-    address guest = address(0x61); address treasury = address(0x7);
+    address guest = address(0x61); address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27; // CREATOR pinned
     uint256 entryTrack; uint256 otherTrack;
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
+        reg = new BoltedAudioValueRegistryV2(address(usdc),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         address[3] memory who = [artist, fan, guest];
         for (uint256 i = 0; i < 3; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
         }
         vm.prank(artist);
         entryTrack = reg.createTrack(570_000, bytes32(uint256(0xE1)), MediaType.MP4,
@@ -101,8 +101,8 @@ contract BavRouterRegistryCheckTest {
         MockUSDC2 usdc = new MockUSDC2();
         BoltedAudioValueRegistryV2.FeeSchedule memory fees =
             BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000);
-        BoltedAudioValueRegistryV2 reg = new BoltedAudioValueRegistryV2(address(usdc),address(0x7),fees,450000);
-        BoltedAudioValueRegistryV2 other = new BoltedAudioValueRegistryV2(address(usdc),address(0x7),fees,450000);
+        BoltedAudioValueRegistryV2 reg = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
+        BoltedAudioValueRegistryV2 other = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
         BoltedCommissionCampaignsV2 wrong = new BoltedCommissionCampaignsV2(address(other));
         vm.expectRevert(); reg.setCommissionRouter(address(wrong));
         vm.expectRevert(); reg.setCommissionRouter(address(usdc)); // non-router contract
