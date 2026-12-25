@@ -2,6 +2,12 @@
 
 Each entry is tied to the exact HEAD it was measured at. Do not carry a result forward to a later HEAD without re-running it.
 
+## 2026-12-25 — stale-test alignment pass (GitHub web UI, main)
+
+- HEAD before: `ef322ca` (expected/verified). Original repo only; no clone, no gas, no deploy, Luna not messaged.
+- Provided measurement at `ef322ca` (not re-run in web UI): forge 63/64 passing, compile OK, RegistryV2 runtime size 24,382 bytes, margin 194 bytes under the 24,576 EIP-170 limit, simulated total gas approx 8.42M. No post-fix forge/app-test pass is claimed here — re-run required, no new pass count carried forward.
+- Stale-test fixes: BavExodusResiduals `entryStatus` later assertions aligned to the every-creation gateway ruling — fan's anchored other-track library gives status 0/`canEnter` after entry copies are revoked, gifted, or received back unanchored, while `entryKeyToken` still clears; guest assertions unchanged. app-basic-auto needle `autoSyncLoadedKeyFile("entry")` -> `autoSyncLoadedKeyFile()` (no-arg entry call; `"play"`/`"key-file upload"` unchanged).
+
 ## 2026-12-25 — remaining forge harness pass (GitHub web UI, main)
 - HEAD before: `834c087` (expected/verified). Original repo only; no clone, no gas, no deploy, Luna not messaged. Contract fee semantics NOT changed; seller=artist ruling still pending.
 - Honest pre-fix measurement (provided, not re-run in web UI): contract compile OK, RegistryV2 runtime size 24,382 bytes, margin 194 bytes under the 24,576 EIP-170 limit. Full forge compile FAILED before this fix (CreatorGate called nonexistent `mintBulk`); excluding CreatorGate, forge was 54/58 passing (this supersedes the 48/64 figure in the entry below). No post-fix forge/compile result is claimed here — re-run required, no new pass count carried forward.
