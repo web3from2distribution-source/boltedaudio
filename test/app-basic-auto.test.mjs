@@ -13,6 +13,9 @@ const needles = [
   'hasSyncConsent()','grantSyncConsent()','markPendingSync','pending-sync marker',
   'No gas was spent and your key file was not changed',
   'Anchor refused: key-file line','does not prove possession',
+  'FAIL-CLOSED (Exodus residual)','no loaded line proves possession',
+  'is not bound to this wallet/token/track unlock challenge',
+  'duplicate NFT #',
   'state.binding !== binding','session.storedParts && session.resumed',
   'await loadMarketplace(); await loadLibrary();',
   'How to use Bolted — step by step', 'Browser and wallet only. No terminal',
@@ -25,9 +28,15 @@ const needles = [
   'app shows at most <b>100 copies</b> per batch for now',
   'roughly <b>one-third of the $0.01-per-copy artist mint fees</b>',
   'estimate at that rate, not a guarantee',
+  'copies you already own keep playing (locked to your buyers)',
+  'function anchorBatch(uint256[] tokenIds, bytes32[] pkHashes)',
+  'SYNC_CONSENT_MS','restorePendingSync','bav-pending-sync:',
+  'consent expires after 30 days','file on disk is stale',
+  'exit send fees are waived while paused/frozen/delisted',
 ];
 for (const n of needles) assert.ok(html.includes(n), `missing ${n}`);
 for (const gone of ['id="refreshMarket"','id="refreshLibrary"','id="anchorKeyFileBtn"',
-  'nothing auto-syncs','pinned sales minimum $0.10'])
+  'nothing auto-syncs','pinned sales minimum $0.10','Frozen — playback blocked',
+  'anchorTokenWotsBatch','playback is blocked'])
   assert.ok(!html.includes(gone), `extra/manual step remains ${gone}`);
-console.log(`app-basic-auto: ${needles.length + 5} assertions passed`);
+console.log(`app-basic-auto: ${needles.length + 8} assertions passed`);
