@@ -494,7 +494,8 @@ const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USD
 const POLYGON_CHAIN_ID = 137;
 /* Rebuild V2 registry is NOT deployed. Flip only with the verified V2
    address in the same deploy commit; anchored gift/buy then ride one tx. */
-const REGISTRY_V2 = false;
+const REGISTRY_V2 = false; // canonical V2 only after deploy+verify; live V1 until then
+const CREATOR = "0x118Fc9f45223FF1D2a0D4631E141938b2160BB27"; // owner/treasury pinned; account-exempt
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
 const SCAN_LIMIT = 1000; // client-side scan cap until an indexer exists
 /* Contract mint ceiling is 10,000, but the app intentionally shows and
@@ -513,7 +514,7 @@ const MIN_PRICE_USDC = 450000n; // $0.45 = 45 min x $0.01/min, across the board
 const PIN_FEE_USDC = 10000n; // $0.01
 
 const REGISTRY_ABI = [
-  "function createAccount()", "function profiles(address) view returns (bool)", "function registerProfile(string displayName, string metadataURI)",
+   "function registerProfile(string displayName, string metadataURI)",
   "function profiles(address wallet) view returns (string name, string metadataURI, uint256 createdAt, bool exists)",
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
@@ -808,13 +809,17 @@ async function refreshEntryGate() {
       ") — wait a minute and refresh.");
   }
 }
-async function ensureAccount() { if (await registry["profiles(address)"](account)) return; const tx = await registry.createAccount(); await tx.wait(); } async function requireEntry(action) {
+async function ensureAccount() {
+  if (!REGISTRY_V2) return; // live V1 has no createAccount/profiles(bool); never call it there
+  if (account && account.toLowerCase() === CREATOR.toLowerCase()) return; // creator exempt on-chain
+  const v2 = new ethers.Contract(CONTRACT_ADDRESS, ["function profiles(address) view returns (bool)", "function createAccount()"], signer);
+  if (!(await v2.profiles(account))) { await (await v2.createAccount()).wait(); }
+}
+
+async function requireEntry(action) {
   let gate = await refreshEntryGate();
-  if (!gate.allowed && typeof autoSyncLoadedKeyFile === "function" &&
-      await autoSyncLoadedKeyFile("entry"))
-    gate = await refreshEntryGate();
-  if (!gate.allowed)
-    throw new Error("Entry key required to " + action + ". " + gate.reason);
+  if (!gate.allowed && typeof autoSyncLoadedKeyFile === "function" && await autoSyncLoadedKeyFile()) gate = await refreshEntryGate();
+  if (!gate.allowed) throw new Error("Entry key required before " + action + ": " + gate.reason);
   return gate;
 }
 
@@ -1407,6 +1412,7 @@ async function hearSample(track) {
 }
 
 async function mintCopy(trackId) {
+  await ensureAccount(); // single mint covered too (no-op on live V1 / for creator)
   setStatus("Mint preflight: wallet, entry, key file, frozen, quote…");
   try { requireReady(); }
   catch (e) { throw new Error("Mint blocked before signature: " + errText(e)); }
