@@ -654,22 +654,22 @@ contract BoltedAudioValueRegistryV2 {
         return a.length == 0 ? 0 : a[0];
     }
     /// @notice Authoritative entry check agreeing with entryStatus/canEnter: CREATOR or entry-track creator bypass, or a profiled holder of ANY anchored gateway copy. entryKeyToken only names an entryTrack copy and may return 0 for other gateway holders and for bypasses; hasEntryKey is authoritative. 
-    function hasEntryKey(address who) public view returns (bool) { return canEnter(who); } // == entryStatus 0/1; single source
+    function _hasEntry(address who) internal view returns (uint8) { if (who == CREATOR) return 1; if (profiles[who] && anchoredGatewayCount[who] != 0) return 0; if (entryTrackId != 0 && who == entryCreator()) return 1; return 2; } function hasEntryKey(address who) public view returns (bool) { return _hasEntry(who) != 2; } // _hasEntry: 0 anchored gateway, 1 CREATOR/entry creator, 2 no pass; do not shrink-delete a branch; == entryStatus 0/1
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
     function entryStatus(address who) public view returns (uint8) {
-        if (who == CREATOR) return 1;
-        if (profiles[who] && anchoredGatewayCount[who] != 0) return 0;
+        uint8 s = _hasEntry(who); if (s != 2) return s;
+       
         if (entryTrackId == 0) return 2;
-        if (who == entryCreator()) return 1; // sole bypass
+        
         if (!profiles[who]) return 3;
         
         return _unanchoredByHolderTrack[who][entryTrackId] != 0 ? 5 : 4;
     }
     function canEnter(address who) public view returns (bool) {
-        uint8 st = entryStatus(who);
-        return st == 0 || st == 1; // dormant (2) is NOT an entry pass
+        return _hasEntry(who) != 2; // dormant (2) is NOT an entry pass
+        
     }
 
     /// @notice Uniform key status for app collection list. Codes mirror
