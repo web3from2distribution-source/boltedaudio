@@ -8,20 +8,20 @@ contract BavUniformKeyTest {
     Vm3 vm = Vm3(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
-    address treasury=address(0x7); address affiliate=address(0xAF); uint256 track;
+    address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
         reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
+        camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
         address[4] memory who=[artist,fan,guest,affiliate];
-        for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
+        for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
           "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     function testAnchoredGiftImmediateKeyAndEntry() public {
-        reg.setEntryGate(track);
+        vm.prank(treasury); reg.setEntryGate(track);
         vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(1001)));
         vm.prank(artist); reg.sendCopyAndAnchor(1,fan,bytes32(uint256(1002)));
         require(reg.canPlay(1,fan)&&reg.canEnter(fan),"gift key opens immediately");
