@@ -66,10 +66,10 @@ contract BavFixFirstTest {
         require(reg.owner()==treasury && reg.treasury()==treasury,"pinned");
         vm.prank(fan); vm.expectRevert(); reg.setPaused(true,bytes32(uint256(1)));
         vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
-        address router2=address(0xCAFE);
-        vm.prank(treasury); reg.proposeRouterRotation(router2);
-        vm.expectRevert(); reg.executeRouterRotation();
-        vm.warp(block.timestamp+2 days); reg.executeRouterRotation();
+        address router2=address(new BoltedCommissionCampaignsV2(address(reg)));
+        vm.prank(treasury); reg.setCommissionRouter(router2);
+        vm.prank(treasury); vm.expectRevert(); reg.executeRouterRotation();
+        vm.warp(block.timestamp+2 days); vm.prank(treasury); reg.executeRouterRotation();
         require(reg.commissionRouter()==router2,"router after timelock");
     }
     // Indexes: collection/entry/pinned/settle bounded, exact after moves.
@@ -116,12 +116,12 @@ contract BavFixFirstTest {
         uint expiry=block.timestamp+600;
         (uint8 v,bytes32 r,bytes32 s)=vm.sign(pk,ident.profileDigest(a,n1,bytes32(uint256(9)),expiry));
         vm.prank(a); ident.setProfile(n1,"https://cdn.example/a.png",bytes32(uint256(9)),expiry,abi.encodePacked(r,s,v));
-        ident.setVerified(a,true);
+        vm.prank(treasury); ident.setVerified(a,true);
         (v,r,s)=vm.sign(pk,ident.profileDigest(a,n2,bytes32(uint256(9)),expiry));
         vm.prank(a); ident.setProfile(n2,"https://cdn.example/a.png",bytes32(uint256(9)),expiry,abi.encodePacked(r,s,v));
         (,,,,bool verified)=ident.profiles(a);
         require(!verified,"badge dropped on rename");
-        ident.setVerified(a,true);
+        vm.prank(treasury); ident.setVerified(a,true);
         vm.prank(a); ident.releaseName();
         (,,,,verified)=ident.profiles(a);
         require(!verified,"badge dropped on release");
