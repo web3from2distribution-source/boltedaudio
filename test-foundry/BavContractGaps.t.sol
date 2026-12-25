@@ -221,7 +221,7 @@ contract BavContractGapsTest {
         vm.prank(artist); ledger.refundUnused(ch);
         require(usdc.balanceOf(artist) - b == 1000, "pre-commit refund exact");
         vm.prank(artist); ledger.prepay(ch, 1000, 1);
-        ledger.setAttestor(address(this));
+        vm.prank(treasury); ledger.setAttestor(address(this));
         vm.expectRevert(); ledger.markCommitted(ch, bytes32(0), 1000);
         vm.expectRevert(); ledger.markCommitted(ch, bytes32(uint256(5)), 999);
         ledger.markCommitted(ch, bytes32(uint256(5)), 1000);
@@ -238,7 +238,7 @@ contract BavContractGapsTest {
         vm.prank(treasury); reg.setBindingAttestor(vm.addr(pk));
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1, bytes32(uint256(1)), MediaType.MP3,
             "https://cdn.example/a.boltenc", "", "https://cdn.example/c.png"); // unattested blocked
-        bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist, bytes32(uint256(77)),
+        bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v3", block.chainid, address(reg), artist, bytes32(uint256(77)),
             keccak256(bytes("https://cdn.example/a.boltenc")), uint8(MediaType.MP3)));
         uint256 expiry = block.timestamp + 600;
         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
@@ -260,7 +260,7 @@ contract BavContractGapsTest {
     function testIdentityGuards() public {
         uint256 pkA = 0x1D3A; uint256 pkF = 0x1D3F;
         address a = vm.addr(pkA); address f = vm.addr(pkF);
-        vm.expectRevert(); ident.setVerified(a, true); // ghost
+        vm.prank(treasury); vm.expectRevert(); ident.setVerified(a, true); // ghost
         bytes32 nameHash = keccak256("artist-name");
         uint256 expiry = block.timestamp + 600;
         bytes32 d = ident.profileDigest(a, nameHash, bytes32(uint256(9)), expiry);
@@ -272,7 +272,7 @@ contract BavContractGapsTest {
         (v, r, s) = vm.sign(pkF, d2);
         vm.prank(f); vm.expectRevert(); ident.setProfile(nameHash, "", bytes32(uint256(9)), expiry,
             abi.encodePacked(r, s, v)); // name taken
-        ident.setVerified(a, true);
+        vm.prank(treasury); ident.setVerified(a, true);
         (, , , , bool verified) = ident.profiles(a);
         require(verified, "verified after profile");
         vm.prank(a); ident.releaseName();
