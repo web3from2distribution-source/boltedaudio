@@ -642,7 +642,7 @@ contract BoltedAudioValueRegistryV2 {
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
-    function entryStatus(address who) public view returns (uint8) {
+    function hasEntryKey(address who) public view returns (bool) { return _hasEntry(who) <= 1; } function entryStatus(address who) public view returns (uint8) {
         return _hasEntry(who);
     }
     function canEnter(address who) public view returns (bool) {
