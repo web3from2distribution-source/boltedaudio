@@ -67,9 +67,9 @@ contract BavFixFirstTest {
         vm.prank(fan); vm.expectRevert(); reg.setPaused(true,bytes32(uint256(1)));
         vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
         address router2=address(0xCAFE);
-        vm.prank(treasury); reg.proposeRouter(router2);
-        vm.expectRevert(); reg.executeRouter();
-        vm.warp(block.timestamp+2 days); reg.executeRouter();
+        vm.prank(treasury); reg.proposeRouterRotation(router2);
+        vm.expectRevert(); reg.executeRouterRotation();
+        vm.warp(block.timestamp+2 days); reg.executeRouterRotation();
         require(reg.commissionRouter()==router2,"router after timelock");
     }
     // Indexes: collection/entry/pinned/settle bounded, exact after moves.
