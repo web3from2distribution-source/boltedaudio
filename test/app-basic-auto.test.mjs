@@ -8,16 +8,26 @@ const needles = [
   'autoSyncLoadedKeyFile("entry")', 'autoSyncLoadedKeyFile("play")',
   'autoSyncLoadedKeyFile("key-file upload")',
   'syncKeyFile({ background: true, reason })',
-  'if (!options.background) await downloadKeyFile()',
+  'grantSyncConsent(); await downloadKeyFile(); clearPendingSync();',
   'pending-key — background sync anchors on entry/play',
+  'hasSyncConsent()','grantSyncConsent()','markPendingSync','pending-sync marker',
+  'No gas was spent and your key file was not changed',
+  'Anchor refused: key-file line','does not prove possession',
+  'state.binding !== binding','session.storedParts && session.resumed',
   'await loadMarketplace(); await loadLibrary();',
   'How to use Bolted — step by step', 'Browser and wallet only. No terminal',
   'Commit retry is necessary and automatic', 'Finishing upload/commit retry',
   'Minimum work:</b> 45 minutes', 'Pin:</b> $0.01 + gas',
   'Exact blocker: wallet signature.', 'Errors and exact blockers',
+  'const CONTRACT_MAX_BATCH = 10000', 'const APP_MAX_BATCH = 100',
+  'quantity > APP_MAX_BATCH', 'Math.min(count, APP_MAX_BATCH)',
+  'Math.min(slot.tokenIds.length, APP_MAX_BATCH)',
+  'app shows at most <b>100 copies</b> per batch for now',
+  'roughly <b>one-third of the $0.01-per-copy artist mint fees</b>',
+  'estimate at that rate, not a guarantee',
 ];
 for (const n of needles) assert.ok(html.includes(n), `missing ${n}`);
 for (const gone of ['id="refreshMarket"','id="refreshLibrary"','id="anchorKeyFileBtn"',
-  'Press Sync once','nothing auto-syncs','pinned sales minimum $0.10'])
+  'nothing auto-syncs','pinned sales minimum $0.10'])
   assert.ok(!html.includes(gone), `extra/manual step remains ${gone}`);
-console.log(`app-basic-auto: ${needles.length + 6} assertions passed`);
+console.log(`app-basic-auto: ${needles.length + 5} assertions passed`);

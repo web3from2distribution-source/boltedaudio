@@ -65,7 +65,7 @@ function extract(name) {
   for (const needle of ["wrappedTrackKey", "encSession", "navigator.locks",
       "Another Bolted tab is already creating", "loadUploadResume(cacheBase",
       "persistUploadResume(cacheKey, state, null)", "Last NFT lock used:",
-      "Whole collection in this one file", "keyFileMeta = { name: file.name, size: file.size"])
+      "Whole collection in this one file", "hasSyncConsent()", "Pending sync", "state.binding !== binding", "keyFileMeta = { name: file.name, size: file.size"])
     ok("app wiring: " + needle.slice(0, 48), html.includes(needle));
   ok("no raw trackKey persisted field", !/put\(\{[^}]*trackKey:/s.test(html));
 }
