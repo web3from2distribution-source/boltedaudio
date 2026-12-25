@@ -19,7 +19,7 @@ contract BavRereviewTest {
         reg=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
-        ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
+        ledger=new BavStorageLedger(address(usdc),20000,90 days); ident=new BavProfileIdentity();
         address[3] memory who=[artist,fan,guest];
         for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);
           vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);
