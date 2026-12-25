@@ -16,7 +16,7 @@ contract BavRereviewTest {
     address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
+        reg=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
@@ -32,9 +32,7 @@ contract BavRereviewTest {
     // Governance expiry/cancel/renounce; old router settles in window.
     function testGovernanceExpiry() public {
         address next=address(0xBEEF);
-        vm.prank(treasury); reg.proposeOwner(next); vm.warp(block.timestamp+7 days+1);
-        vm.prank(next); vm.expectRevert(); reg.acceptOwnership();
-        vm.prank(treasury); reg.cancelOwnerProposal(); require(reg.pendingOwner()==address(0),"owner cancel");
+        require(reg.owner()==treasury && reg.treasury()==treasury,"owner/treasury pinned CREATOR, no transfer path"); require(reg.pendingOwner()==address(0),"owner cancel");
         vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
         BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp2));
         require(reg.commissionRouter()==address(camp),"old router settles during delay");
