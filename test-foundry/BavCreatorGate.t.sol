@@ -30,7 +30,7 @@ require(reg.treasury()==CREATOR,"treasury pinned CREATOR, ctor arg ignored");
 }
 function testCreatorExemptNoAccount() public {
 require(!reg.profiles(CREATOR),"creator has no account");
-require(reg.hasEntryKey(CREATOR)&&reg.canEnter(CREATOR),"creator entry exempt");
+require(reg.entryStatus(CREATOR)==1&&reg.hasEntryKey(CREATOR)&&reg.canEnter(CREATOR),"creator entry exempt, no profile needed");
 usdc.mint(CREATOR,1000000); vm.prank(CREATOR); usdc.approve(address(reg),type(uint256).max);
 vm.prank(CREATOR); reg.mintCopy(track,1,10000,bytes32(uint256(11))); uint id=1;
 require(reg.canPlay(id,CREATOR),"creator mint without account plays");
@@ -47,7 +47,7 @@ vm.prank(CREATOR); reg.setEntryGate(track);
 // hasEntryKey true even though entryKeyToken (entryTrack-only) is 0.
 vm.prank(fan); reg.mintCopy(track2,1,580000,bytes32(uint256(21)));
 require(reg.anchoredGatewayCount(fan)==1,"anchored gateway counted");
-require(reg.entryStatus(fan)==0&&reg.canEnter(fan),"anchored gateway entry opens");
+require(reg.entryStatus(fan)==0&&reg.canEnter(fan),"anchored gateway entry opens"); require(reg.entryStatus(artist)==1&&reg.canEnter(artist)&&reg.hasEntryKey(artist),"entry-track creator enters"); require(!reg.profiles(CREATOR)&&reg.entryStatus(CREATOR)==1&&reg.canEnter(CREATOR)&&reg.hasEntryKey(CREATOR),"pinned CREATOR no-profile entry after gate set");
 require(reg.hasEntryKey(fan),"hasEntryKey agrees for non-entry gateway holder");
 require(reg.entryKeyToken(fan)==0,"entryKeyToken entryTrack-only, hasEntryKey authoritative");
 }
