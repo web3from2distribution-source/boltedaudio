@@ -40,7 +40,7 @@ Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 
 ## Exact deploy contents (when word is given)
 Contracts, in order, Polygon mainnet, deployer = owner wallet:
-1. `BavWotsVerifier()` then `BoltedAudioValueRegistryV2(usdc, treasury, FeeSchedule(10000×5), 450000)`; `registry.setWotsVerifier(verifier)` (set-once)
+1. `BoltedAudioValueRegistryV2(usdc, treasury, FeeSchedule(10000×5), 450000)` (no WOTS verifier contract — anchor proof is local-only, signature never on-chain)
    - usdc = native Polygon USDC `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359`
    - treasury = pay wallet `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27`
    - fees all $0.01 (pin fee $0.01); `minPinPrice=450000` locked:

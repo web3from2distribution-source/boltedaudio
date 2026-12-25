@@ -38,6 +38,6 @@ contains no keys/secrets and releases nothing.
 - Indexes: owner-token and pin-bucket indexes; collection/entry/pinned/settle never scan total tokens.
 - Self-dealing: artist fee leg never waived (routes to treasury when payer is artist); buyer=affiliate and affiliate=seller/artist revert. Creator mint price identity ($0.01/copy) is not a fee waiver and stands.
 - Badge: verified drops on rename/metadata change/release.
-- Anchor: app proof-checks WOTS line before anchoring; `anchorTokenWotsWithProof` + `BavWotsVerifier` enforce on-chain. Plain owner anchor remains recovery path; wrong pattern only self-locks, playback still needs real line + wallet signature.
+- Anchor: app proof-checks WOTS line locally before anchoring; standing signature NEVER goes on-chain (Exodus re-review item 8 — public calldata would publish the unlock line). Owner-only plain anchor; wrong pattern only self-locks, playback still needs real line + wallet signature.
 - Sync: explicit per-wallet consent before background sync; pending-sync marker until explicit reprint/download. No surprise gas, no silent stale file.
 - Resume: parts bound to sessionId+uploadIds in Worker state, session claims, and app persisted binding; stale multipart tokens/parts rejected/discarded.
