@@ -43,6 +43,9 @@ contract BoltedAudioValueRegistryV2 {
     uint256 public constant MAX_PAGE = 100;
     uint256 public constant MIN_BULK = 10;
     uint256 public constant FEE_VERSION = 2;
+    address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27; // owner+treasury pinned, no transfer path
+    address public constant treasury = CREATOR;
+    address public constant owner = CREATOR;     /// Mr. Redd ruling: owner and treasury are pinned to CREATOR, no transfer path.     address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;     address public constant treasury = CREATOR;     address public constant owner = CREATOR;
     // D-FEE-PIN (layout 1): canonical schedule hard-pinned at construction.
     // $0.01 = 10_000 USDC base units (6dp). A different schedule is a new
     // FEE_VERSION + deployment pack entry, never a silent constructor arg.
@@ -60,17 +63,13 @@ contract BoltedAudioValueRegistryV2 {
     struct Pin { address seller; uint256 price; bool active; }
 
     IERC20 public immutable usdc;
-    address public immutable treasury;
     uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
     FeeSchedule public fees;
-    address public owner;
-    address public pendingOwner; // two-step transfer; use a multisig owner
     address public commissionRouter; // initial set, then timelocked rotation
     address public pendingRouter;
     uint256 public routerEta;
     uint256 public constant ROUTER_DELAY = 2 days;
     address public bindingAttestor;  // D-BINDING; 0 = unattested allowed, labelled
-    uint256 public pendingOwnerEta;
     uint256 public constant GOVERNANCE_WINDOW = 7 days;
     bool public paused;
     uint256 public entryTrackId; // 0 = gate dormant (app must label ungated)
@@ -130,8 +129,6 @@ contract BoltedAudioValueRegistryV2 {
     event WotsRevoked(uint256 indexed tokenId, bytes32 oldPkHash);
     event KeyPending(uint256 indexed tokenId, address indexed holder);
     event CommissionRouterSet(address indexed router);
-    event OwnerProposed(address indexed pendingOwner);
-    event OwnerAccepted(address indexed owner);
     event RouterProposed(address indexed router, uint256 eta);
     event Paused(bool paused, bytes32 reasonHash);
     event TrackFrozen(uint256 indexed trackId, bool frozen, bytes32 reasonHash);
@@ -141,7 +138,7 @@ contract BoltedAudioValueRegistryV2 {
     error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
     error Allowance(); error Balance(); error Reentrant();
-    error NotRouter(); error ZeroAddr(); error AccountRequired(); address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27; error AnchorMismatch(); error FirstId();
+    error NotRouter(); error ZeroAddr(); error AccountRequired(); error AnchorMismatch(); error FirstId();
     error PlainTransferBlocked(); error FeeScheduleMismatch(); error PinBelowFloor();
     error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
     error RateLimited(); error BadAttestation(); error TrackMissing();
@@ -152,14 +149,14 @@ contract BoltedAudioValueRegistryV2 {
     modifier notPaused() { if (paused) revert PausedErr(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
-    constructor(address usdc_, address treasury_, FeeSchedule memory fees_, uint256 minPinPrice_) {
-        if (usdc_ == address(0) || treasury_ == address(0)) revert ZeroAddr();
+    constructor(address usdc_, FeeSchedule memory fees_, uint256 minPinPrice_) {
+        if (usdc_ == address(0)) revert ZeroAddr();
         if (fees_.mintFee != CANON_FEE || fees_.sampleFee != CANON_FEE || fees_.pinFee != CANON_FEE
             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
             revert FeeScheduleMismatch();
         if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
-        usdc = IERC20(usdc_); treasury = CREATOR; treasury_; fees = fees_;
-        minPinPrice = minPinPrice_; owner = CREATOR;
+        usdc = IERC20(usdc_); fees = fees_;
+        minPinPrice = minPinPrice_;
     }
 
     // ---- quotes + receipts (layout 1,2,3) ----
@@ -206,12 +203,16 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _pay(address payer, address to, uint256 amt) internal {
         if (amt == 0 || to == payer) return;
+        uint256 beforeBal = usdc.balanceOf(to);
         require(usdc.transferFrom(payer, to, amt), "USDC");
+        if (usdc.balanceOf(to) - beforeBal != amt) revert Balance(); // standard-USDC guard: no fee-on-transfer/short delivery
     }
     function _profile(address who) internal {
         if (who != CREATOR && !profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
     }
-    function registerProfile() external { _profile(msg.sender); } function createAccount() external { _profile(msg.sender); } function _requireAccount() internal view { if (msg.sender != CREATOR && !profiles[msg.sender]) revert AccountRequired(); }
+    function registerProfile() external { _profile(msg.sender); } function createAccount() external { _profile(msg.sender); } function _requireAccountFor(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
+    function _requireAccountFor(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
+    function _requireAccount() internal view { _requireAccountFor(msg.sender); } // CREATOR exempt; recipients are never auto-profiled
     function _pinKey(address seller, uint256 trackId, uint256 price) internal pure returns (bytes32) {
         return keccak256(abi.encode(seller, trackId, price));
     }
@@ -232,7 +233,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _removeOwnerToken(address who, uint256 tokenId) internal {
         uint256[] storage b = _ownerTokens[who]; uint256 i = _ownerIndex[tokenId];
-        uint256 last = b[b.length - 1]; b[i] = last; _ownerIndex[last] = i; b.pop();
+        uint256 last = b[b.length - 1]; b[i] = last; _ownerIndex[last] = i; b.pop(); delete _ownerIndex[tokenId];
     }
     function _indexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         _anchoredIndex[tokenId] = _anchoredByHolderTrack[who][trackId].length;
@@ -241,7 +242,7 @@ contract BoltedAudioValueRegistryV2 {
     function _unindexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         uint256[] storage b = _anchoredByHolderTrack[who][trackId];
         uint256 i = _anchoredIndex[tokenId]; uint256 last = b[b.length - 1];
-        b[i] = last; _anchoredIndex[last] = i; b.pop(); anchoredGatewayCount[who]--; // stale index overwritten on re-index
+        b[i] = last; _anchoredIndex[last] = i; b.pop(); delete _anchoredIndex[tokenId]; anchoredGatewayCount[who]--; // stale index overwritten on re-index
     }
     function _requireTokenOwner(uint256 tokenId) internal view {
         if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
@@ -276,7 +277,7 @@ contract BoltedAudioValueRegistryV2 {
         uint256 expiry, bytes calldata sig) external notPaused returns (uint256 id) {
         if (bindingAttestor == address(0)) revert BadAttestation();
         if (block.timestamp > expiry) revert BadAttestation();
-        bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
+        bytes32 bh = ValidationLib.bindingHash(block.chainid, address(this), msg.sender, contentHash, mediaURI, mediaType);
         // Every field that changes the listing is bound; one attestation, one track.
         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
             keccak256(abi.encode(bh, price, keccak256(bytes(sampleURI)),
@@ -304,7 +305,7 @@ contract BoltedAudioValueRegistryV2 {
         if (++tracksCreatedCount[msg.sender] > MAX_TRACKS_PER_DAY) revert RateLimited();
         _requireAccount();
         id = nextTrackId++;
-        bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
+        bytes32 bh = ValidationLib.bindingHash(block.chainid, address(this), msg.sender, contentHash, mediaURI, mediaType);
         _tracks[id] = Track(msg.sender, price, contentHash, mediaType, mediaURI, sampleURI,
             coverURI, bh, attested, false, false, true);
         emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
@@ -369,9 +370,9 @@ contract BoltedAudioValueRegistryV2 {
         external notPaused nonReentrant {
         if (q.minter != msg.sender) revert QuoteLib.QuoteMismatch();
         (QuoteReceipt memory fresh, ) = quoteMintReceipt(msg.sender, q.trackId, q.qty, q.expiry);
-        QuoteLib.verify(q, fresh, quoteHash);
+        bytes32 verifiedHash = QuoteLib.verify(q, fresh, quoteHash); // single canonical hash
         if (q.qty != 1 && (q.qty < MIN_BULK || q.qty > MAX_BATCH)) revert BadQty();
-        _mint(q.trackId, q.qty, q.expectedFirstTokenId, q.total, wotsPkHashes, quoteHash);
+        _mint(q.trackId, q.qty, q.expectedFirstTokenId, q.total, wotsPkHashes, verifiedHash);
     }
     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
         bytes32[] memory hashes, bytes32 quoteHash) internal {
@@ -414,7 +415,7 @@ contract BoltedAudioValueRegistryV2 {
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
         _requireTradable(t);
-        _profile(msg.sender);
+        _requireAccount();
         if (msg.sender == t.artist) { emit SampleResult(msg.sender, trackId, 1, 0); return 1; }
         if (hasHeardSample[msg.sender][trackId]) { emit SampleResult(msg.sender, trackId, 2, 0); return 2; }
         hasHeardSample[msg.sender][trackId] = true;
@@ -431,6 +432,7 @@ contract BoltedAudioValueRegistryV2 {
 
     // ---- pin / buy (layout 24) ----
     function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
+        _requireAccount();
         _requireTokenOwner(tokenId);
         if (price < minPinPrice) revert PinBelowFloor();
         Track storage t = _tracks[tokenTrack[tokenId]];
@@ -457,6 +459,7 @@ contract BoltedAudioValueRegistryV2 {
         _buyPinned(tokenId, maxTotal, wotsPkHash);
     }
     function _buyPinned(uint256 tokenId, uint256 maxTotal, bytes32 anchor) internal {
+        _requireAccount();
         Pin storage p = pins[tokenId]; if (!p.active) revert NotPinned();
         Track storage t = _tracks[tokenTrack[tokenId]];
         _requireTradable(t);
@@ -464,7 +467,6 @@ contract BoltedAudioValueRegistryV2 {
         if (total > maxTotal) revert MaxTotal();
         _preflight(msg.sender, total);
         address seller = p.seller; _removePin(tokenId);
-        _profile(msg.sender);
         _move(tokenId, seller, msg.sender, false);
         if (anchor != bytes32(0)) _anchor(tokenId, anchor);
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, seller, s); _pay(msg.sender, treasury, tr);
@@ -492,9 +494,10 @@ contract BoltedAudioValueRegistryV2 {
         if (ownerOf[tokenId] != msg.sender || to == address(0)) revert NotTokenOwner();
         Track storage t = _tracks[tokenTrack[tokenId]];
         bool exitWaived = paused || t.frozen || t.delisted;
+        if (!exitWaived) _requireAccount(); // exit sends stay ungated; recipient never auto-profiled
         (uint256 a, uint256 tr, uint256 total) = exitWaived ? (0, 0, 0) : quoteTransfer(msg.sender, tokenTrack[tokenId]);
         _preflight(msg.sender, total);
-        _removePin(tokenId); _profile(to); _move(tokenId, msg.sender, to, exitWaived);
+        _removePin(tokenId); _move(tokenId, msg.sender, to, exitWaived);
         if (anchor != bytes32(0)) _anchor(tokenId, anchor);
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
         emit FeeBreakdown(msg.sender, "SEND", a, 0, tr, total);
@@ -514,6 +517,7 @@ contract BoltedAudioValueRegistryV2 {
         uint256 trackId = tokenTrack[tokenIds[0]];
         Track storage t = _tracks[trackId];
         bool exitWaived = paused || t.frozen || t.delisted;
+        if (!exitWaived) _requireAccount(); // exit sends stay ungated; recipient never auto-profiled
         (uint256 a, uint256 tr, uint256 total) = exitWaived ? (0, 0, 0) : quoteTransfer(msg.sender, trackId);
         _preflight(msg.sender, total);
         for (uint256 i = 0; i < tokenIds.length; i++) {
@@ -522,7 +526,6 @@ contract BoltedAudioValueRegistryV2 {
             _removePin(tokenIds[i]); _move(tokenIds[i], msg.sender, to, exitWaived);
             if (anchors.length != 0) _anchor(tokenIds[i], anchors[i]);
         }
-        _profile(to);
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
         emit FeeBreakdown(msg.sender, "SEND_BATCH", a, 0, tr, total);
     }
@@ -642,7 +645,7 @@ contract BoltedAudioValueRegistryV2 {
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
-    function hasEntryKey(address who) public view returns (bool) { return _hasEntry(who) <= 1; } function entryStatus(address who) public view returns (uint8) {
+    function entryStatus(address who) public view returns (uint8) {
         return _hasEntry(who);
     }
     function canEnter(address who) public view returns (bool) {
@@ -680,8 +683,8 @@ contract BoltedAudioValueRegistryV2 {
 
     // ---- campaigns hook ----
     /// @notice Initial router set at deploy; rotation is timelocked and
-    /// public (RouterProposed + eta), never instant. Owner should be a
-    /// multisig; two-step transfer below prevents fat-finger loss. The
+    /// public (RouterProposed + eta), never instant. Owner is pinned to
+    /// CREATOR (no transfer path). The
     /// router contract itself enforces buyer == caller; a replacement
     /// router is visible for ROUTER_DELAY before it can settle anyone.
     function setCommissionRouter(address router) external onlyOwner {
@@ -708,17 +711,6 @@ contract BoltedAudioValueRegistryV2 {
     }
     /// Old router keeps settling during ROUTER_DELAY (named behaviour);
     /// proposal expires GOVERNANCE_WINDOW after eta if not executed.
-    function proposeOwner(address next) external onlyOwner {
-        if (next == address(0)) revert ZeroAddr();
-        pendingOwner = next; pendingOwnerEta = block.timestamp + GOVERNANCE_WINDOW;
-        emit OwnerProposed(next);
-    }
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner || block.timestamp > pendingOwnerEta)
-            revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); pendingOwnerEta = 0;
-        emit OwnerAccepted(owner);
-    }
     function settleSlotBuy(address buyer, address seller, uint256 trackId, uint256 qty,
         uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal)
         external nonReentrant returns (uint256 total) {
@@ -749,7 +741,7 @@ contract BoltedAudioValueRegistryV2 {
         if (commissionBps > 5_000) revert BadBps();
         if (commissionBps > 0 && (affiliate == address(0) || affiliate == seller
             || affiliate == buyer || affiliate == t.artist)) revert SelfDealing();
-        uint256 artistAmt = seller == t.artist ? 0 : fees.sendArtistFee * qty;
+        uint256 artistAmt = fees.sendArtistFee; // flat $0.01 artist leg per slot-buy tx regardless of seller/qty; buyer==artist routes to treasury via _payArtistLeg
         uint256 treasuryAmt = fees.sendTreasuryFee;
         uint256 gross = pricePerCopy * qty;
         uint256 commission = (gross * commissionBps) / 10_000;
@@ -757,8 +749,8 @@ contract BoltedAudioValueRegistryV2 {
         total = artistAmt + gross + treasuryAmt;
         if (total > maxTotal) revert MaxTotal();
         _preflight(buyer, total);
+        _requireAccountFor(buyer);
         if (pinnedCount(seller, trackId, pricePerCopy) < qty) revert NotPinned();
-        _profile(buyer);
         bytes32 k = _pinKey(seller, trackId, pricePerCopy);
         uint256[] memory ids = new uint256[](qty);
         for (uint256 i = 0; i < qty; i++) ids[i] = _pinBucket[k][i]; // FIFO selection
@@ -783,10 +775,6 @@ contract BoltedAudioValueRegistryV2 {
         if (!_tracks[trackId].exists) revert TrackMissing();
         emit RemedyAppeal(trackId, msg.sender, appealHash); // D-REMEDY: notice/appeal record
     }
-    function cancelOwnerProposal() external onlyOwner {
-        pendingOwner = address(0); pendingOwnerEta = 0;
-    }
-    /// Renounce is deliberately impossible: governance must transfer to a
-    /// named successor (multisig recommended), never vanish.
+    /// Renounce is deliberately impossible: owner is pinned to CREATOR.
     function renounceOwnership() external pure { revert NotOwner(); }
 }
