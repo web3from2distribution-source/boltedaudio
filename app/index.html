@@ -494,7 +494,7 @@ const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USD
 const POLYGON_CHAIN_ID = 137;
 /* Rebuild V2 registry is NOT deployed. Flip only with the verified V2
    address in the same deploy commit; anchored gift/buy then ride one tx. */
-const REGISTRY_V2 = false;
+const REGISTRY_V2 = false; /* DO NOT flip live here: flip only with verified V2 address in same deploy commit. */ const CREATOR = "0x118Fc9f45223FF1D2a0D4631E141938b2160BB27"; /* V2 owner+treasury pinned to CREATOR; constructor treasury arg ignored; CREATOR exempt from account gate. */ const isCreatorWallet = () => !!account && account.toLowerCase() === CREATOR.toLowerCase();
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
 const SCAN_LIMIT = 1000; // client-side scan cap until an indexer exists
 /* Contract mint ceiling is 10,000, but the app intentionally shows and
@@ -513,7 +513,7 @@ const MIN_PRICE_USDC = 450000n; // $0.45 = 45 min x $0.01/min, across the board
 const PIN_FEE_USDC = 10000n; // $0.01
 
 const REGISTRY_ABI = [
-  "function registerProfile(string displayName, string metadataURI)",
+  "function registerProfile(string displayName, string metadataURI)", "function createAccount()", "function hasEntryKey(address who) view returns (bool)", "function entryKeyToken(address who) view returns (uint256)", "function anchoredGatewayCount(address who) view returns (uint256)", "function owner() view returns (address)", "function treasury() view returns (address)", "error AccountRequired()",
   "function profiles(address wallet) view returns (string name, string metadataURI, uint256 createdAt, bool exists)",
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
@@ -903,7 +903,7 @@ async function activateAccount(address) {
     campaigns = campaignsDeployed
       ? new ethers.Contract(CAMPAIGNS_ADDRESS, CAMPAIGNS_ABI, signer) : null;
   }
-  profileCache.clear();
+  profileCache.clear(); if (typeof restorePendingSync === "function") { restorePendingSync(); renderKeyFileCollection(); } /* pending-sync marker survives reload; restore once account is known */
   await refreshWalletBox();
   await refreshProfile();
   await refreshEntryGate();
@@ -987,7 +987,7 @@ async function refreshProfile() {
   if (!deployed || !account) { box.hidden = true; return; }
   box.hidden = false;
   try {
-    const p = await registry.profiles(account);
+    const p0 = await registry.profiles(account); const p = (p0 === true || p0 === false) ? { exists: p0, name: "", metadataURI: "" } : p0; /* V2 profiles() returns bool */
     if (p.exists) {
       box.innerHTML = "<b>Profile active</b> — " + esc(identityLabel(p.name, account)) +
         ". One free profile per wallet: library + player + storefront.";
@@ -1017,7 +1017,7 @@ async function saveProfile() {
     title: "Save profile — free (+ gas)",
     rows: [["Profile fee", "$0.00 USDC"]],
     usdcTotal: 0n,
-    method: "registerProfile", args: [name, uri]
+    method: REGISTRY_V2 ? "createAccount" : "registerProfile", args: REGISTRY_V2 ? [] : [name, uri] /* V2: free account, CREATOR exempt */
   });
   profileCache.delete(account.toLowerCase());
   await refreshProfile();
@@ -1025,7 +1025,7 @@ async function saveProfile() {
 }
 
 /* ---------- Fee transparency: confirm modal + gas on hold ---------- */
-function errText(e) {
+function errText(e) { if (e && (e.errorName === "AccountRequired" || /AccountRequired/.test(String(e.shortMessage || e.reason || e.message || e)))) return "AccountRequired: this wallet has no BAV account yet (CREATOR wallet is exempt). Create your free account first (Create my free profile / Save profile), then retry — nothing was sent.";
   return (e && (e.shortMessage || e.reason || e.message)) ? String(e.shortMessage || e.reason || e.message) : String(e);
 }
 function reportErr(e) { setStatus("Stopped: " + errText(e)); }
@@ -3755,7 +3755,7 @@ if (!KEY_SERVER_URL) $("uploadNote").textContent =
   "For a real release, configure the key server or register an already-encrypted .boltenc URI.";
 loadMarketplace().catch(reportErr);
 loadCampaigns().catch(reportErr);
-if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
+restorePendingSync(); renderKeyFileCollection(); /* restore pending-sync marker on load (per-account restore also runs in activateAccount) */ if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
 </script>
 <p style="display:none">Storage: first GB free, then $0.05 per GB per month, separate from fees and gas. Video welcome.</p></body>
 </html>
