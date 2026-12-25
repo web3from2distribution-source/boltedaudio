@@ -2,6 +2,8 @@
 
 Each entry is tied to the exact HEAD it was measured at. Do not carry a result forward to a later HEAD without re-running it.
 
+## 2026-12-25 — E2E canPlay13 + deploy ruling4 (GitHub web UI, main) - HEAD before: `74b57b7` (expected/verified). Original repo only; no clone, no gas, no deploy, Luna not messaged. - Provided measurement (not re-run in web UI): compile/runtime size 24,303 bytes, margin 273 bytes under the 24,576 EIP-170 limit; forge 62/63 passing. No post-fix forge/compile pass is claimed here — re-run required, no new pass count carried forward. - E2E stale token id fixed (`3553ea5`): guest `bulkMint` expectedFirst=13 (tokens 13-22), so `canPlay(3,guest)` -> `canPlay(13,guest)`. Downstream ownership unchanged: artist bulk is tokens 3-12; pin token3, gift token4 and anchored gift token5 remain artist-owned until transferred; guest collection 12 = bulk 10 + pin3 + gift5. - Deploy doc ruling4 (`6b0623e`): `BavStorageLedger(usdc, 9, 7776000)` — $0.45/GB/year exact, grace 90d. Ruling5 pending; do not deploy until ruling5/final review.  
+
 ## 2026-12-25 — stale-test alignment pass (GitHub web UI, main)
 
 - HEAD before: `ef322ca` (expected/verified). Original repo only; no clone, no gas, no deploy, Luna not messaged.
