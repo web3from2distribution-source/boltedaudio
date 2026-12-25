@@ -1,0 +1,89 @@
+ok - unlockChallenge matches Node server
+ok - wrapped length
+ok - Node-wrapped key unwraps in Worker
+ok - Worker-wrapped key unwraps in Node server
+ok - wrong label refuses
+ok - recoverSigner matches ethers
+ok - serverKey shape
+ok - upload returns media/sample URIs on Worker origin
+ok - ciphertext chunked in KV + manifest, record+wrapped key in D1
+ok - re-upload alreadyStored, original key kept
+ok - plaintext upload rejected
+ok - copycat artist rejected
+ok - play releases original track key + session
+ok - session verifies
+ok - replayed nonce refused
+ok - no WOTS line = plain refusal
+ok - wrong WOTS line = plain refusal
+ok - non-owner = plain refusal
+ok - unanchored (transferred) = plain refusal
+ok - unentitled sample refused
+ok - entitled sample releases sample key
+ok - media serves ciphertext (streamed)
+ok - media rejects non-hash name
+ok - media missing KV chunk = not found
+ok - play missing KV chunk = plain syncing refusal
+ok - media tampered manifest hash = not found
+ok - media restored after KV repair
+ok - cover rides upload, returns imageURI
+ok - cover GET serves exact bytes + type + nosniff/immutable
+ok - cover-only replace upload dedupes identical bytes
+ok - cover SVG refused by magic bytes
+ok - cover oversize refused
+ok - cover-only by non-artist refused
+ok - cover replayed nonce refused
+ok - cover bad name refused
+ok - fetch /cover 200 + image type + nosniff
+ok - entry config public shape (45 min / $0.45 / preview open)
+ok - entry: key owner + aligned WOTS line admitted + session
+ok - entry: no key copy denied, invite-only reason, no session
+ok - entry: key without line denied, manual-sync reason
+ok - entry: creator wallet sole bypass, no WOTS line needed
+ok - gated play releases key for member
+ok - gated play without entry line refused
+ok - gated upload by non-member refused
+ok - gated upload: creator bypass passes
+ok - gated sample preview stays open (no entry line)
+ok - invalid ENTRY_TRACK_ID fails closed
+ok - invalid ENTRY_CREATOR_WALLET fails closed
+ok - fetch GET /entry 200 + configured
+ok - part sizing plain=1 pieces=1 non-trailing equal
+ok - part sizing plain=5242816 pieces=1 non-trailing equal
+ok - part sizing plain=5242817 pieces=2 non-trailing equal
+ok - part sizing plain=5242880 pieces=2 non-trailing equal
+ok - part sizing plain=10485696 pieces=2 non-trailing equal
+ok - part sizing plain=10485697 pieces=3 non-trailing equal
+ok - part sizing plain=15728640 pieces=4 non-trailing equal
+ok - part sizing plain=1672491065 pieces=320 non-trailing equal
+ok - part sizing plain=2000000000 pieces=382 non-trailing equal
+ok - 320-piece upload: parts 1-319 identical, trailing short
+ok - v2 session opens with one signature, R2 multipart
+ok - 4-minute-old signature opens session (slow approval/clock skew)
+ok - 6-minute-old signature is stale
+ok - fresh re-sign after stale opens session
+ok - v2 session over 2 GB cap refused
+ok - v2 header parses
+ok - v2 pieces accepted under session token, etags returned
+ok - v2 piece with bad session refused
+ok - v2 final commits R2 object + .bak double-back + manifests
+ok - v2 media streams exact container bytes
+ok - v2 per-piece decrypt round-trips plaintext + hash
+ok - v2 re-upload session alreadyStored (key never rotates)
+ok - resume session reuses same multipart uploads (no orphans)
+ok - resume session returns stored piece etags
+ok - mismatched retry aborts orphan multipart, opens fresh
+ok - resume sessionId stable on reuse, changes on replacement
+ok - old multipart token rejected after session replacement
+ok - resume token wrong wallet rejected
+ok - concurrent duplicate-tab pieces both accepted
+ok - concurrent same-part duplicate is idempotent
+ok - resume after concurrent pieces returns BOTH stored parts (no lost update)
+ok - RPC fallback answers after primary failure
+ok - all RPCs down still fails closed
+ok - missing SERVER_KEY_JSON fails closed
+ok - fetch /server-key 200 + shape
+ok - fetch OPTIONS 204 CORS
+ok - fetch unknown route 404
+ok - incident key-release lever named, freeze never revokes paid copy
+
+87 passed
