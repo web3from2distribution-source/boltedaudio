@@ -120,7 +120,7 @@ contract BavRestTest {
         vm.prank(artist); ledger.prepay(ch,1000,1);
         vm.prank(artist); ledger.refundUnused(ch);
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        ledger.setAttestor(address(this));
+        vm.prank(treasury); ledger.setAttestor(address(this));
         ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         require(!ledger.sweepAllowed(ch),"committed never sweep");
         vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch);
