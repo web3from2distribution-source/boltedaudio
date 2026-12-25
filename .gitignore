@@ -10,3 +10,5 @@ coverage/
 
 out-foundry/
 cache/
+
+!docs/rebuild/proof-logs/*.log
