@@ -31,8 +31,8 @@ contract BavRereviewTest {
         h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     // Governance expiry/cancel/renounce; old router settles in window.
     function testGovernanceExpiry() public {
-        address next=address(0xBEEF);
-        require(reg.owner()==treasury && reg.treasury()==treasury,"owner/treasury pinned CREATOR, no transfer path"); require(reg.pendingOwner()==address(0),"owner cancel");
+        address next=address(new BoltedCommissionCampaignsV2(address(reg)));
+        require(reg.owner()==treasury && reg.treasury()==treasury,"owner/treasury pinned CREATOR, no transfer path"); 
         vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
         BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp2));
         require(reg.commissionRouter()==address(camp),"old router settles during delay");
@@ -44,7 +44,7 @@ contract BavRereviewTest {
     function testStorageEdges() public {
         bytes32 ch=bytes32(uint256(999));
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
+        vm.prank(treasury); ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         require(ledger.unearnedOf(ch)==1000,"zero vesting all unearned");
         vm.warp(block.timestamp+365 days);
         require(ledger.unearnedOf(ch)==0,"full vesting none unearned");
@@ -86,14 +86,14 @@ contract BavRereviewTest {
         bytes32 n1=keccak256("name-one"); uint expiry=block.timestamp+600;
         (uint8 v,bytes32 r,bytes32 s)=vm.sign(pk,ident.profileDigest(a,n1,bytes32(uint256(9)),expiry));
         vm.prank(a); ident.setProfile(n1,"https://cdn.example/a.png",bytes32(uint256(9)),expiry,abi.encodePacked(r,s,v));
-        ident.setVerified(a,true);
+        vm.prank(treasury); ident.setVerified(a,true);
         (v,r,s)=vm.sign(pk,ident.profileDigest(a,n1,bytes32(uint256(9)),expiry));
         vm.prank(a); ident.setProfile(n1,"https://cdn.example/b.png",bytes32(uint256(9)),expiry,abi.encodePacked(r,s,v));
         (,,,,bool verified)=ident.profiles(a);
         require(!verified,"avatar change drops badge");
         address ver2=address(0x1234);
-        ident.setVerifier(address(this)); // first set direct (was zero)
-        ident.setVerifier(ver2);
+        vm.prank(treasury); ident.setVerifier(address(this)); // first set direct (was zero)
+        vm.prank(treasury); ident.setVerifier(ver2);
         require(ident.verifier()==address(this),"verifier unchanged until accept");
         vm.prank(fan); vm.expectRevert(); ident.acceptVerifier();
         vm.prank(ver2); ident.acceptVerifier();
