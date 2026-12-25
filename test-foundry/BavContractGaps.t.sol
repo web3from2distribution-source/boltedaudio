@@ -24,7 +24,7 @@ contract BavContractGapsTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
+        reg = new BoltedAudioValueRegistryV2(address(usdc),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         camp = new BoltedCommissionCampaignsV2(address(reg));
         vm.prank(treasury); reg.setCommissionRouter(address(camp));
@@ -33,7 +33,7 @@ contract BavContractGapsTest {
         address[4] memory who = [artist, fan, guest, affiliate];
         for (uint256 i = 0; i < 4; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
             vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
@@ -368,7 +368,7 @@ contract BavInvariantTest {
     address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR: owner+treasury pinned, ctor arg ignored */;
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
+        reg = new BoltedAudioValueRegistryV2(address(usdc),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         handler = new BavHandler(reg, usdc);
     }
