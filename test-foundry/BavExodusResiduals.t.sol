@@ -12,7 +12,7 @@ contract BavExodusResidualsTest {
     VmR vm = VmR(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
     address artist = address(0xA1); address fan = address(0xF1);
-    address guest = address(0x61); address treasury = address(0x7);
+    address guest = address(0x61); address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */;
     uint256 entryTrack; uint256 otherTrack;
 
     function setUp() public {
@@ -24,8 +24,7 @@ contract BavExodusResidualsTest {
             usdc.mint(who[i], 100_000_000);
             vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
         }
-        vm.prank(artist);
-        entryTrack = reg.createTrack(570_000, bytes32(uint256(0xE1)), MediaType.MP4,
+        vm.prank(artist); reg.createAccount(); vm.prank(fan); reg.createAccount(); vm.prank(artist); entryTrack = reg.createTrack(570_000, bytes32(uint256(0xE1)), MediaType.MP4,
             "https://cdn.example/e.boltenc", "https://cdn.example/es.boltenc",
             "https://cdn.example/ec.png");
         vm.prank(artist);
@@ -42,7 +41,7 @@ contract BavExodusResidualsTest {
         // BEFORE the gate is set: index must already be correct.
         vm.prank(fan); reg.bulkMint(otherTrack, 100, 1, 58_000_000, hashes(100, 10_000));
         vm.prank(fan); reg.bulkMint(entryTrack, 10, 101, 5_800_000, hashes(10, 20_000));
-        reg.setEntryGate(entryTrack);
+        vm.prank(treasury); reg.setEntryGate(entryTrack);
         require(reg.entryStatus(fan) == 0 && reg.canEnter(fan), "pre-gate holder enters");
         uint256 key = reg.entryKeyToken(fan);
         require(key >= 101 && key <= 110 && reg.tokenTrack(key) == entryTrack
