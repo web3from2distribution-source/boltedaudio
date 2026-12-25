@@ -23,20 +23,20 @@ contract BavRestTest {
     Vm vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     BavStorageLedger ledger;
-    address artist=address(0xA1); address fan=address(0xF1); address treasury=address(0x7);
+    address artist=address(0xA1); address fan=address(0xF1); address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */;
     address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
         reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000),450_000);
         camp=new BoltedCommissionCampaignsV2(address(reg));
-        reg.setCommissionRouter(address(camp));
+        vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger=new BavStorageLedger(address(usdc),1,90 days);
         usdc.mint(artist,100_000_000); usdc.mint(fan,100_000_000);
         vm.prank(artist); usdc.approve(address(reg),type(uint256).max);
         vm.prank(fan); usdc.approve(address(reg),type(uint256).max);
         vm.prank(artist); usdc.approve(address(ledger),type(uint256).max);
-        vm.prank(artist); track=reg.createTrack(450_000,bytes32(uint256(1)),MediaType.MP3,
+        vm.prank(artist); reg.createAccount(); vm.prank(fan); reg.createAccount(); vm.prank(affiliate); reg.createAccount(); vm.prank(artist); track=reg.createTrack(450_000,bytes32(uint256(1)),MediaType.MP3,
             "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
     }
     function hashes(uint256 n,uint256 base) internal pure returns(bytes32[] memory h){
@@ -105,7 +105,7 @@ contract BavRestTest {
     function testPausedExit() public {
         vm.prank(artist); reg.bulkMint(track,10,1,100_000,hashes(10,3000));
         vm.prank(artist); reg.pinForSale(1,450_000);
-        reg.setPaused(true,bytes32(uint256(9)));
+        vm.prank(treasury); reg.setPaused(true,bytes32(uint256(9)));
         vm.prank(artist); reg.unpinFromSale(1);
         uint256 b=usdc.balanceOf(artist);
         vm.prank(artist); reg.sendCopy(1,fan); // exit, fee waived
