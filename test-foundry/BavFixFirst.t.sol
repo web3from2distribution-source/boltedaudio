@@ -13,16 +13,16 @@ contract BavFixFirstTest {
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     BavStorageLedger ledger; BavProfileIdentity ident;
     address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
-    address treasury=address(0x7); address affiliate=address(0xAF); uint256 track;
+    address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
         reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
+        camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
         address[4] memory who=[artist,fan,guest,affiliate];
         for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);
-          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);
+          vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);
           vm.prank(who[i]);usdc.approve(address(ledger),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
           "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
@@ -31,14 +31,14 @@ contract BavFixFirstTest {
         h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     // Paid playback/entry survive pause+freeze+delist; commerce stops.
     function testPaidPlaybackRemedy() public {
-        reg.setEntryGate(track);
+        vm.prank(treasury); reg.setEntryGate(track);
         vm.prank(fan); reg.mintCopy(track,1,580000,bytes32(uint256(101)));
-        reg.setPaused(true,bytes32(uint256(1)));
+        vm.prank(treasury); reg.setPaused(true,bytes32(uint256(1)));
         require(reg.canPlay(1,fan)&&reg.canEnter(fan),"paused paid key preserved");
         vm.prank(guest); vm.expectRevert(); reg.mintCopy(track,2,580000,bytes32(uint256(102)));
-        reg.setPaused(false,bytes32(0)); reg.freezeTrack(track,true,bytes32(uint256(2)));
+        vm.prank(treasury); reg.setPaused(false,bytes32(0)); vm.prank(treasury); reg.freezeTrack(track,true,bytes32(uint256(2)));
         require(reg.canPlay(1,fan)&&reg.canEnter(fan),"frozen paid key preserved");
-        reg.freezeTrack(track,false,bytes32(0));
+        vm.prank(treasury); reg.freezeTrack(track,false,bytes32(0));
         vm.prank(artist); reg.delistTrack(track,true);
         require(reg.canPlay(1,fan)&&reg.canEnter(fan),"delisted paid key preserved");
         vm.prank(guest); vm.expectRevert(); reg.mintCopy(track,2,580000,bytes32(uint256(102)));
@@ -64,12 +64,12 @@ contract BavFixFirstTest {
     function testGovernance() public {
         address next=address(0xBEEF);
         vm.prank(fan); vm.expectRevert(); reg.proposeOwner(next);
-        reg.proposeOwner(next);
+        vm.prank(treasury); reg.proposeOwner(next);
         vm.prank(fan); vm.expectRevert(); reg.acceptOwnership();
         vm.prank(next); reg.acceptOwnership();
         require(reg.owner()==next,"owner accepted");
         BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg));
-        vm.prank(next); reg.setCommissionRouter(address(camp2)); // proposes, not instant
+        vm.prank(next); vm.prank(treasury); reg.setCommissionRouter(address(camp2)); // proposes, not instant
         require(reg.commissionRouter()==address(camp),"router unchanged during timelock");
         vm.prank(next); vm.expectRevert(); reg.executeRouterRotation();
         vm.warp(block.timestamp+2 days);
