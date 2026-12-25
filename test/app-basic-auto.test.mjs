@@ -30,7 +30,8 @@ const needles = [
   'estimate at that rate, not a guarantee',
   'copies you already own keep playing (locked to your buyers)',
   'function anchorBatch(uint256[] tokenIds, bytes32[] pkHashes)',
-  'SYNC_CONSENT_MS','restorePendingSync','bav-pending-sync:',
+  'SYNC_CONSENT_MS','restorePendingSync(); renderKeyFileCollection();','bav-pending-sync:',
+  'if (e.key === pendingSyncKey())',
   'consent expires after 30 days','file on disk is stale',
   'exit send fees are waived while paused/frozen/delisted',
 ];
@@ -40,3 +41,15 @@ for (const gone of ['id="refreshMarket"','id="refreshLibrary"','id="anchorKeyFil
   'anchorTokenWotsBatch','playback is blocked'])
   assert.ok(!html.includes(gone), `extra/manual step remains ${gone}`);
 console.log(`app-basic-auto: ${needles.length + 8} assertions passed`);
+
+// restorePendingSync actually restores per-account marker (not just defined)
+{
+  const fn = html.match(/function pendingSyncKey\(\)[^}]+}/)[0] +
+    html.match(/function restorePendingSync\(\) \{[\s\S]*?\n}/)[0];
+  const store = new Map([['bav-pending-sync:0xabc', JSON.stringify({reason:'background sync',detail:'1 added'})]]);
+  const run = new Function('account','localStorage','pendingSyncMarker', fn + '; return restorePendingSync();');
+  const marker = run('0xABC', {getItem:k=>store.get(k)??null}, null);
+  assert.equal(marker.reason, 'background sync');
+  assert.equal(run('0xDEF', {getItem:k=>store.get(k)??null}, null), null);
+  console.log('restorePendingSync behavioral: per-account restore + isolation passed');
+}
