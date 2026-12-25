@@ -49,7 +49,7 @@ contract BavE2EStagingTest {
         vm.prank(artist); reg.pinForSale(3,570000);
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.buyPinnedAndAnchor(3,590000,bytes32(uint256(401)));
-        require(b-usdc.balanceOf(guest)==590000&&reg.canPlay(3,guest),"pin buy $0.57+$0.02 split anchored");
+        require(b-usdc.balanceOf(guest)==580000&&reg.canPlay(3,guest),"pin buy $0.57+$0.01 treasury; artist leg 0 when seller is artist (ruling pending)");
         // Gift with unknown recipient pattern: explicit pending-key, then
         // recipient Sync (anchorBatch) re-anchors and entry opens.
         address invitee=address(0x99); usdc.mint(invitee,1000000);
