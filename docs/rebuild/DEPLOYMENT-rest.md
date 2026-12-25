@@ -26,7 +26,7 @@ app → catalog pin → verification. Testnet/staging first, always.
    BavStorageAndIdentity; compiler 0.8.24, EVM cancun, viaIR ON,
    optimizer 200 (without viaIR registry hits stack-too-deep — verified).
 2. Deploy order: BavStorageLedger + BavProfileIdentity (independent) →
-   BoltedAudioValueRegistryV2(usdc, treasury, fees all 10000, minPinPrice)
+   BoltedAudioValueRegistryV2(usdc, fees all 10000, minPinPrice) [no treasury arg: owner/treasury pinned CREATOR 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27]
    → BoltedCommissionCampaignsV2(registry) → registry.setCommissionRouter
    (campaigns) [set-once, check address twice] → setBindingAttestor /
    ledger.setAttestor / identity.setVerifier if ruled.
