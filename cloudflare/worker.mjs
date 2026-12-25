@@ -564,7 +564,7 @@ export function createRoutes({
   sessionSecret, sessionTtlSeconds = 600, maxUploadBytes = 100e6,
   serverKeyJson, pinataGateway = "https://gateway.pinata.cloud",
   mediaChunkBytes = KV_CHUNK_BYTES,
-  entryTrackId = 0, entryCreatorWallet = ""
+  entryTrackId = 0, entryCreatorWallet = "", keyReleaseIncidentPaused = false
 }) {
   media = media ?? bucket; // `bucket` accepted as legacy alias for MEDIA
   if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
@@ -646,7 +646,13 @@ export function createRoutes({
     return claims;
   }
 
+  // Named incident lever (Exodus re-review item 1): a key-server/contract
+  // exploit pause is this explicit operator switch, never track freeze.
+  // Freeze/pause/delist stop new commerce and never revoke paid playback;
+  // this switch stops ALL key release until the operator clears it.
   async function releaseKey(contentHash, record, sample) {
+    if (keyReleaseIncidentPaused)
+      throw new Error("key release paused for a security incident — owned copies are not revoked; try again after the incident clears");
     // Existence + manifest binding only: ciphertext may be 1.55 GB and is
     // never assembled here. Integrity is enforced by the player's
     // per-piece GCM tags and plaintext-hash check before playback.
@@ -749,7 +755,7 @@ export function createRoutes({
           bav.tokenWotsPkHash(tokenId)
         ]);
         if (!eq(owner, wallet)) { lastWhy = "the entry key is not in this wallet anymore — a member can gift you back in"; continue; }
-        if (!playable) { lastWhy = "entry playback is not open for this wallet yet (profile, frozen track, or ownership check)"; continue; }
+        if (!playable) { lastWhy = "entry playback is not open for this wallet yet (profile, anchor, or ownership check; pause/freeze/delist never revoke a paid key)"; continue; }
         verifyWotsLine({ registry, wallet, tokenId,
           trackId: entryTrack, anchoredPkHash, line: wotsLine });
         return { allowed: true, configured: true, via: "key",
@@ -793,6 +799,47 @@ export function createRoutes({
     await media.put(uploadStateKey(contentHash, role), JSON.stringify(state))
       .catch(() => {});
   }
+  // Duplicate-tab race fix (Exodus residual): part etags are recorded
+  // under ONE KEY PER PART, never by read-modify-write of a shared parts
+  // array. Two tabs uploading different pieces concurrently write
+  // different keys, so neither can erase the other's record — across
+  // isolates too, where an in-memory lock cannot reach. Same-part
+  // duplicates carry identical bytes under one session, hence identical
+  // etags. Legacy bound.parts (pre-fix in-flight uploads) are merged
+  // read-only; per-part records win.
+  const uploadPartKey = (contentHash, role, sessionId, partNumber) =>
+    `upload-part/${contentHash}.${role}/${sessionId}/${partNumber}.json`;
+  async function readUploadParts(contentHash, role, sessionId, totalPieces, legacyParts) {
+    const byNumber = new Map();
+    for (const x of Array.isArray(legacyParts) ? legacyParts : [])
+      if (Number.isInteger(x?.partNumber) && x.etag) byNumber.set(x.partNumber, x);
+    if (sessionId) {
+      const recs = await Promise.all(Array.from({ length: totalPieces }, (_, i) =>
+        media.get(uploadPartKey(contentHash, role, sessionId, i + 1), "json")
+          .catch(() => null)));
+      for (const rec of recs)
+        if (rec && Number.isInteger(rec.partNumber) && rec.etag)
+          byNumber.set(rec.partNumber, rec);
+    }
+    return [...byNumber.values()].sort((a, b) => a.partNumber - b.partNumber);
+  }
+  async function deleteUploadParts(contentHash, role, sessionId, totalPieces) {
+    if (!sessionId || !media.delete) return;
+    await Promise.all(Array.from({ length: totalPieces }, (_, i) =>
+      media.delete(uploadPartKey(contentHash, role, sessionId, i + 1))
+        .catch(() => {})));
+  }
+  // In-isolate serialization as a second layer: chunks for one session
+  // run one at a time where they land in the same isolate.
+  const uploadChunkLocks = new Map();
+  function withUploadChunkLock(key, fn) {
+    const prior = uploadChunkLocks.get(key) ?? Promise.resolve();
+    const run = prior.then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    uploadChunkLocks.set(key, tail);
+    tail.then(() => { if (uploadChunkLocks.get(key) === tail) uploadChunkLocks.delete(key); });
+    return run;
+  }
   async function abortUploadState(name, state) {
     // Orphan cleanup: abort incomplete multipart uploads we replace.
     if (!r2 || !state) return;
@@ -812,6 +859,8 @@ export function createRoutes({
     if (already) {
       const stale = await readUploadState(contentHash, role);
       await abortUploadState(name, stale);
+      await deleteUploadParts(contentHash, role, stale?.sessionId,
+        Number(stale?.totalPieces) || 0);
       await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
       return { alreadyStored: true, totalPieces, plainBytes,
         ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
@@ -835,9 +884,14 @@ export function createRoutes({
         : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
     if (reusable) {
       uploadId = prior.uploadId; bakUploadId = prior.bakUploadId;
-      storedParts = Array.isArray(prior.parts) ? prior.parts : [];
+      storedParts = await readUploadParts(contentHash, role, sessionId,
+        totalPieces, prior.parts);
     } else {
-      if (prior) await abortUploadState(name, prior);
+      if (prior) {
+        await abortUploadState(name, prior);
+        await deleteUploadParts(contentHash, role, prior.sessionId,
+          Number(prior.totalPieces) || 0);
+      }
       if (r2) {
         uploadId = (await r2.createMultipartUpload(name)).uploadId;
         bakUploadId = (await r2.createMultipartUpload(`${name}.bak`)).uploadId;
@@ -920,7 +974,9 @@ export function createRoutes({
       };
       if (bound) {
         await requireBoundState(claims, contentHash, role);
-        const recorded = new Map((bound.parts ?? []).map((x) => [x.partNumber, x]));
+        const recorded = new Map((await readUploadParts(contentHash, role,
+          claims.sessionId, claims.totalPieces, bound.parts))
+          .map((x) => [x.partNumber, x]));
         for (let i = 0; i < claims.totalPieces; i++) {
           const rec = recorded.get(i + 1);
           if (!rec || rec.etag !== parts[i].etag || rec.bakEtag !== bakParts[i].etag)
@@ -971,6 +1027,7 @@ export function createRoutes({
     await media.put(manifestKey(name), JSON.stringify(manifest));
     await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
     await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
+    await deleteUploadParts(contentHash, role, claims.sessionId, claims.totalPieces);
     return manifest;
   }
 
@@ -1054,20 +1111,21 @@ export function createRoutes({
         }
         const name = mediaName(h, role === "sample");
         if (r2) {
-          const boundState = await requireBoundState(claims, h, role);
-          const part = await r2.resumeMultipartUpload(name, claims.uploadId)
-            .uploadPart(i + 1, bytes);
-          const bakPart = await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
-            .uploadPart(i + 1, bytes);
-          boundState.parts = (Array.isArray(boundState.parts) ? boundState.parts : [])
-            .filter((x) => x.partNumber !== i + 1);
-          boundState.parts.push({ partNumber: i + 1, etag: part.etag,
-            bakEtag: bakPart.etag });
-          boundState.updatedAt = Date.now();
-          await writeUploadState(h, role, boundState);
-          return { json: { ok: true, index: i, total, backup: true,
-            partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
-            sha256: sha256Hex(bytes) } };
+          // Serialized per session in-isolate; per-part record key makes
+          // concurrent duplicate tabs atomic across isolates as well.
+          return await withUploadChunkLock(`${h}.${role}.${claims.sessionId}`, async () => {
+            await requireBoundState(claims, h, role);
+            const part = await r2.resumeMultipartUpload(name, claims.uploadId)
+              .uploadPart(i + 1, bytes);
+            const bakPart = await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
+              .uploadPart(i + 1, bytes);
+            await media.put(uploadPartKey(h, role, claims.sessionId, i + 1),
+              JSON.stringify({ partNumber: i + 1, etag: part.etag,
+                bakEtag: bakPart.etag, updatedAt: Date.now() }));
+            return { json: { ok: true, index: i, total, backup: true,
+              partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
+              sha256: sha256Hex(bytes) } };
+          });
         }
         await media.put(chunkKey(name, i), bytes);
         await media.put(`${name}.bak#${i}`, bytes);
@@ -1258,7 +1316,7 @@ export function createRoutes({
       if (!eq(owner, b.wallet))
         fail("this NFT is not in your wallet — only the current owner can play it");
       if (!data.allowed || !playable)
-        fail("playback is not open for this wallet yet (profile, frozen track, or ownership check)");
+        fail("playback is not open for this wallet yet (profile, anchor, or ownership check; pause/freeze/delist never revoke a paid copy)");
       if (!data.mediaURI || !data.contentHash || eq(data.contentHash, ZERO_HASH))
         fail("this track has no locked media registered");
       verifyWotsLine({
@@ -1408,7 +1466,8 @@ export default {
         serverKeyJson: env.SERVER_KEY_JSON,
         pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud",
         entryTrackId: env.ENTRY_TRACK_ID || 0,
-        entryCreatorWallet: env.ENTRY_CREATOR_WALLET || ""
+        entryCreatorWallet: env.ENTRY_CREATOR_WALLET || "",
+        keyReleaseIncidentPaused: String(env.KEY_RELEASE_INCIDENT_PAUSED || "") === "1"
       });
       if (request.method === "GET" && url.pathname === "/entry")
         return end(200, JSON.stringify(routes.entryConfig().json), "application/json");
