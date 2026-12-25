@@ -22,7 +22,7 @@ struct QuoteReceipt {
     uint256 total;
     uint256 feeVersion;
     uint256 expectedFirstTokenId;
-    uint256 expiry; // unix seconds; 0 is never valid at execution
+    uint256 expiry; // unix seconds, inclusive: valid at expiry, stale only after it (0 never valid)
 }
 
 library QuoteLib {
@@ -39,6 +39,10 @@ library QuoteLib {
     /// @dev Recompute-and-compare: caller passes the freshly computed quote;
     /// any split substitution with the same total still reverts, because
     /// artistAmt/treasuryAmt/price/feeVersion are compared individually.
+    /// @notice Canonical quote math: artist leg is price*qty and total is the sum of legs.
+    function validateMath(QuoteReceipt calldata q) internal pure {
+        if (q.qty == 0 || q.artistAmt != q.pricePerCopy * q.qty || q.total != q.artistAmt + q.treasuryAmt) revert QuoteMismatch();
+    }
     function verify(QuoteReceipt calldata supplied, QuoteReceipt memory fresh, bytes32 suppliedHash)
         internal view returns (bytes32)
     {
@@ -49,11 +53,11 @@ library QuoteLib {
             || supplied.artistAmt != fresh.artistAmt || supplied.treasuryAmt != fresh.treasuryAmt
             || supplied.total != fresh.total || supplied.feeVersion != fresh.feeVersion
             || supplied.expectedFirstTokenId != fresh.expectedFirstTokenId) revert QuoteMismatch();
-        bytes32 h = hashQuote(fresh);
+        validateMath(supplied);
         // expiry is part of the supplied receipt, so hash the supplied form
         QuoteReceipt memory s = supplied;
         if (hashQuote(s) != suppliedHash) revert QuoteMismatch();
-        return h;
+        return suppliedHash; // single canonical hash: the supplied receipt, expiry included
     }
 }
 
@@ -109,11 +113,11 @@ library ValidationLib {
         requireCoverURI(coverURI);
     }
     /// @notice Server-issued binding the key server must match before key
-    /// release: artist + content + ciphertext + media type, one hash.
-    function bindingHash(address artist, bytes32 contentHash, string calldata mediaURI, MediaType mt)
+    /// release (v3): chainId + registry + artist + content + ciphertext + media type, one hash.
+    function bindingHash(uint256 chainId, address registry, address artist, bytes32 contentHash, string calldata mediaURI, MediaType mt)
         internal pure returns (bytes32)
     {
-        return keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist, contentHash,
+        return keccak256(abi.encode("BAV-TRACK-BINDING-v3", chainId, registry, artist, contentHash,
             keccak256(bytes(mediaURI)), uint8(mt)));
     }
 }
