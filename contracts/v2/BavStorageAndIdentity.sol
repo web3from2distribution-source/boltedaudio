@@ -15,7 +15,7 @@ interface IERC20S {
     function allowance(address o, address s) external view returns (uint256);
 }
 
-/// @notice Prepaid storage escrow. Money in is accounted per contentHash;
+/// @notice Mr Redd ruling 3A: storage vesting, unearned withdrawable, committed never-delete, refund pre-commit only (refundUnused reverts once committed).
 /// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
 /// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
 /// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
