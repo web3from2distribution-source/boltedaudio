@@ -29,21 +29,21 @@ contract BavFixFirstTest {
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
-    // Paid playback/entry survive pause+freeze+delist; commerce stops.
+    // Mr Redd ruling 2A collectible standard: paid owned play NEVER revoked; pause/freeze/delist = new commerce + sample only.
     function testPaidPlaybackRemedy() public {
         vm.prank(treasury); reg.setEntryGate(track);
         vm.prank(fan); reg.mintCopy(track,1,580000,bytes32(uint256(101)));
         vm.prank(treasury); reg.setPaused(true,bytes32(uint256(1)));
-        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"paused paid key preserved");
+        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"ruling2A pause paid play never revoked"); vm.prank(guest); vm.expectRevert(); reg.hearSample(track);
         vm.prank(guest); vm.expectRevert(); reg.mintCopy(track,2,580000,bytes32(uint256(102)));
         vm.prank(treasury); reg.setPaused(false,bytes32(0)); vm.prank(treasury); reg.freezeTrack(track,true,bytes32(uint256(2)));
-        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"frozen paid key preserved");
+        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"ruling2A freeze paid play never revoked"); vm.prank(guest); vm.expectRevert(); reg.hearSample(track);
         vm.prank(treasury); reg.freezeTrack(track,false,bytes32(0));
         vm.prank(artist); reg.delistTrack(track,true);
-        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"delisted paid key preserved");
+        require(reg.canPlay(1,fan)&&reg.canEnter(fan),"ruling2A delist paid play never revoked"); vm.prank(guest); vm.expectRevert(); reg.hearSample(track);
         vm.prank(guest); vm.expectRevert(); reg.mintCopy(track,2,580000,bytes32(uint256(102)));
     }
-    // Storage vesting: withdraw unearned, claim earned, nothing locked/burned.
+    // Mr Redd ruling 3A: storage vesting, unearned withdrawable, committed never-delete, refund pre-commit only.
     function testStorageWithdrawClaim() public {
         bytes32 ch=bytes32(uint256(777));
         vm.prank(artist); ledger.prepay(ch,1000,1); // 1000 base units, 1y
@@ -53,12 +53,12 @@ contract BavFixFirstTest {
         require(un>490&&un<510,"half unearned");
         uint256 b=usdc.balanceOf(artist);
         vm.prank(artist); ledger.withdrawUnearned(ch,un);
-        require(usdc.balanceOf(artist)-b==un,"unearned withdrawn committed");
+        require(usdc.balanceOf(artist)-b==un,"ruling3A unearned withdrawable committed");
         vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,1);
         b=usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
         require(usdc.balanceOf(address(this))-b==1000-un,"earned claimed exact remainder");
-        require(!ledger.sweepAllowed(ch),"never delete still");
+        require(!ledger.sweepAllowed(ch),"ruling3A committed never-delete"); vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch); bytes32 ch2=bytes32(uint256(778)); vm.prank(artist); ledger.prepay(ch2,500,1); uint256 b2=usdc.balanceOf(artist); vm.prank(artist); ledger.refundUnused(ch2); require(usdc.balanceOf(artist)-b2==500,"ruling3A refund pre-commit only");
     }
     // Governance: two-step owner, timelocked router rotation.
     function testGovernance() public {
