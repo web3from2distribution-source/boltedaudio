@@ -5,7 +5,7 @@ const needles = [
   'const MIN_PRICE_USDC = 450000n', 'const PIN_FEE_USDC = 10000n',
   'Minimum price is <b>$0.45 across the board', 'cannot be below <b>$0.45</b>',
   'Exact blocker: wallet signature.', 'No second confirm click',
-  'autoSyncLoadedKeyFile("entry")', 'autoSyncLoadedKeyFile("play")',
+  'autoSyncLoadedKeyFile()', 'autoSyncLoadedKeyFile("play")',
   'autoSyncLoadedKeyFile("key-file upload")',
   'syncKeyFile({ background: true, reason })',
   'grantSyncConsent(); await downloadKeyFile(); clearPendingSync();',
