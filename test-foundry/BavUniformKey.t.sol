@@ -73,7 +73,7 @@ contract BavUniformKeyTest {
         require(reg.canPlay(1,fan),"sync anchored");
         (reason,,)=reg.keyStatus(999,fan); require(reason==7,"missing token reason");
         (uint[] memory page,,,,uint cursor)=reg.collectionPage(address(0),999,100);
-        require(page.length==0&&cursor==999,"empty collection page");
+        require(page.length==0&&cursor==0,"empty collection page cursor clamps to holder length");
     }
     function _one(uint id) internal pure returns(uint[] memory a){a=new uint[](1);a[0]=id;}
     function testAnchorBatchDuplicatePkAtomic() public {

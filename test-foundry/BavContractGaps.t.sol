@@ -77,7 +77,7 @@ contract BavContractGapsTest {
         vm.prank(fan); reg.anchorTokenWots(1, bytes32(uint256(7102)));
         // paused: holder blocked, creator bypass stands, exit send still works
         reg.setPaused(true, bytes32(uint256(1)));
-        require(reg.entryStatus(fan) == 6 && !reg.canEnter(fan), "paused holder");
+        require(reg.entryStatus(fan) == 0 && reg.canEnter(fan), "paused never revokes paid entry key");
         require(reg.entryStatus(artist) == 1 && reg.canEnter(artist), "paused creator bypass");
         vm.prank(fan); reg.sendCopy(1, guest);
         reg.setPaused(false, bytes32(0));
@@ -86,7 +86,7 @@ contract BavContractGapsTest {
         require(reg.canEnter(guest), "guest holder enters");
         // frozen entry track: holder denied, creator bypass, exit allowed
         reg.freezeTrack(track, true, bytes32(uint256(2)));
-        require(reg.entryStatus(guest) == 7 && !reg.canEnter(guest), "frozen entry denied");
+        require(reg.entryStatus(guest) == 0 && reg.canEnter(guest), "frozen never revokes paid entry key");
         require(reg.canEnter(artist), "frozen creator bypass");
         vm.prank(guest); reg.sendCopy(1, fan);
         reg.freezeTrack(track, false, bytes32(0));
@@ -143,7 +143,7 @@ contract BavContractGapsTest {
         vm.prank(fan); vm.expectRevert(); reg.hearSample(track);
         vm.prank(artist); vm.expectRevert(); reg.pinForSale(2, 570_000);
         vm.prank(fan); vm.expectRevert(); reg.buyPinned(1, 580_000);
-        require(reg.canPlayReason(2, artist) == 5, "frozen play reason");
+        require(reg.canPlayReason(2, artist) == 0, "frozen stops commerce, paid playback preserved");
         uint256 b = usdc.balanceOf(artist);
         vm.prank(artist); reg.unpinFromSale(1);
         vm.prank(artist); reg.sendCopy(1, fan); // exit, fee waived
@@ -153,7 +153,7 @@ contract BavContractGapsTest {
         reg.freezeTrack(track, false, bytes32(0));
         vm.prank(artist); reg.delistTrack(track, true);
         vm.prank(fan); vm.expectRevert(); reg.mintCopy(track, 11, 580_000, bytes32(uint256(9103)));
-        require(reg.canPlayReason(1, fan) == 6, "delisted play reason");
+        require(reg.canPlayReason(1, fan) == 0, "delisted stops commerce, paid playback preserved");
         b = usdc.balanceOf(fan);
         vm.prank(fan); reg.sendCopy(1, guest);
         require(usdc.balanceOf(fan) == b, "delisted exit waived");
@@ -170,7 +170,7 @@ contract BavContractGapsTest {
         vm.prank(artist); vm.expectRevert(); reg.anchorBatch(dup, hashes(2, 10100));
         vm.expectRevert(); reg.quoteMint(fan, track, 0);
         vm.expectRevert(); reg.quoteMint(fan, track, 9);
-        vm.expectRevert(); reg.quoteMint(fan, track, 101);
+        vm.expectRevert(); reg.quoteMint(fan, track, 10001);
         vm.expectRevert(); reg.quoteTransfer(fan, 999);
         vm.expectRevert(); reg.quoteMint(address(0), track, 1);
         vm.prank(fan); vm.expectRevert(); reg.setPrice(999, 1);

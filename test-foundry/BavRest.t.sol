@@ -110,7 +110,7 @@ contract BavRestTest {
         uint256 b=usdc.balanceOf(artist);
         vm.prank(artist); reg.sendCopy(1,fan); // exit, fee waived
         require(usdc.balanceOf(artist)==b,"paused exit waived");
-        require(reg.canPlayReason(1,fan)==1,"paused reason");
+        require(reg.canPlayReason(1,fan)==4,"paused does not revoke paid key; pending anchor only");
         vm.prank(fan); reg.anchorTokenWots(1,bytes32(uint256(77)));
         vm.prank(fan); vm.expectRevert(); reg.mintCopy(track,11,1_000_000,bytes32(uint256(78)));
     }

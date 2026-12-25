@@ -67,8 +67,8 @@ contract BavExodusReconsideredTest {
         require(a==450000&&tot==460000,"min-price fan $0.46");
         (a,t,tot)=reg.quoteMint(other,track,1); // other creator, not this track's
         require(a==570000&&tot==580000,"other-creator pays price+$0.01");
-        uint[5] memory bad=[uint(0),2,9,101,1000];
-        for(uint i=0;i<5;i++){ vm.expectRevert(); reg.quoteMint(artist,track,bad[i]); }
+        uint[4] memory bad=[uint(0),2,9,10001];
+        for(uint i=0;i<4;i++){ vm.expectRevert(); reg.quoteMint(artist,track,bad[i]); }
         (a,t,tot)=reg.quoteMint(artist,track,100);
         require(a==0&&t==1000000&&tot==1000000,"creator bulk100 $1+gas");
         (a,t,tot)=reg.quoteMint(fan,track,100);
