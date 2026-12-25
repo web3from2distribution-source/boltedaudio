@@ -27,7 +27,7 @@ contract BavRestTest {
     address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
+        reg=new BoltedAudioValueRegistryV2(address(usdc),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000),450_000);
         camp=new BoltedCommissionCampaignsV2(address(reg));
         vm.prank(treasury); reg.setCommissionRouter(address(camp));
