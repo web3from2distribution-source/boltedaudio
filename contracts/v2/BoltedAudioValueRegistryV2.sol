@@ -46,7 +46,7 @@ contract BoltedAudioValueRegistryV2 {
     // D-FEE-PIN (layout 1): canonical schedule hard-pinned at construction.
     // $0.01 = 10_000 USDC base units (6dp). A different schedule is a new
     // FEE_VERSION + deployment pack entry, never a silent constructor arg.
-    uint256 public constant CANON_FEE = 10_000; // pin/mint/sample/send leg: $0.01
+    uint256 public constant CANON_FEE = 10_000; // pin/mint/sample/send leg: $0.01. EIP-170 shrink 2026-12-25: runtime was 24,631 B (55 over 24,576); fee/min-pin reads use constants, hasEntryKey reuses entryStatus, exists/page/artist checks deduplicated, USDC string -> custom error. ESTIMATE only until recompile measures size.
     uint256 public constant MIN_WORK_MINUTES = 45;
     uint256 public constant MIN_WORK_PRICE = 450_000; // $0.45 = 45 min x $0.01/min
     uint256 public constant MIN_PIN_PRICE = 450_000; // same floor across the board
@@ -62,7 +62,7 @@ contract BoltedAudioValueRegistryV2 {
     IERC20 public immutable usdc;
     address public immutable treasury;
     uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
-    FeeSchedule public fees;
+    FeeSchedule public fees; // schedule record/ABI only; runtime uses CANON_FEE (constructor pins every field to it, no setter) to save SLOAD bytecode
     address public owner;
     address public pendingOwner; // two-step transfer; use a multisig owner
     address public commissionRouter; // initial set, then timelocked rotation
@@ -143,7 +143,7 @@ contract BoltedAudioValueRegistryV2 {
 
     error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
-    error Allowance(); error Balance(); error Reentrant();
+    error Allowance(); error Balance(); error Usdc(); error Reentrant();
     error NotRouter(); error ZeroAddr(); error AnchorMismatch(); error FirstId();
     error PlainTransferBlocked(); error FeeScheduleMismatch(); error PinBelowFloor();
     error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
@@ -173,7 +173,7 @@ contract BoltedAudioValueRegistryV2 {
         if (minter == address(0)) revert ZeroAddr();
         if (qty != 1 && (qty < MIN_BULK || qty > MAX_BATCH)) revert BadQty();
         artistAmt = (minter == t.artist) ? 0 : t.price * qty; // nobody pays themselves
-        treasuryAmt = fees.mintFee * qty;
+        treasuryAmt = CANON_FEE * qty;
         total = artistAmt + treasuryAmt;
     }
     function quoteMintReceipt(address minter, uint256 trackId, uint256 qty, uint256 expiry)
@@ -188,8 +188,8 @@ contract BoltedAudioValueRegistryV2 {
         public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
         if (!_tracks[trackId].exists) revert TrackMissing();
         if (sender == address(0)) revert ZeroAddr();
-        artistAmt = fees.sendArtistFee; // no self-dealing waiver; artist-sender leg routes to treasury
-        treasuryAmt = fees.sendTreasuryFee; total = artistAmt + treasuryAmt;
+        artistAmt = CANON_FEE; // no self-dealing waiver; artist-sender leg routes to treasury
+        treasuryAmt = CANON_FEE; total = artistAmt + treasuryAmt;
     }
     function quoteBuyPinned(address buyer, uint256 tokenId)
         public view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
@@ -197,8 +197,8 @@ contract BoltedAudioValueRegistryV2 {
         if (buyer == address(0)) revert ZeroAddr();
         if (buyer == p.seller) revert SelfTransfer();
         Track storage t = _tracks[tokenTrack[tokenId]];
-        artistAmt = fees.sendArtistFee; // buyer=artist leg routes to treasury, not waived
-        sellerAmt = p.price; treasuryAmt = fees.sendTreasuryFee;
+        artistAmt = CANON_FEE; // buyer=artist leg routes to treasury, not waived
+        sellerAmt = p.price; treasuryAmt = CANON_FEE;
         total = artistAmt + sellerAmt + treasuryAmt;
     }
 
@@ -216,7 +216,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function createAccount() external { _profile(msg.sender); }
     function registerProfile() external { _profile(msg.sender); }
-    function _requireAccount(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
+    function _exists(uint256 id) internal view { if (!_tracks[id].exists) revert NotFound(); } function _page(uint256 limit) internal pure { if (limit==0||limit>MAX_PAGE) revert BadQty(); } function _artistTrack(uint256 id) internal view returns (Track storage t) { t=_tracks[id]; if (!t.exists) revert NotFound(); if (t.artist!=msg.sender) revert NotArtist(); } function _requireAccount(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
     function _pinKey(address seller, uint256 trackId, uint256 price) internal pure returns (bytes32) {
         return keccak256(abi.encode(seller, trackId, price));
     }
@@ -348,7 +348,7 @@ contract BoltedAudioValueRegistryV2 {
     function pinnedPage(address seller, uint256 trackId, uint256 price,
         uint256 cursor, uint256 limit) external view
         returns (uint256[] memory ids, uint256 nextCursor) {
-        if (limit == 0 || limit > MAX_PAGE) revert BadQty();
+        _page(limit);
         uint256[] storage b = _pinBucket[_pinKey(seller, trackId, price)];
         uint256 start = cursor > b.length ? b.length : cursor;
         uint256 n = b.length - start; if (n > limit) n = limit;
@@ -429,10 +429,10 @@ contract BoltedAudioValueRegistryV2 {
         if (msg.sender == t.artist) { emit SampleResult(msg.sender, trackId, 1, 0); return 1; }
         if (hasHeardSample[msg.sender][trackId]) { emit SampleResult(msg.sender, trackId, 2, 0); return 2; }
         hasHeardSample[msg.sender][trackId] = true;
-        _preflight(msg.sender, fees.sampleFee);
-        _pay(msg.sender, t.artist, fees.sampleFee);
-        emit SampleResult(msg.sender, trackId, 0, fees.sampleFee);
-        emit FeeBreakdown(msg.sender, "SAMPLE", fees.sampleFee, 0, 0, fees.sampleFee);
+        _preflight(msg.sender, CANON_FEE);
+        _pay(msg.sender, t.artist, CANON_FEE);
+        emit SampleResult(msg.sender, trackId, 0, CANON_FEE);
+        emit FeeBreakdown(msg.sender, "SAMPLE", CANON_FEE, 0, 0, CANON_FEE);
         return 0;
     }
     function sampleStatus(address who, uint256 trackId) external view returns (uint8) {
@@ -447,12 +447,12 @@ contract BoltedAudioValueRegistryV2 {
         if (price < minPinPrice) revert PinBelowFloor();
         Track storage t = _tracks[tokenTrack[tokenId]];
         _requireTradable(t);
-        _preflight(msg.sender, fees.pinFee);
+        _preflight(msg.sender, CANON_FEE);
         _removePin(tokenId); // re-pin replaces bucket entry, never duplicates
         pins[tokenId] = Pin(msg.sender, price, true); _addPin(tokenId);
-        _pay(msg.sender, treasury, fees.pinFee);
+        _pay(msg.sender, treasury, CANON_FEE);
         emit Pinned(tokenId, msg.sender, price);
-        emit FeeBreakdown(msg.sender, "PIN", 0, 0, fees.pinFee, fees.pinFee);
+        emit FeeBreakdown(msg.sender, "PIN", 0, 0, CANON_FEE, CANON_FEE);
     }
     function unpinFromSale(uint256 tokenId) external { // exit: always allowed
         if (pins[tokenId].seller != msg.sender) revert NotTokenOwner();
@@ -687,7 +687,7 @@ contract BoltedAudioValueRegistryV2 {
     function collectionPage(address who, uint256 cursor, uint256 limit)
         external view returns (uint256[] memory ids, uint256[] memory tracks,
             bytes32[] memory anchors, uint8[] memory reasons, uint256 nextCursor) {
-        if (limit == 0 || limit > MAX_PAGE) revert BadQty();
+        _page(limit);
         uint256[] storage mine = _ownerTokens[who];
         uint256 start = cursor > mine.length ? mine.length : cursor;
         uint256 n = mine.length - start; if (n > limit) n = limit;
@@ -768,8 +768,8 @@ contract BoltedAudioValueRegistryV2 {
         if (commissionBps > 5_000) revert BadBps();
         if (commissionBps > 0 && (affiliate == address(0) || affiliate == seller
             || affiliate == buyer || affiliate == t.artist)) revert SelfDealing();
-        uint256 artistAmt = fees.sendArtistFee; // $0.02 per send tx, not per copy
-        uint256 treasuryAmt = fees.sendTreasuryFee;
+        uint256 artistAmt = CANON_FEE; // $0.02 per send tx, not per copy
+        uint256 treasuryAmt = CANON_FEE;
         uint256 gross = pricePerCopy * qty;
         uint256 commission = (gross * commissionBps) / 10_000;
         uint256 sellerAmt = gross - commission;
