@@ -10,6 +10,8 @@ fail=0
 {
   echo "BAV proof logs"
   echo "base commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "source tree (HEAD excl. proof-logs): $(git ls-tree -r HEAD | grep -v 'docs/rebuild/proof-logs/' | git hash-object --stdin)"
+  echo "working diff vs HEAD (excl. proof-logs): $(git diff HEAD -- $(git ls-files | grep -v '^docs/rebuild/proof-logs/') | git hash-object --stdin)"
   echo "forge: $(forge --version 2>/dev/null | head -1)"
   echo "node: $(node --version)"
   echo "solc/optimizer/evm: 0.8.24 / 200 / cancun viaIR (foundry.toml)"
