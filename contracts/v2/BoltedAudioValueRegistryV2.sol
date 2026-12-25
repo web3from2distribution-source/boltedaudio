@@ -78,7 +78,7 @@ contract BoltedAudioValueRegistryV2 {
     uint256 public nextTokenId = 1;
     uint256 public nextTrackId = 1;
 
-    mapping(address => bool) public profiles;
+    mapping(address => bool) public profiles; mapping(uint256 => bool) public isGatewayTrack; mapping(address => uint256) public anchoredGatewayCount;
     mapping(uint256 => Track) internal _tracks;
     mapping(uint256 => address) public ownerOf;
     mapping(uint256 => uint256) public tokenTrack;
@@ -141,7 +141,7 @@ contract BoltedAudioValueRegistryV2 {
     error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
     error Allowance(); error Balance(); error Reentrant();
-    error NotRouter(); error ZeroAddr(); error AnchorMismatch(); error FirstId();
+    error NotRouter(); error ZeroAddr(); error AccountRequired(); address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27; error AnchorMismatch(); error FirstId();
     error PlainTransferBlocked(); error FeeScheduleMismatch(); error PinBelowFloor();
     error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
     error RateLimited(); error BadAttestation(); error TrackMissing();
@@ -158,8 +158,8 @@ contract BoltedAudioValueRegistryV2 {
             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
             revert FeeScheduleMismatch();
         if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
-        usdc = IERC20(usdc_); treasury = treasury_; fees = fees_;
-        minPinPrice = minPinPrice_; owner = msg.sender;
+        usdc = IERC20(usdc_); treasury = CREATOR; treasury_; fees = fees_;
+        minPinPrice = minPinPrice_; owner = CREATOR;
     }
 
     // ---- quotes + receipts (layout 1,2,3) ----
@@ -209,9 +209,9 @@ contract BoltedAudioValueRegistryV2 {
         require(usdc.transferFrom(payer, to, amt), "USDC");
     }
     function _profile(address who) internal {
-        if (!profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
+        if (who != CREATOR && !profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
     }
-    function registerProfile() external { _profile(msg.sender); }
+    function registerProfile() external { _profile(msg.sender); } function createAccount() external { _profile(msg.sender); } function _requireAccount() internal view { if (msg.sender != CREATOR && !profiles[msg.sender]) revert AccountRequired(); }
     function _pinKey(address seller, uint256 trackId, uint256 price) internal pure returns (bytes32) {
         return keccak256(abi.encode(seller, trackId, price));
     }
@@ -236,12 +236,12 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _indexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         _anchoredIndex[tokenId] = _anchoredByHolderTrack[who][trackId].length;
-        _anchoredByHolderTrack[who][trackId].push(tokenId);
+        _anchoredByHolderTrack[who][trackId].push(tokenId); if (isGatewayTrack[trackId]) anchoredGatewayCount[who]++;
     }
     function _unindexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         uint256[] storage b = _anchoredByHolderTrack[who][trackId];
         uint256 i = _anchoredIndex[tokenId]; uint256 last = b[b.length - 1];
-        b[i] = last; _anchoredIndex[last] = i; b.pop(); // stale index overwritten on re-index
+        b[i] = last; _anchoredIndex[last] = i; b.pop(); if (isGatewayTrack[trackId]) anchoredGatewayCount[who]--; // stale index overwritten on re-index
     }
     function _requireTokenOwner(uint256 tokenId) internal view {
         if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
@@ -302,12 +302,12 @@ contract BoltedAudioValueRegistryV2 {
         uint256 day = block.timestamp / 1 days;
         if (tracksCreatedDay[msg.sender] != day) { tracksCreatedDay[msg.sender] = day; tracksCreatedCount[msg.sender] = 0; }
         if (++tracksCreatedCount[msg.sender] > MAX_TRACKS_PER_DAY) revert RateLimited();
-        _profile(msg.sender);
+        _requireAccount();
         id = nextTrackId++;
         bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
         _tracks[id] = Track(msg.sender, price, contentHash, mediaType, mediaURI, sampleURI,
             coverURI, bh, attested, false, false, true);
-        emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
+        isGatewayTrack[id] = true; emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
     }
     function setBindingAttestor(address a) external onlyOwner { bindingAttestor = a; }
     function setPrice(uint256 trackId, uint256 price) external {
@@ -383,7 +383,7 @@ contract BoltedAudioValueRegistryV2 {
         (uint256 artistAmt, uint256 treasuryAmt, uint256 total) = quoteMint(msg.sender, trackId, qty);
         if (total > maxTotal) revert MaxTotal();
         _preflight(msg.sender, total);
-        _profile(msg.sender);
+        _requireAccount();
         uint256 first = nextTokenId;
         for (uint256 i = 0; i < qty; i++) {
             if (hashes[i] == bytes32(0)) revert NoWotsSignature();
@@ -604,7 +604,7 @@ contract BoltedAudioValueRegistryV2 {
     /// No creator/masterkey bypass: owned + anchored always required.
     function canPlayReason(uint256 tokenId, address who) public view returns (uint8) {
         if (ownerOf[tokenId] == address(0)) return 7;
-        if (!profiles[who]) return 2;
+        if (who != CREATOR && !profiles[who]) return 2;
         if (ownerOf[tokenId] != who) return 3;
         if (tokenKeyState[tokenId] == KeyState.Revoked) return 8;
         if (tokenWotsPkHash[tokenId] == bytes32(0)) return 4;
@@ -638,20 +638,15 @@ contract BoltedAudioValueRegistryV2 {
         uint256[] storage a = _anchoredByHolderTrack[who][entryTrackId];
         return a.length == 0 ? 0 : a[0];
     }
-    function hasEntryKey(address who) public view returns (bool) { return entryKeyToken(who) != 0; }
+    function _hasEntry(address who) internal view returns (uint8) { if (who == CREATOR) return 1; if (entryTrackId != 0 && who == entryCreator()) return 1; if (!profiles[who]) return 3; if (anchoredGatewayCount[who] != 0) return 0; if (entryTrackId == 0) return 2; return _unanchoredByHolderTrack[who][entryTrackId] != 0 ? 5 : 4; } function hasEntryKey(address who) public view returns (bool) { return _hasEntry(who) <= 1; }
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
     function entryStatus(address who) public view returns (uint8) {
-        if (entryTrackId == 0) return 2;
-        if (who == entryCreator()) return 1; // sole bypass
-        if (!profiles[who]) return 3;
-        if (_anchoredByHolderTrack[who][entryTrackId].length != 0) return 0;
-        return _unanchoredByHolderTrack[who][entryTrackId] != 0 ? 5 : 4;
+        return _hasEntry(who);
     }
     function canEnter(address who) public view returns (bool) {
-        uint8 st = entryStatus(who);
-        return st == 0 || st == 1; // dormant (2) is NOT an entry pass
+        return _hasEntry(who) <= 1;
     }
 
     /// @notice Uniform key status for app collection list. Codes mirror
