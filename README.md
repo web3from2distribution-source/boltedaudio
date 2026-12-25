@@ -48,7 +48,7 @@ One registry contract — `BoltedAudioValueRegistry` — mints the platform's mu
 **No player NFT. No profile fee.** There is nothing to buy before you can listen or sell:
 
 - **Profile — free, automatic, one per wallet.** Generated when your wallet logs in / first interacts (`registerProfile`, also auto-created on first track creation, mint, or sample). Your profile is your library + player + profile surface. Your library is simply the `.bolt` files your wallet owns (enumerable on-chain).
-- **The music.** Artists register a track (cover art, playable sample, master media), set their own per-copy price (zero allowed), and listeners mint copies lazily — artists pay nothing upfront.
+- **The music.** Artists register a track (cover art, playable sample, master media), set their own per-copy price ($0.45 minimum: 45 minutes at $0.01/minute), and listeners mint copies lazily — artists pay nothing upfront.
 - **Samples cost 0.01 USDC once.** `hearSample` charges $0.01 to the artist the first time a wallet hears a track's sample; repeat listens are free, and the artist hears their own sample free.
 
 ### The one golden rule
