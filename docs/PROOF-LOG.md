@@ -90,3 +90,13 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - BavCreatorGate: members it references now exist; compile by inspection only. Foundry UNRUN (no forge in web UI), Hardhat UNRUN in this pass.
 - Size: ESTIMATE ONLY, not measured. Prior 24,447 B claim had ~129 B headroom; restored gate/count/_hasEntry likely exceed EIP-170 despite derived-view shrink. Recompile and measure before any deploy; shrink further if over.
 - Verdict: NOT deploy-ready until recompile size + forge test + Hardhat + deployment simulation pass. No clone/gas/deploy/transactions.
+
+
+## 2026-12-25 — Mr Redd rulings 1, 2A, 3A (original main, github.com only)
+- Base HEAD `7aa5549`; no clone, no Luna, no gas, no deploy.
+- **Ruling 1 (first) `245ed1e`+`7738421`:** seller==artist buyer pays full $0.02, split 50/50 artist/treasury. One shared `_sendFees()` helper backs `quoteBuyPinned`/`quoteTransfer`/`_settleSlotBuy`; artist-seller waiver branch deleted, no per-path fee spaghetti. `_payArtistLeg` still reroutes artist leg to treasury only when payer IS artist.
+- **Ruling1 tests `048d6f2`/`3dae363`/`f292415`:** CreatorGate/E2EStaging/ContractGaps aligned 580000 -> 590000 (price 570000 + 20000), artist receives price+10000; all RULING PENDING removed from those tests.
+- **Ruling 2A:** paid owned play NEVER revoked (collectible standard). Pause/freeze/delist stop new commerce + sample only; `canPlayReason` ignores pause/freeze/delist, `hearSample` is notPaused+tradable so sample can stop. Named in contract + BavFixFirst `37f76fe` (canPlay true and hearSample reverts under pause, freeze, and delist).
+- **Ruling 3A `b095890`+`37f76fe`:** storage vesting, unearned withdrawable any time, committed never-delete (`sweepAllowed=false` once committed), refund pre-commit only (`refundUnused` reverts once committed; pre-commit refund asserted).
+- **Size risk:** prior measured runtime 24,382 B, margin 194 B (ef322ca). Ruling1 removes the waiver conditional and dedupes three fee-pair reads into one internal helper; comments add 0 B. Expected neutral-to-shrink, NOT measured here — recompile and measure before deploy; if over, shrink minimal, do not reintroduce waiver.
+- **Verification honest status:** Foundry UNRUN in this web-only pass (no forge/clone per instruction); tests aligned by inspection. Pages build is static-only proof. Remaining: forge test + size measure at final HEAD.
