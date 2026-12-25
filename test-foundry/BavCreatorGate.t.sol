@@ -56,8 +56,8 @@ vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(31))); uint id=1;
 vm.prank(artist); reg.pinForSale(id,570000);
 uint bA=usdc.balanceOf(artist); uint bC=usdc.balanceOf(CREATOR); uint bG=usdc.balanceOf(guest);
 vm.prank(guest); reg.buyPinnedAndAnchor(id,590000,bytes32(uint256(32)));
-require(bG-usdc.balanceOf(guest)==580000,"buyer pays price+$0.01 treasury; artist leg 0 when seller is artist (ruling pending)");
-require(usdc.balanceOf(artist)-bA==570000,"seller price; artist leg 0 when seller is artist (ruling pending)");
+require(bG-usdc.balanceOf(guest)==590000,"ruling1 buyer pays price+0.02 split 50/50 seller=artist");
+require(usdc.balanceOf(artist)-bA==580000,"ruling1 seller price + 0.01 artist leg");
 require(usdc.balanceOf(CREATOR)-bC==10000,"$0.01 treasury leg to CREATOR");
 }
 function testSettleSlotBuyFlatTwoCentPerTx() public {
