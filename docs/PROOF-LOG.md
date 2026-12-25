@@ -42,3 +42,21 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 2. `forge test` full Foundry suite including BavCreatorGate.
 3. Hardhat 123-test V1 suite re-run at new HEAD.
 4. Deployment simulation / fork simulation of the V2 deploy order; only then consider deploy.
+
+
+## 2026-12-25 — entry invariant regression review + fix (web UI, main)
+
+- HEAD before this pass: `08e693dccee2badb5827bf74219e299dd2106b0b` (verified on repo home; matches expected HEAD).
+- **Regression review:** `e72888d` deleted the anchored entry-track `return 0` from `entryStatus` as "unreachable"; `8421908` then made `hasEntryKey` return `canEnter(who)`. Review flagged anchored gateway holders falling through to codes 5/4 and pinned `CREATOR` without a profile to code 3. Inspection at `08e693d`: `CREATOR` `return 1` was first and the profiled `anchoredGatewayCount != 0` `return 0` preceded the dormant/non-holder branches, so those classes still passed — the deleted branch was redundant only because every created track is a gateway track and `anchoredGatewayCount` already covered anchored entry copies. The invariant was nevertheless implicit, spread across `entryStatus`/`canEnter`/`hasEntryKey`, and one future shrink deletion away from breaking.
+- **Fix `67aa1c9`:** single shared internal `_hasEntry(who)` backs `entryStatus`/`hasEntryKey`/`canEnter` — `0` = profiled holder of ANY anchored gateway copy (`anchoredGatewayCount > 0`), `1` = pinned `CREATOR` (no profile needed) or entry-track creator, `2` = no pass (internal only; `entryStatus` maps it to dormant `2` / no-profile `3` / non-holder `4` / no-anchor `5`). `hasEntryKey`/`canEnter` are `_hasEntry(who) != 2`, so they agree with `entryStatus` 0/1 by construction. Shrink helpers, gateway/fees/WOTS/bulk untouched; no ABI change.
+- **Tests `1b94be6`:** `BavCreatorGate` now asserts `entryStatus == 1` for pinned `CREATOR` with no profile (before and after gate set), `entryStatus == 1` for the entry-track creator, and `entryStatus == 0` + `canEnter` + `hasEntryKey` for a profiled holder of an anchored non-entry gateway copy.
+- **Size: ESTIMATE ONLY** — neutral-to-modest saving expected from one shared helper vs three entry paths; NOT measured in this pass and no size fix is claimed. Recompile must measure `BoltedAudioValueRegistryV2` runtime size and confirm at least 200 B margin under the EIP-170 limit (24,576 B).
+- Foundry: **UNRUN** — `forge` absent in this environment; no Foundry pass claimed. Hardhat not re-run in this pass. No clone, no gas, no deploy, no transactions.
+- GitHub Pages: static site only; verify the build for this pass's final HEAD in Actions/Pages — it proves nothing about contracts.
+
+### Remaining before any V2 deploy (verdict: NOT deploy-ready)
+
+1. Recompile at new HEAD and measure registry runtime size; require >= 200 B margin under 24,576 B. If short, shrink further without deleting `_hasEntry` branches.
+2. `forge test` full Foundry suite including `BavCreatorGate`.
+3. Hardhat compile + 123-test V1 suite re-run at new HEAD.
+4. Deployment simulation / fork simulation of the V2 deploy order; only then consider deploy.
