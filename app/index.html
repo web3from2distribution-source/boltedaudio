@@ -197,7 +197,7 @@
         <button class="ghost small" id="syncKeyFileBtn"><span class="stepNo">2</span>Sync with library</button>
         <button class="ghost small" id="downloadKeyFileBtn">Download current file</button>
       </div>
-      <p class="note">One file per wallet. Press <b>Sync with library</b> once to consent to background sync for this wallet. After that, basic sync runs behind the scenes on entry/play; any background change shows a <b>pending-sync marker</b> until you press Sync again to reprint/download the newest file. Without consent, nothing spends gas or changes your file behind the scenes.</p>
+      <p class="note">One file per wallet. Press <b>Sync with library</b> once to consent to background sync for this wallet (consent expires after 30 days; background anchoring is capped at 100 NFTs per signature and still asks you to approve that gas signature). After that, basic sync runs behind the scenes on entry/play; any background change shows a <b>pending-sync marker</b> — the file on disk is stale — until you press Sync again to reprint/download the newest file. Without consent, nothing spends gas or changes your file behind the scenes.</p>
     </div>
     <div id="libraryGrid" class="grid"></div>
   </section>
@@ -440,7 +440,7 @@
         <li><b>Finishing upload/commit retry:</b> wait. Commit retry is necessary when the server response drops; stored pieces stay stored and duplicate registration is guarded. Do not press Create elsewhere while it is finishing.</li>
         <li><b>Stale/replayed upload signature:</b> the app asks for a fresh signature and retries the session. Approve the fresh one; old signatures are single-use.</li>
         <li><b>Insufficient USDC/POL/allowance:</b> fund the exact connected wallet. Allowance approval alone does not mint, buy, pin, sample, or send.</li>
-        <li><b>Frozen/delisted/paused:</b> mint/buy/pin/play may block for safety. Exit send/unpin/anchor rights are shown by the app when available.</li>
+        <li><b>Frozen/delisted/paused:</b> new mint/buy/pin/sample commerce blocks, but copies you already own keep playing — locked to your buyers. Exit send/unpin/anchor stays available; exit send fees are waived while paused/frozen/delisted so owners are never trapped without USDC.</li>
         <li><b>Quote changed/price guard:</b> nothing settles at the wrong total. Read the fresh quote and decide again.</li>
         <li><b>Wallet signature rejected:</b> that action did not happen. Press the action again only when you intend to approve it.</li>
       </ul>
@@ -555,7 +555,7 @@ const REGISTRY_ABI = [
   "function sendBatchAndAnchor(uint256[] tokenIds, address to, bytes32[] recipientPkHashes)",
   "function keyStatus(uint256 tokenId, address who) view returns (uint8 reason, uint256 trackId, bytes32 anchor)",
   "function collectionPage(address who, uint256 cursor, uint256 limit) view returns (uint256[] ids, uint256[] tracks, bytes32[] anchors, uint8[] reasons, uint256 nextCursor)",
-  "function anchorTokenWotsBatch(uint256[] tokenIds, bytes32[] wotsPkHashes)",
+  "function anchorBatch(uint256[] tokenIds, bytes32[] pkHashes)",
   "function tokenWotsPkHash(uint256 tokenId) view returns (bytes32)",
   "event TrackCreated(uint256 indexed trackId, address indexed artist, uint8 mediaType, uint256 price)",
   "event TrackURIsUpdated(uint256 indexed trackId, string imageURI, string sampleURI, string mediaURI)",
@@ -1152,7 +1152,7 @@ async function artistLabel(address) {
   return profileCache.get(key);
 }
 const frozenBadge = (track) => track && track.frozen
-  ? `<span class="pill warn">Track frozen by the platform — minting, pinning, buying, and playback are blocked</span>` : "";
+  ? `<span class="pill warn">Track frozen — new minting, pinning, and buying are blocked; copies you already own keep playing (locked to your buyers)</span>` : "";
 async function requireTrackNotFrozen(trackId, action) {
   let frozen = false;
   try { frozen = await registry.trackFrozen(trackId); } catch (_) { frozen = false; }
@@ -2674,13 +2674,11 @@ async function playFile(tokenId) {
   if (owner.toLowerCase() !== account.toLowerCase() || !allowed || !data.allowed || !data.mediaURI) {
     setStatus("Cannot play file #" + tokenId.toString() +
       ": ownerOf/canPlay check failed. Only files minted here, still owned by your wallet, " +
-      "with your free profile, unfrozen, can play here — an old key file cannot unlock music you no longer own.");
+      "with your free profile can play here — an old key file cannot unlock music you no longer own.");
     return;
   }
-  if (await registry.trackFrozen(data.trackId).catch(() => false)) {
-    setStatus("Cannot play file #" + tokenId.toString() + ": its track is frozen by the platform — playback is blocked.");
-    return;
-  }
+  // Pause/freeze/delist stop NEW commerce only; an owned+anchored copy
+  // keeps playing in app, contract canPlay, and key-server release alike.
   // 2) WOTS unlock line for this token, read (not consumed) and verified
   //    in-browser. Reading a line to permit a play is free and leaves the
   //    file unchanged — lines are standing credentials, never rotating.
@@ -2780,7 +2778,7 @@ async function libraryCard(tokenId) {
       ${pinned ? `<span class="pill warn">Pinned at ${usdcFmt(listing.price)}</span>` : ""}
       ${frozenBadge(track)}
     </div>
-    <div class="row"><button class="accent small grow" data-act="play" ${track.frozen ? "disabled" : ""}>${track.frozen ? "Frozen — playback blocked" : "Play"}</button></div>
+    <div class="row"><button class="accent small grow" data-act="play">Play</button></div>
     <label>Send / gift to wallet (fee shown exactly before signing)</label>
     <div class="row">
       <input class="grow" data-field="to" placeholder="0x… recipient">
@@ -3283,19 +3281,39 @@ async function rewriteKeyFile(reason) {
    pending-sync. With consent, background changes set a visible
    pending-sync marker until explicit Sync reprints/downloads newest. */
 let pendingSyncMarker = null;
+const SYNC_CONSENT_MS = 30 * 24 * 3600 * 1000; // standing consent expires in 30 days
+const SYNC_GAS_CAP_ANCHORS = 100; // background anchor batch cap per signature
 function syncConsentKey() { return "bav-sync-consent:" + String(account || "").toLowerCase(); }
+function pendingSyncKey() { return "bav-pending-sync:" + String(account || "").toLowerCase(); }
 function hasSyncConsent() {
-  try { return localStorage.getItem(syncConsentKey()) === "1"; } catch (_) { return false; }
+  try {
+    const at = Number(localStorage.getItem(syncConsentKey()) || 0);
+    return at > 0 && Date.now() - at < SYNC_CONSENT_MS;
+  } catch (_) { return false; }
 }
 function grantSyncConsent() {
-  try { localStorage.setItem(syncConsentKey(), "1"); } catch (_) {}
+  try { localStorage.setItem(syncConsentKey(), String(Date.now())); } catch (_) {}
 }
 function markPendingSync(reason, detail) {
   pendingSyncMarker = { reason: String(reason || "sync"), detail: String(detail || ""),
     at: new Date().toISOString() };
+  try { localStorage.setItem(pendingSyncKey(), JSON.stringify(pendingSyncMarker)); } catch (_) {}
   renderKeyFileCollection();
 }
-function clearPendingSync() { pendingSyncMarker = null; renderKeyFileCollection(); }
+function restorePendingSync() {
+  try { pendingSyncMarker = JSON.parse(localStorage.getItem(pendingSyncKey()) || "null"); }
+  catch (_) { pendingSyncMarker = null; }
+  return pendingSyncMarker;
+}
+function clearPendingSync() {
+  pendingSyncMarker = null;
+  try { localStorage.removeItem(pendingSyncKey()); } catch (_) {}
+  renderKeyFileCollection();
+}
+if (typeof window !== "undefined" && window.addEventListener)
+  window.addEventListener("storage", (e) => {
+    if (e.key && e.key.startsWith("bav-pending-sync:")) { restorePendingSync(); renderKeyFileCollection(); }
+  });
 async function syncKeyFile(options = {}) {
   requireReady();
   if (!keyFile) throw new Error("Generate or upload your .bolt key file first.");
@@ -3358,16 +3376,37 @@ async function autoSyncLoadedKeyFile(reason) {
    calls of up to 100 (gas only, no platform fee). Returns true when
    every pattern matches the chain, false if the user cancelled. */
 async function ensureAnchored(pairs) {
-  // Proof of possession before anchoring: only anchor a pkHash that the
-  // loaded key file's own WOTS signature actually recovers to, for this
-  // wallet/token/track challenge. Arbitrary patterns are never anchored.
+  // Proof of possession before anchoring, FAIL-CLOSED (Exodus residual):
+  // every pair must match a line in the loaded key file for the connected
+  // wallet exactly (token/track/pkHash/signature/challenge), the challenge
+  // must be the bound unlock challenge for this registry/wallet/token/
+  // track/chain, and the line's WOTS signature must recover to pkHash.
+  // A bare pkHash with no line/signature is refused, never anchored.
+  if (!keyFile || !account || keyFile.wallet.toLowerCase() !== account.toLowerCase())
+    throw new Error("Anchor refused: load the key file for the connected wallet first, then Sync.");
+  const seen = new Set();
   for (const pair of pairs) {
-    if (pair.signature && pair.trackId != null) {
-      const challenge = pair.challenge || unlockChallenge(account, pair.tokenId, pair.trackId);
-      if (wotsVerifyPkHash(pair.signature, challenge) !== pair.pkHash.toLowerCase())
-        throw new Error("Anchor refused: key-file line for NFT #" + pair.tokenId +
-          " does not prove possession of its WOTS pattern. Restore the newest key file, then Sync.");
-    }
+    const tid = Number(pair.tokenId);
+    if (seen.has(tid))
+      throw new Error("Anchor refused: duplicate NFT #" + tid + " in one anchor batch.");
+    seen.add(tid);
+    const line = keyFile.lines.find((l) => l.tokenId === tid);
+    const refuse = (why) => new Error("Anchor refused: key-file line for NFT #" + tid +
+      " " + why + ". Restore the newest key file, then Sync.");
+    if (!line) throw refuse("is missing — no loaded line proves possession of its WOTS pattern");
+    if (pair.trackId != null && Number(pair.trackId) !== line.trackId)
+      throw refuse("names a different track than the loaded line");
+    if (!pair.pkHash || pair.pkHash.toLowerCase() !== line.pkHash.toLowerCase())
+      throw refuse("does not match the loaded line's WOTS pattern");
+    const signature = pair.signature ?? line.signature;
+    const challenge = pair.challenge ?? line.challenge;
+    if (!signature || signature.toLowerCase() !== String(line.signature).toLowerCase())
+      throw refuse("does not carry the loaded line's WOTS signature");
+    if (!challenge || challenge.toLowerCase() !== String(line.challenge).toLowerCase() ||
+        challenge.toLowerCase() !== unlockChallenge(account, tid, line.trackId).toLowerCase())
+      throw refuse("is not bound to this wallet/token/track unlock challenge");
+    if (wotsVerifyPkHash(signature, challenge) !== line.pkHash.toLowerCase())
+      throw refuse("does not prove possession of its WOTS pattern");
   }
   const mismatched = [];
   for (const pair of pairs) {
@@ -3383,7 +3422,7 @@ async function ensureAnchored(pairs) {
              ["What anchoring does", "Programs each NFT with your independent WOTS pattern on-chain"],
              ["Platform fee", "$0.00 USDC"]],
       usdcTotal: 0n,
-      method: chunk.length === 1 ? "anchorTokenWots" : "anchorTokenWotsBatch",
+      method: chunk.length === 1 ? "anchorTokenWots" : "anchorBatch",
       args: chunk.length === 1
         ? [chunk[0].tokenId, chunk[0].pkHash]
         : [chunk.map((c) => c.tokenId), chunk.map((c) => c.pkHash)]
