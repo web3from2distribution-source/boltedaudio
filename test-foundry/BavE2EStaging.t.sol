@@ -44,8 +44,8 @@ contract BavE2EStagingTest {
         require(b-usdc.balanceOf(artist)==100000,"artist10 $0.10");
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.bulkMint(track,10,13,5800000,hashes(10,300));
-        require(b-usdc.balanceOf(guest)==5800000&&reg.canPlay(3,guest),"guest10 5.80");
-        // Pin/buy exact token, anchored immediately.
+        require(b-usdc.balanceOf(guest)==5800000&&reg.canPlay(13,guest),"guest10 5.80 first token13");
+        // Downstream ownership: artist bulk 3-12, guest bulk 13-22; pin3 and gifts4/5 stay artist-owned until transferred. Pin/buy exact token, anchored immediately.
         vm.prank(artist); reg.pinForSale(3,570000);
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.buyPinnedAndAnchor(3,590000,bytes32(uint256(401)));
