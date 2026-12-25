@@ -13,16 +13,16 @@ contract BavRereviewTest {
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     BavStorageLedger ledger; BavProfileIdentity ident;
     address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
-    address treasury=address(0x7); uint256 track;
+    address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
         reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
+        camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
         address[3] memory who=[artist,fan,guest];
         for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);
-          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);
+          vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);
           vm.prank(who[i]);usdc.approve(address(ledger),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
           "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
@@ -32,16 +32,15 @@ contract BavRereviewTest {
     // Governance expiry/cancel/renounce; old router settles in window.
     function testGovernanceExpiry() public {
         address next=address(0xBEEF);
-        reg.proposeOwner(next); vm.warp(block.timestamp+7 days+1);
+        vm.prank(treasury); reg.proposeOwner(next); vm.warp(block.timestamp+7 days+1);
         vm.prank(next); vm.expectRevert(); reg.acceptOwnership();
-        reg.cancelOwnerProposal(); require(reg.pendingOwner()==address(0),"owner cancel");
-        vm.expectRevert(); reg.renounceOwnership();
-        BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg));
-        reg.setCommissionRouter(address(camp2));
+        vm.prank(treasury); reg.cancelOwnerProposal(); require(reg.pendingOwner()==address(0),"owner cancel");
+        vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
+        BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp2));
         require(reg.commissionRouter()==address(camp),"old router settles during delay");
         vm.warp(block.timestamp+2 days+7 days+1);
-        vm.expectRevert(); reg.executeRouterRotation(); // expired proposal
-        reg.cancelRouterRotation(); require(reg.pendingRouter()==address(0),"router cancel");
+        vm.prank(treasury); vm.expectRevert(); reg.executeRouterRotation(); // expired proposal
+        vm.prank(treasury); reg.cancelRouterRotation(); require(reg.pendingRouter()==address(0),"router cancel");
     }
     // Storage: 0/full vesting, double claim, top-up conservation.
     function testStorageEdges() public {
@@ -74,7 +73,7 @@ contract BavRereviewTest {
         (page,cursor)=reg.pinnedPage(artist,track,570000,cursor,100);
         require(page.length==0,"pin page end");
         vm.expectRevert(); reg.pinnedPage(artist,track,570000,0,101);
-        reg.setPaused(true,bytes32(uint256(1)));
+        vm.prank(treasury); reg.setPaused(true,bytes32(uint256(1)));
         uint b=usdc.balanceOf(artist);
         vm.prank(artist); reg.sendCopy(1,fan); // exit while paused: fees waived
         require(usdc.balanceOf(artist)==b,"paused exit zero fee deliberate");
