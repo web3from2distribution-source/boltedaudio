@@ -130,30 +130,19 @@ contract BavFixFirstTest {
         (,,,,verified)=ident.profiles(a);
         require(!verified,"badge dropped on release");
     }
-    // Anchor proof of possession on-chain.
-    function testAnchorProof() public {
-        BavWotsVerifier verifier=new BavWotsVerifier(); reg.setWotsVerifier(address(verifier));
+    // Anchor proof is local-only: standing WOTS sig never goes on-chain.
+    // Owner anchors pkHash; wrong owner/zero/duplicate revert; wrong
+    // pkHash only self-locks and re-anchor heals.
+    function testAnchorLocalProofOnly() public {
         vm.prank(fan); reg.registerProfile();
-        // Build a real WOTS line for token 1 / fan.
-        bytes32 challenge=verifier.unlockChallenge(address(reg),fan,1,track);
-        uint[67] memory d; uint checksum=0;
-        for(uint i=0;i<32;i++){uint8 bb=uint8(challenge[i]);d[2*i]=bb>>4;d[2*i+1]=bb&0x0f;
-            checksum+=15-(bb>>4)+15-(bb&0x0f);}
-        d[64]=(checksum>>8)&0x0f;d[65]=(checksum>>4)&0x0f;d[66]=checksum&0x0f;
-        bytes memory sig=new bytes(67*32); bytes memory pk=new bytes(67*32);
-        for(uint j=0;j<67;j++){
-            bytes32 secret=keccak256(abi.encode("fix-first-wots",j));
-            bytes32 sv=secret; for(uint k=0;k<d[j];k++) sv=keccak256(abi.encodePacked(sv));
-            bytes32 pv=secret; for(uint k=0;k<15;k++) pv=keccak256(abi.encodePacked(pv));
-            assembly{mstore(add(add(sig,32),mul(j,32)),sv) mstore(add(add(pk,32),mul(j,32)),pv)}
-        }
-        bytes32 pkHash=keccak256(pk);
         vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(4242)));
         vm.prank(artist); reg.sendCopy(1,fan);
-        bytes memory bad=abi.encodePacked(sig); bad[0]=bytes1(uint8(bad[0])^1);
-        vm.prank(fan); vm.expectRevert(); reg.anchorTokenWotsWithProof(1,pkHash,bad);
-        vm.prank(fan); reg.anchorTokenWotsWithProof(1,pkHash,sig);
-        require(reg.canPlay(1,fan)&&reg.tokenWotsPkHash(1)==pkHash,"proof anchor plays");
+        vm.prank(guest); vm.expectRevert(); reg.anchorTokenWots(1,bytes32(uint256(11)));
+        vm.prank(fan); vm.expectRevert(); reg.anchorTokenWots(1,bytes32(0));
+        vm.prank(fan); reg.anchorTokenWots(1,bytes32(uint256(11)));
+        require(reg.canPlay(1,fan),"anchored plays");
+        vm.prank(fan); reg.anchorTokenWots(1,bytes32(uint256(12))); // self-lock heal path
+        require(reg.tokenWotsPkHash(1)==bytes32(uint256(12)),"re-anchor heals");
     }
     function testFuzzStorageVesting(uint256 warpRaw) public {
         bytes32 ch=bytes32(uint256(888));
