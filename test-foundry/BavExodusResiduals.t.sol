@@ -43,7 +43,7 @@ contract BavExodusResidualsTest {
         // BEFORE the gate is set: index must already be correct.
         vm.prank(fan); reg.bulkMint(otherTrack, 100, 1, 58_000_000, hashes(100, 10_000));
         vm.prank(fan); reg.bulkMint(entryTrack, 10, 101, 5_800_000, hashes(10, 20_000));
-        reg.setEntryGate(entryTrack);
+        vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); reg.setEntryGate(entryTrack);
         require(reg.entryStatus(fan) == 0 && reg.canEnter(fan), "pre-gate holder enters");
         uint256 key = reg.entryKeyToken(fan);
         require(key >= 101 && key <= 110 && reg.tokenTrack(key) == entryTrack
