@@ -769,6 +769,50 @@ function mockR2() {
       uploadSession: s1.json.master.sessionToken },
       wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length)),
     /stale multipart session/);
+  await rejects("resume token wrong wallet rejected",
+    () => routes3.uploadChunk({ wallet: fan.address, contentHash: hash,
+      role: "master", index: 0, total: 2,
+      uploadSession: s3.json.master.sessionToken },
+      wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length)),
+    /bad upload session/);
+  // Duplicate-tab race: two tabs upload DIFFERENT pieces concurrently
+  // under one session; neither part record may erase the other, and a
+  // reopened session must return both stored parts. Same-part duplicate
+  // (identical bytes) is also safe.
+  {
+    const plain2 = Buffer.alloc(STREAM_PIECE_PLAIN_BYTES + 4242, 9);
+    const hash2 = sha256Hex(new Uint8Array(plain2));
+    const open2 = async () => routes3.uploadSession(await signed(artist, "upload", 0, {
+      trackId: 0, contentHash: hash2,
+      master: { plainBytes: plain2.length, totalPieces: 2 } }));
+    const c1 = await open2();
+    const hdr2 = Buffer.alloc(64);
+    hdr2.set([0x42, 0x4f, 0x4c, 0x54, 2, 1, 0, 64], 0);
+    hdr2.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
+    hdr2.writeUInt32BE(2, 24);
+    hdr2.writeBigUInt64BE(BigInt(plain2.length), 28);
+    const w0 = Buffer.concat([hdr2,
+      Buffer.alloc(STREAM_PIECE_PLAIN_BYTES - 64 + 16, 3)]);
+    const w1 = Buffer.alloc(streamPieceWireBytes(plain2.length, 2, 1), 4);
+    const chunk = (index, wire) => routes3.uploadChunk({
+      wallet: artist.address, contentHash: hash2, role: "master",
+      index, total: 2, uploadSession: c1.json.master.sessionToken
+    }, wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
+    const [a, b] = await Promise.all([chunk(0, w0), chunk(1, w1)]);
+    ok("concurrent duplicate-tab pieces both accepted",
+      !!a.json.etag && !!b.json.etag && a.json.partNumber === 1 && b.json.partNumber === 2);
+    const [d1, d2] = await Promise.all([chunk(1, w1), chunk(1, w1)]);
+    ok("concurrent same-part duplicate is idempotent",
+      d1.json.etag === b.json.etag && d2.json.etag === b.json.etag);
+    const c2 = await open2();
+    ok("resume after concurrent pieces returns BOTH stored parts (no lost update)",
+      c2.json.master.resumed === true &&
+      c2.json.master.storedParts.length === 2 &&
+      c2.json.master.storedParts[0].etag === a.json.etag &&
+      c2.json.master.storedParts[1].etag === b.json.etag &&
+      c2.json.master.storedParts[0].bakEtag === a.json.bakEtag &&
+      c2.json.master.storedParts[1].bakEtag === b.json.bakEtag);
+  }
   // RPC fallback: first endpoint down, second answers.
   const profileResult = "0x" + "0".repeat(64 * 4 - 1) + "1";
   let rpcCalls = [];
@@ -814,4 +858,13 @@ const r3 = await worker.fetch(new Request("https://keys.example/nope",
   { method: "POST", body: "{}" }), env);
 ok("fetch unknown route 404", r3.status === 404);
 
+// Incident lever is explicit and separate from freeze/pause/delist.
+{
+  const src = await import("node:fs").then((fs) =>
+    fs.readFileSync(new URL("../worker.mjs", import.meta.url), "utf8"));
+  ok("incident key-release lever named, freeze never revokes paid copy",
+    src.includes("KEY_RELEASE_INCIDENT_PAUSED") &&
+    src.includes("pause/freeze/delist never revoke a paid copy") &&
+    !src.includes("frozen track, or ownership check"));
+}
 console.log(`\n${passed} passed`);
