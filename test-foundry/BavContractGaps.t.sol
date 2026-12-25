@@ -109,8 +109,8 @@ contract BavContractGapsTest {
         // pin + anchored buy: exact token, no prediction race
         vm.prank(artist); reg.pinForSale(1, 570_000);
         b = usdc.balanceOf(guest);
-        vm.prank(guest); reg.buyPinnedAndAnchor(1, 580_000, bytes32(uint256(4003)));
-        require(b - usdc.balanceOf(guest) == 580_000, "buy $0.57+$0.01 treasury; artist leg 0 when seller is artist (ruling pending)");
+        vm.prank(guest); reg.buyPinnedAndAnchor(1, 590_000, bytes32(uint256(4003)));
+        require(b - usdc.balanceOf(guest) == 590_000, "ruling1 buy 0.57+0.02 split 50/50 seller=artist");
         require(reg.canPlay(1, guest), "buyer plays immediately");
         vm.prank(guest); reg.sendCopy(1, fan);
         require(reg.canPlayReason(1, fan) == 4, "gift clears anchor");
