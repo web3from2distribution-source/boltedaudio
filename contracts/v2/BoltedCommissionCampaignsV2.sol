@@ -37,7 +37,7 @@ contract BoltedCommissionCampaignsV2 {
 
     error BadBps(); error Expired(); error NotJoined(); error NotPinnedSlot();
     error RateBelowFloor(); error ZeroAddr(); error NoInventory(); error BadExpiry();
-    error PriceBelowFloor(); error TrackMissing(); error NotSeller(); error CampaignMissing();
+    error PriceBelowFloor(); error TrackMissing(); error NotSeller(); error CampaignMissing(); error SelfDealing();
 
     constructor(address registry_) {
         if (registry_ == address(0) || registry_.code.length == 0) revert ZeroAddr();
@@ -107,6 +107,7 @@ contract BoltedCommissionCampaignsV2 {
         uint256 maxTotal, bytes32[] memory anchors) internal returns (uint256 total) {
         _requireLive(id);
         Campaign storage c = campaigns[id];
+        if (affiliate == msg.sender || affiliate == c.seller) revert SelfDealing(); // buyer=affiliate wash
         if (!slotPinned[id][affiliate]) revert NotPinnedSlot();
         uint256 floorBps = affiliateMinBps[id][affiliate];
         if (floorBps == 0) revert NotJoined();

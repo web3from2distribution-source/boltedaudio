@@ -137,3 +137,36 @@ interface IChargebackEscrow {
     function release(bytes32 orderId) external;
     function clawback(bytes32 orderId, uint256 amount, bytes32 reasonHash) external;
 }
+
+/// @notice WOTS proof-of-possession verifier (w=16, 67 chains, Keccak).
+/// Separate contract so RegistryV2 stays under EIP-170. Verifies the
+/// standing unlock signature recovers to the pkHash being anchored, for
+/// this registry/wallet/token/track/chain challenge. Same challenge the
+/// key server checks; no second WOTS message is ever signed.
+contract BavWotsVerifier {
+    function unlockChallenge(address registry, address wallet, uint256 tokenId, uint256 trackId)
+        public view returns (bytes32) {
+        return keccak256(abi.encodePacked("BAV-UNLOCK-v1", registry, wallet,
+            tokenId, trackId, block.chainid));
+    }
+    function verify(address registry, address wallet, uint256 tokenId, uint256 trackId,
+        bytes32 pkHash, bytes calldata sig) external view returns (bool) {
+        if (sig.length != 67 * 32) return false;
+        bytes32 digest = unlockChallenge(registry, wallet, tokenId, trackId);
+        uint256[67] memory d; uint256 checksum = 0;
+        for (uint256 i = 0; i < 32; i++) {
+            uint8 b = uint8(digest[i]);
+            d[2 * i] = b >> 4; d[2 * i + 1] = b & 0x0f;
+            checksum += 15 - (b >> 4) + 15 - (b & 0x0f);
+        }
+        d[64] = (checksum >> 8) & 0x0f; d[65] = (checksum >> 4) & 0x0f; d[66] = checksum & 0x0f;
+        bytes memory pk = new bytes(67 * 32);
+        for (uint256 j = 0; j < 67; j++) {
+            bytes32 v;
+            assembly { v := calldataload(add(sig.offset, mul(j, 32))) }
+            for (uint256 k = d[j]; k < 15; k++) v = keccak256(abi.encodePacked(v));
+            assembly { mstore(add(add(pk, 32), mul(j, 32)), v) }
+        }
+        return keccak256(pk) == pkHash;
+    }
+}

@@ -19,17 +19,21 @@ interface IERC20S {
 /// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
 /// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
 /// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
-/// option in any state. Refund is only of unused pre-commit prepay, or of
-/// prepaid time beyond a provider-exit export (D-STORAGE-REFUND).
+/// option in any state. Prepay vests linearly: earned part is claimable
+/// by owner/attestor, unearned part is withdrawable by payer any time
+/// (paidUntil shrinks to match) — committed money is never locked forever
+/// and never silently burned.
 contract BavStorageLedger is IStorageAttestor {
     enum State { None, Prepaid, Active, Grace, ExportOnly }
     struct Entry { address payer; uint256 bytesStored; uint256 balance;
         uint256 paidUntil; uint256 graceUntil; bytes32 manifestHash;
-        bool committed; State state; }
+        bool committed; State state;
+        uint256 vestingAmount; uint256 vestingStart; uint256 claimable; }
     struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
 
     IERC20S public immutable usdc;
     address public owner;
+    address public pendingOwner;
     address public attestor; // storage provider / scrubber signer role
     uint256 public pricePerByteYear; // USDC base units; D-STORAGE-PRICE
     uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
@@ -44,6 +48,10 @@ contract BavStorageLedger is IStorageAttestor {
     event StateChanged(bytes32 indexed contentHash, State state);
     event Attested(bytes32 indexed contentHash, address indexed attestor, uint256 bytesStored, bytes32 manifestHash);
     event AttestationChallenged(bytes32 indexed contentHash, address indexed challenger, bytes32 reasonHash);
+    event Withdrawn(bytes32 indexed contentHash, address indexed to, uint256 amount, uint256 paidUntil);
+    event EarnedClaimed(bytes32 indexed contentHash, address indexed to, uint256 amount);
+    event OwnerProposed(address indexed pendingOwner);
+    event OwnerAccepted(address indexed owner);
 
     error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
     error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
@@ -57,6 +65,28 @@ contract BavStorageLedger is IStorageAttestor {
         pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
     }
     function setAttestor(address a) external onlyOwner { attestor = a; }
+    function proposeOwner(address next) external onlyOwner {
+        if (next == address(0)) revert ZeroAddr(); pendingOwner = next; emit OwnerProposed(next); }
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert NotOwner();
+        owner = msg.sender; pendingOwner = address(0); emit OwnerAccepted(owner); }
+    function _settle(Entry storage e) internal {
+        if (e.vestingAmount == 0 || e.vestingStart == 0) return;
+        if (block.timestamp >= e.paidUntil) {
+            e.claimable += e.vestingAmount; e.vestingAmount = 0;
+        } else if (block.timestamp > e.vestingStart) {
+            uint256 earned = e.vestingAmount - e.vestingAmount
+                * (e.paidUntil - block.timestamp) / (e.paidUntil - e.vestingStart);
+            e.claimable += earned; e.vestingAmount -= earned;
+        }
+        e.vestingStart = block.timestamp;
+    }
+    function unearnedOf(bytes32 contentHash) external view returns (uint256) {
+        Entry storage e = entries[contentHash];
+        if (e.vestingAmount == 0 || block.timestamp >= e.paidUntil) return 0;
+        if (block.timestamp <= e.vestingStart) return e.vestingAmount;
+        return e.vestingAmount * (e.paidUntil - block.timestamp) / (e.paidUntil - e.vestingStart);
+    }
     function setPricing(uint256 p, uint256 g) external onlyOwner {
         if (p == 0 || g == 0) revert BadAmount(); pricePerByteYear = p; graceSeconds = g; }
 
@@ -72,8 +102,10 @@ contract BavStorageLedger is IStorageAttestor {
             if (e.payer != msg.sender) revert NotPayer(); // no stranger top-up refundable to payer
             if (e.bytesStored != bytesStored) revert BadAmount(); // one entry, one size truth
         }
+        _settle(e);
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
-        e.balance += amount;
+        e.balance += amount; e.vestingAmount += amount;
+        if (e.vestingStart == 0) e.vestingStart = block.timestamp;
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
         e.paidUntil = base + years_ * 365 days;
         e.graceUntil = e.paidUntil + graceSeconds;
@@ -108,9 +140,36 @@ contract BavStorageLedger is IStorageAttestor {
         if (e.payer != msg.sender) revert NotPayer();
         if (e.committed) revert AlreadyCommitted(); // committed prepay funds retention
         uint256 amount = e.balance; e.balance = 0; e.paidUntil = 0; e.graceUntil = 0;
+        e.vestingAmount = 0; e.vestingStart = 0; e.claimable = 0;
         e.state = State.None; e.payer = address(0); e.bytesStored = 0;
         if (amount > 0) require(usdc.transfer(msg.sender, amount), "USDC");
         emit Refunded(contentHash, msg.sender, amount);
+    }
+    /// @notice Withdraw unearned prepay (committed or not). Earned part
+    /// stays claimable; paidUntil/grace shrink proportionally. This is
+    /// the withdrawal path — no burn, no forever lock.
+    function withdrawUnearned(bytes32 contentHash, uint256 amount) external nonReentrant {
+        Entry storage e = entries[contentHash];
+        if (e.payer != msg.sender) revert NotPayer();
+        _settle(e);
+        if (amount == 0 || amount > e.vestingAmount) revert BadAmount();
+        uint256 remaining = e.vestingAmount - amount;
+        uint256 span = e.paidUntil > block.timestamp ? e.paidUntil - block.timestamp : 0;
+        e.paidUntil = remaining == 0 ? block.timestamp
+            : block.timestamp + span * remaining / e.vestingAmount;
+        e.graceUntil = e.paidUntil + graceSeconds;
+        e.vestingAmount = remaining; e.balance -= amount; e.vestingStart = block.timestamp;
+        if (e.committed) e.state = remaining == 0 ? State.Grace : State.Active;
+        require(usdc.transfer(msg.sender, amount), "USDC");
+        emit Withdrawn(contentHash, msg.sender, amount, e.paidUntil);
+    }
+    function claimEarned(bytes32 contentHash) external nonReentrant {
+        if (msg.sender != owner && msg.sender != attestor) revert NotAttestor();
+        Entry storage e = entries[contentHash]; _settle(e);
+        uint256 amount = e.claimable; if (amount == 0) revert BadAmount();
+        e.claimable = 0; e.balance -= amount;
+        require(usdc.transfer(msg.sender, amount), "USDC");
+        emit EarnedClaimed(contentHash, msg.sender, amount);
     }
     function attestStored(bytes32 contentHash, uint256 bytesStored, bytes32 manifestHash, uint256 asOf)
         external returns (bool) {
@@ -141,6 +200,7 @@ contract BavProfileIdentity {
     struct Profile { bytes32 nameHash; string avatarURI; bytes32 metadataHash;
         uint256 updatedAt; bool verified; }
     address public owner;
+    address public pendingOwner;
     address public verifier;
     mapping(address => Profile) public profiles;
     mapping(bytes32 => address) public nameHolder;
@@ -150,6 +210,11 @@ contract BavProfileIdentity {
     error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
     constructor() { owner = msg.sender; }
     function setVerifier(address v) external { if (msg.sender != owner) revert NotOwner(); verifier = v; }
+    function proposeOwner(address next) external {
+        if (msg.sender != owner) revert NotOwner(); pendingOwner = next; }
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner || pendingOwner == address(0)) revert NotOwner();
+        owner = msg.sender; pendingOwner = address(0); }
 
     function profileDigest(address who, bytes32 nameHash, bytes32 metadataHash, uint256 expiry)
         public view returns (bytes32) {
@@ -175,14 +240,18 @@ contract BavProfileIdentity {
         bytes32 old = profiles[msg.sender].nameHash;
         if (old != bytes32(0) && old != nameHash && nameHolder[old] == msg.sender) delete nameHolder[old];
         nameHolder[nameHash] = msg.sender;
-        bool wasVerified = profiles[msg.sender].verified;
-        profiles[msg.sender] = Profile(nameHash, avatarURI, metadataHash, block.timestamp, wasVerified);
+        // Verified badge is bound to the verified name+metadata: any
+        // rename or metadata change drops it until re-verified.
+        bool keepVerified = profiles[msg.sender].verified
+            && old == nameHash && profiles[msg.sender].metadataHash == metadataHash;
+        profiles[msg.sender] = Profile(nameHash, avatarURI, metadataHash, block.timestamp, keepVerified);
         emit ProfileSet(msg.sender, nameHash, metadataHash);
     }
     function releaseName() external {
         bytes32 old = profiles[msg.sender].nameHash;
         if (old != bytes32(0) && nameHolder[old] == msg.sender) delete nameHolder[old];
         profiles[msg.sender].nameHash = bytes32(0);
+        profiles[msg.sender].verified = false; // badge never survives release/rename
         emit NameReleased(msg.sender, old);
     }
     function setVerified(address who, bool verified) external {
