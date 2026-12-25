@@ -31,7 +31,7 @@ contract BavRestTest {
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000),450_000);
         camp=new BoltedCommissionCampaignsV2(address(reg));
         vm.prank(treasury); reg.setCommissionRouter(address(camp));
-        ledger=new BavStorageLedger(address(usdc),1,90 days);
+        ledger=new BavStorageLedger(address(usdc),20000,90 days);
         usdc.mint(artist,100_000_000); usdc.mint(fan,100_000_000);
         vm.prank(artist); usdc.approve(address(reg),type(uint256).max);
         vm.prank(fan); usdc.approve(address(reg),type(uint256).max);
