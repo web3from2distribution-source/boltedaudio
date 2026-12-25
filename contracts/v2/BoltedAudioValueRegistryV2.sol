@@ -182,7 +182,7 @@ contract BoltedAudioValueRegistryV2 {
         public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
         if (!_tracks[trackId].exists) revert TrackMissing();
         if (sender == address(0)) revert ZeroAddr();
-        artistAmt = fees.sendArtistFee; // no self-dealing waiver; artist-sender leg routes to treasury
+        (artistAmt, treasuryAmt) = _sendFees(); // no self-dealing waiver; artist-sender leg routes to treasury
         total = artistAmt + treasuryAmt;
     }
     function quoteBuyPinned(address buyer, uint256 tokenId)
@@ -600,7 +600,7 @@ contract BoltedAudioValueRegistryV2 {
         emit WotsRevoked(tokenId, old);
     }
     /// @notice Explicit play-gate reason. 0=OK 2=NO_PROFILE 3=NOT_OWNER
-    /// 4=PENDING_KEY 7=NO_TOKEN 8=REVOKED. Paid-playback remedy (Exodus
+    /// 4=PENDING_KEY 7=NO_TOKEN 8=REVOKED. Mr Redd ruling 2A collectible standard: paid owned play NEVER revoked (Exodus
     /// fix-first): pause/freeze/delist stop NEW commerce only; they never
     /// revoke an owned+anchored copy's playback, so no refund is owed for
     /// a right that was not taken. Codes 1/5/6 retired, never returned.
