@@ -11,13 +11,13 @@ contract BavExodusReconsideredTest {
     Vm4 vm = Vm4(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
     address artist=address(0xA1); address fan=address(0xF1);
-    address other=address(0xB2); address treasury=address(0x7); uint256 track;
+    address other=address(0xB2); address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
         reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         address[3] memory who=[artist,fan,other];
-        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
+        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
           "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
     }
@@ -41,7 +41,7 @@ contract BavExodusReconsideredTest {
         require(reg.keyStateOf(999)==0,"no token state none");
     }
     function testNoCreatorOrMasterkeyPlayBypass() public {
-        reg.setEntryGate(track);
+        vm.prank(treasury); reg.setEntryGate(track);
         require(reg.canEnter(artist),"creator entry bypass (Mr Redd sole bypass)");
         require(!reg.canPlay(1,artist),"creator no copy = no play bypass");
         vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(201)));
