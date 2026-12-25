@@ -14,7 +14,7 @@ contract BavExodusReconsideredTest {
     address other=address(0xB2); address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
+        reg=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         address[3] memory who=[artist,fan,other];
         for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);}
@@ -75,7 +75,7 @@ contract BavExodusReconsideredTest {
         require(a==57000000&&tot==58000000,"fan bulk100 exact");
     }
     function testTreasuryEqualsCreatorReceiptTruth() public {
-        BoltedAudioValueRegistryV2 r2=new BoltedAudioValueRegistryV2(address(usdc),artist,
+        BoltedAudioValueRegistryV2 r2=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         vm.prank(artist); r2.createAccount(); vm.prank(artist); usdc.approve(address(r2),type(uint256).max);
         vm.prank(artist); uint tr=r2.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
