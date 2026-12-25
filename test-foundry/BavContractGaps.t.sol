@@ -28,7 +28,7 @@ contract BavContractGapsTest {
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         camp = new BoltedCommissionCampaignsV2(address(reg));
         vm.prank(treasury); reg.setCommissionRouter(address(camp));
-        ledger = new BavStorageLedger(address(usdc), 1, 90 days);
+        ledger = new BavStorageLedger(address(usdc), 20000, 90 days);
         ident = new BavProfileIdentity();
         address[4] memory who = [artist, fan, guest, affiliate];
         for (uint256 i = 0; i < 4; i++) {
