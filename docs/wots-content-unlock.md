@@ -422,3 +422,7 @@ Pending, honestly:
    1,000 NFTs rather than editing out lines for unscanned tokens, and
    alignment cannot report aligned over the cap. Marketplace/storefront
    listings are likewise scan-capped in the beta app.
+
+## Uniform NFT key + one collection file (2026-12-24 rebuild)
+Every work copy is a key: NFT ownership + that token's standing WOTS anchor unlock it. Entry/masterkey copies use the same rule, no special pattern. Mint and anchored buy anchor atomically. Anchored gift/batch/campaign settlement can carry the recipient/buyer pattern in the same transaction when known; otherwise the recipient presses Sync once and the app auto-anchors behind the scenes.
+One `.bolt` key file per wallet holds the whole collection: one WOTS line per owned NFT. The app displays filename, file size, encrypted/plain state, wallet, last NFT lock used (token/track/action/time), and the full WOTS line list with anchored/mismatch/not-owned status. Sync updates that same file: adds lines for owned keys, removes lines no longer owned, sorts/dedupes, auto-anchors mismatches, and reprints/downloads the newest printing. Anchor patterns are automatic; manual key-file Sync remains the intentional ceremony.
