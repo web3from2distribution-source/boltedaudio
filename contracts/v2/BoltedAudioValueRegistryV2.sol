@@ -653,7 +653,8 @@ contract BoltedAudioValueRegistryV2 {
         uint256[] storage a = _anchoredByHolderTrack[who][entryTrackId];
         return a.length == 0 ? 0 : a[0];
     }
-    function hasEntryKey(address who) public view returns (bool) { return entryKeyToken(who) != 0; }
+    /// @notice Authoritative entry check agreeing with entryStatus/canEnter: CREATOR or entry-track creator bypass, or a profiled holder of ANY anchored gateway copy. entryKeyToken only names an entryTrack copy and may return 0 for other gateway holders and for bypasses; hasEntryKey is authoritative. 
+    function hasEntryKey(address who) public view returns (bool) { return who == CREATOR || (entryTrackId != 0 && who == entryCreator()) || (profiles[who] && anchoredGatewayCount[who] != 0); }
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
