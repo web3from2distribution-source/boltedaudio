@@ -32,7 +32,7 @@ function testCreatorExemptNoAccount() public {
 require(!reg.profiles(CREATOR),"creator has no account");
 require(reg.entryStatus(CREATOR)==1&&reg.hasEntryKey(CREATOR)&&reg.canEnter(CREATOR),"creator entry exempt, no profile needed");
 usdc.mint(CREATOR,1000000); vm.prank(CREATOR); usdc.approve(address(reg),type(uint256).max);
-vm.prank(CREATOR); reg.mintCopy(track,1,10000,bytes32(uint256(11))); uint id=1;
+vm.prank(CREATOR); reg.mintCopy(track,1,580000,bytes32(uint256(11))); uint id=1;
 require(reg.canPlay(id,CREATOR),"creator mint without account plays");
 }
 function testNonCreatorWithoutAccountReverts() public {
@@ -56,12 +56,12 @@ vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(31))); uint id=1;
 vm.prank(artist); reg.pinForSale(id,570000);
 uint bA=usdc.balanceOf(artist); uint bC=usdc.balanceOf(CREATOR); uint bG=usdc.balanceOf(guest);
 vm.prank(guest); reg.buyPinnedAndAnchor(id,590000,bytes32(uint256(32)));
-require(bG-usdc.balanceOf(guest)==590000,"buyer pays price+$0.02");
-require(usdc.balanceOf(artist)-bA==580000,"seller price + $0.01 artist leg");
+require(bG-usdc.balanceOf(guest)==580000,"buyer pays price+$0.01 treasury; artist leg 0 when seller is artist (ruling pending)");
+require(usdc.balanceOf(artist)-bA==570000,"seller price; artist leg 0 when seller is artist (ruling pending)");
 require(usdc.balanceOf(CREATOR)-bC==10000,"$0.01 treasury leg to CREATOR");
 }
 function testSettleSlotBuyFlatTwoCentPerTx() public {
-vm.prank(artist); uint cid=camp.createCampaign(track,570000,1000,block.timestamp+7 days);
+vm.prank(artist); reg.mintBulk(track,2,20000); vm.prank(artist); reg.pinForSale(1,570000); vm.prank(artist); reg.pinForSale(2,570000); vm.prank(artist); uint cid=camp.createCampaign(track,570000,1000,block.timestamp+7 days);
 uint bC=usdc.balanceOf(CREATOR); uint bF=usdc.balanceOf(fan);
 // qty 2 in ONE tx: gross 1140000 + flat $0.02 total fees (not per copy).
 vm.prank(fan); uint total=camp.buySlotDirect(cid,2,1160000);
