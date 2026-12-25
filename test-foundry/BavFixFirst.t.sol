@@ -69,7 +69,7 @@ contract BavFixFirstTest {
         vm.prank(next); reg.acceptOwnership();
         require(reg.owner()==next,"owner accepted");
         BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg));
-        vm.prank(next); vm.prank(treasury); reg.setCommissionRouter(address(camp2)); // proposes, not instant
+        vm.prank(next); reg.setCommissionRouter(address(camp2)); // proposes, not instant
         require(reg.commissionRouter()==address(camp),"router unchanged during timelock");
         vm.prank(next); vm.expectRevert(); reg.executeRouterRotation();
         vm.warp(block.timestamp+2 days);
