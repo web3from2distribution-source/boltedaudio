@@ -2,7 +2,24 @@ No files changed, compilation skipped
 
 Ran 1 test for test-foundry/BavExodusResiduals.t.sol:BavExodusResidualsTest
 [PASS] testEntryIndexPreGateMintAndTransitions() (gas: 25707886)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 7.44ms (5.97ms CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 13.34ms (8.30ms CPU time)
+
+Ran 1 test for test-foundry/BavExodusResiduals.t.sol:BavRouterRegistryCheckTest
+[PASS] testRouterMustBindThisRegistry() (gas: 13584373)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 1.05ms (954.55µs CPU time)
+
+Ran 3 tests for test-foundry/BavBatchCeiling.t.sol:BavBatchCeilingTest
+[PASS] testBulkAboveAppCapExecutesLocally() (gas: 20643274)
+[PASS] testMintCeilingBoundaryAndQuote() (gas: 126371)
+[PASS] testOperationalCapsStay100() (gas: 39182125)
+Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 15.48ms (14.29ms CPU time)
+
+Ran 4 tests for test-foundry/BavRereview.t.sol:BavRereviewTest
+[PASS] testBadgeAvatarVerifier() (gas: 463029)
+[PASS] testGovernanceExpiry() (gas: 1335576)
+[PASS] testPinPageAndPausedExit() (gas: 39149677)
+[PASS] testStorageEdges() (gas: 1033039)
+Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 12.52ms (11.70ms CPU time)
 
 Ran 11 tests for test-foundry/BavRest.t.sol:BavRestTest
 [PASS] testAnchorLifecycle() (gas: 3949869)
@@ -16,35 +33,22 @@ Ran 11 tests for test-foundry/BavRest.t.sol:BavRestTest
 [PASS] testSampleCodes() (gas: 215723)
 [PASS] testStorageNeverDelete() (gas: 829281)
 [PASS] testTrackTruth() (gas: 138363)
-Suite result: ok. 11 passed; 0 failed; 0 skipped; finished in 15.10ms (11.29ms CPU time)
-
-Ran 4 tests for test-foundry/BavRereview.t.sol:BavRereviewTest
-[PASS] testBadgeAvatarVerifier() (gas: 463029)
-[PASS] testGovernanceExpiry() (gas: 1334810)
-[PASS] testPinPageAndPausedExit() (gas: 39149677)
-[PASS] testStorageEdges() (gas: 1033039)
-Suite result: ok. 4 passed; 0 failed; 0 skipped; finished in 16.41ms (14.72ms CPU time)
-
-Ran 3 tests for test-foundry/BavBatchCeiling.t.sol:BavBatchCeilingTest
-[PASS] testBulkAboveAppCapExecutesLocally() (gas: 20643274)
-[PASS] testMintCeilingBoundaryAndQuote() (gas: 126371)
-[PASS] testOperationalCapsStay100() (gas: 39182125)
-Suite result: ok. 3 passed; 0 failed; 0 skipped; finished in 56.71ms (54.82ms CPU time)
+Suite result: ok. 11 passed; 0 failed; 0 skipped; finished in 53.74ms (53.01ms CPU time)
 
 Ran 8 tests for test-foundry/BavFixFirst.t.sol:BavFixFirstTest
 [PASS] testAnchorLocalProofOnly() (gas: 836308)
 [PASS] testBadgeRename() (gas: 419834)
-[PASS] testFuzzStorageVesting(uint256) (runs: 256, μ: 488757, ~: 497638)
-[PASS] testGovernance() (gas: 1363694)
+[PASS] testFuzzStorageVesting(uint256) (runs: 256, μ: 490078, ~: 497638)
+[PASS] testGovernance() (gas: 1364460)
 [PASS] testIndexesExact() (gas: 43426574)
 [PASS] testPaidPlaybackRemedy() (gas: 781336)
 [PASS] testSelfDealing() (gas: 3540616)
 [PASS] testStorageWithdrawClaim() (gas: 657587)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 66.13ms (65.22ms CPU time)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 177.44ms (176.22ms CPU time)
 
 Ran 1 test for test-foundry/BavE2EStaging.t.sol:BavE2EStagingTest
-[PASS] testE2EUploadRegisterMintPlaySamplePinBuyGiftSyncEntry() (gas: 14400286)
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.25ms (2.13ms CPU time)
+[PASS] testE2EUploadRegisterMintPlaySamplePinBuyGiftSyncEntry() (gas: 14427702)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.22ms (2.07ms CPU time)
 
 Ran 6 tests for test-foundry/BavExodusReconsidered.t.sol:BavExodusReconsideredTest
 [PASS] testCreatorEdgesMinPriceOtherCreatorQtyBounds() (gas: 492351)
@@ -52,24 +56,35 @@ Ran 6 tests for test-foundry/BavExodusReconsidered.t.sol:BavExodusReconsideredTe
 [PASS] testKeyStatesPendingRevokedAnchored() (gas: 1087192)
 [PASS] testNoCreatorOrMasterkeyPlayBypass() (gas: 665265)
 [PASS] testOtherWalletLineClaimRejected() (gas: 2522735)
-[PASS] testTreasuryEqualsCreatorReceiptTruth() (gas: 6214327)
-Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.19ms (1.70ms CPU time)
+[PASS] testTreasuryEqualsCreatorReceiptTruth() (gas: 6240950)
+Suite result: ok. 6 passed; 0 failed; 0 skipped; finished in 2.25ms (1.73ms CPU time)
+
+Ran 8 tests for test-foundry/BavUniformKey.t.sol:BavUniformKeyTest
+[PASS] testAnchorBatchDuplicatePkAtomic() (gas: 2230296)
+[PASS] testAnchoredBatchAndCollectionPage() (gas: 2840085)
+[PASS] testAnchoredCampaignDirectAndAffiliate() (gas: 4212495)
+[PASS] testAnchoredGiftImmediateKeyAndEntry() (gas: 698325)
+[PASS] testAnchoredMoveRejectsZeroDuplicateWrongLengthAtomically() (gas: 2987880)
+[PASS] testFuzzAnchoredGift(uint256) (runs: 256, μ: 614747, ~: 614750)
+[PASS] testFuzzCollectionPage(uint256) (runs: 256, μ: 11000293, ~: 10583300)
+[PASS] testPendingKeyExplicitAndSyncAnchorRecovery() (gas: 741448)
+Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 908.99ms (848.65ms CPU time)
 
 Ran 13 tests for test-foundry/BavContractGaps.t.sol:BavContractGapsTest
 [PASS] testAttestedBindingSingleUse() (gas: 444383)
 [PASS] testCampaignSettleSplits() (gas: 4169406)
 [PASS] testEntryGateMatrix() (gas: 3937560)
 [PASS] testFrozenDelistedExit() (gas: 3428296)
-[PASS] testFuzzBulkArtistNet(uint256) (runs: 256, μ: 10146551, ~: 9283575)
-[PASS] testFuzzPinFloor(uint256) (runs: 256, μ: 380283, ~: 380280)
-[PASS] testFuzzQuoteIdentity(uint256,uint256) (runs: 256, μ: 276509, ~: 276424)
+[PASS] testFuzzBulkArtistNet(uint256) (runs: 256, μ: 10081630, ~: 9182235)
+[PASS] testFuzzPinFloor(uint256) (runs: 256, μ: 380284, ~: 380292)
+[PASS] testFuzzQuoteIdentity(uint256,uint256) (runs: 256, μ: 276507, ~: 276424)
 [PASS] testFuzzQuoteReceiptTamper(uint256) (runs: 256, μ: 98718, ~: 98774)
 [PASS] testIdentityGuards() (gas: 357883)
 [PASS] testSelfDuplicateQuoteGuards() (gas: 2652109)
 [PASS] testStorageGuards() (gas: 1140599)
 [PASS] testTrack4MintPlaybackProof() (gas: 1809249)
 [PASS] testWotsRaceAndDuplicate() (gas: 1236973)
-Suite result: ok. 13 passed; 0 failed; 0 skipped; finished in 800.69ms (889.73ms CPU time)
+Suite result: ok. 13 passed; 0 failed; 0 skipped; finished in 990.62ms (1.09s CPU time)
 
 Ran 1 test for test-foundry/BavContractGaps.t.sol:BavInvariantTest
 [PASS]
@@ -92,17 +107,6 @@ BavInvariantTest invariants:
 | BavHandler | sendAnchored | 403   | 0       | 0        |
 ╰------------+--------------+-------+---------+----------╯
 
-Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.40s (2.40s CPU time)
+Suite result: ok. 1 passed; 0 failed; 0 skipped; finished in 2.51s (2.51s CPU time)
 
-Ran 8 tests for test-foundry/BavUniformKey.t.sol:BavUniformKeyTest
-[PASS] testAnchorBatchDuplicatePkAtomic() (gas: 2230296)
-[PASS] testAnchoredBatchAndCollectionPage() (gas: 2840085)
-[PASS] testAnchoredCampaignDirectAndAffiliate() (gas: 4212495)
-[PASS] testAnchoredGiftImmediateKeyAndEntry() (gas: 698325)
-[PASS] testAnchoredMoveRejectsZeroDuplicateWrongLengthAtomically() (gas: 2987880)
-[PASS] testFuzzAnchoredGift(uint256) (runs: 256, μ: 614747, ~: 614750)
-[PASS] testFuzzCollectionPage(uint256) (runs: 256, μ: 10933168, ~: 10583300)
-[PASS] testPendingKeyExplicitAndSyncAnchorRecovery() (gas: 741448)
-Suite result: ok. 8 passed; 0 failed; 0 skipped; finished in 2.43s (861.37ms CPU time)
-
-Ran 10 test suites in 2.45s (5.81s CPU time): 56 tests passed, 0 failed, 0 skipped (56 total tests)
+Ran 11 test suites in 2.51s (4.69s CPU time): 57 tests passed, 0 failed, 0 skipped (57 total tests)
