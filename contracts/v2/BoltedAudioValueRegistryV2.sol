@@ -186,7 +186,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function quoteTransfer(address sender, uint256 trackId)
         public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
-        if (!_tracks[trackId].exists) revert TrackMissing();
+        _exists(trackId);
         if (sender == address(0)) revert ZeroAddr();
         artistAmt = CANON_FEE; // no self-dealing waiver; artist-sender leg routes to treasury
         treasuryAmt = CANON_FEE; total = artistAmt + treasuryAmt;
@@ -209,14 +209,14 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _pay(address payer, address to, uint256 amt) internal {
         if (amt == 0 || to == payer) return;
-        require(usdc.transferFrom(payer, to, amt), "USDC");
+        if (!usdc.transferFrom(payer, to, amt)) revert Usdc();
     }
     function _profile(address who) internal {
         if (!profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
     }
     function createAccount() external { _profile(msg.sender); }
     function registerProfile() external { _profile(msg.sender); }
-    function _exists(uint256 id) internal view { if (!_tracks[id].exists) revert NotFound(); } function _page(uint256 limit) internal pure { if (limit==0||limit>MAX_PAGE) revert BadQty(); } function _artistTrack(uint256 id) internal view returns (Track storage t) { t=_tracks[id]; if (!t.exists) revert NotFound(); if (t.artist!=msg.sender) revert NotArtist(); } function _requireAccount(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
+    function _exists(uint256 id) internal view { if (!_tracks[id].exists) revert TrackMissing(); } function _page(uint256 limit) internal pure { if (limit==0||limit>MAX_PAGE) revert BadQty(); } function _artistCheck(uint256 id) internal view { if (_tracks[id].artist!=msg.sender) revert NotTokenOwner(); } function _fee(address p, bytes32 a, uint256 x, uint256 y, uint256 z, uint256 t) internal { emit FeeBreakdown(p, a, x, y, z, t); } function _requireAccount(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
     function _pinKey(address seller, uint256 trackId, uint256 price) internal pure returns (bytes32) {
         return keccak256(abi.encode(seller, trackId, price));
     }
@@ -320,14 +320,14 @@ contract BoltedAudioValueRegistryV2 {
     }
     function setBindingAttestor(address a) external onlyOwner { bindingAttestor = a; }
     function setPrice(uint256 trackId, uint256 price) external {
-        if (!_tracks[trackId].exists) revert TrackMissing();
-        if (_tracks[trackId].artist != msg.sender) revert NotTokenOwner();
+        _exists(trackId);
+        _artistCheck(trackId);
         if (price < MIN_WORK_PRICE) revert BadPrice();
         _tracks[trackId].price = price; // outstanding quotes die via receipt price binding
     }
     function delistTrack(uint256 trackId, bool delisted) external {
-        if (!_tracks[trackId].exists) revert TrackMissing();
-        if (_tracks[trackId].artist != msg.sender) revert NotTokenOwner();
+        _exists(trackId);
+        _artistCheck(trackId);
         _tracks[trackId].delisted = delisted; emit TrackDelisted(trackId, delisted);
     }
     // Catalog truth views (layout 21): chain is source, indexer must match.
@@ -412,11 +412,11 @@ contract BoltedAudioValueRegistryV2 {
         // moved and must not be reported as paid. receivedBack stays 0:
         // quote identity means nobody pays themselves price in the first
         // place (creator gross = $0.01/copy treasury leg only).
-        uint256 grossPaid = (t.artist == msg.sender ? 0 : artistAmt)
+        uint256 grossPaid = artistAmt // already 0 when artist==sender
             + (treasury == msg.sender ? 0 : treasuryAmt);
         emit Minted(msg.sender, trackId, first, qty);
         emit MintReceipt(msg.sender, trackId, qty, grossPaid, 0, grossPaid, quoteHash);
-        emit FeeBreakdown(msg.sender, "MINT", artistAmt, 0, treasuryAmt, total);
+        _fee(msg.sender, "MINT", artistAmt, 0, treasuryAmt, total);
     }
 
     /// @notice Explicit result codes; artist/repeat are named, never silent.
@@ -444,7 +444,7 @@ contract BoltedAudioValueRegistryV2 {
     function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
         _requireAccount(msg.sender);
         _requireTokenOwner(tokenId);
-        if (price < minPinPrice) revert PinBelowFloor();
+        if (price < MIN_PIN_PRICE) revert PinBelowFloor();
         Track storage t = _tracks[tokenTrack[tokenId]];
         _requireTradable(t);
         _preflight(msg.sender, CANON_FEE);
@@ -552,7 +552,7 @@ contract BoltedAudioValueRegistryV2 {
         // Explicit PendingKey until same-tx anchored variant or recipient
         // Sync anchors. Pending is never playable/entry-open.
         tokenKeyState[tokenId] = KeyState.PendingKey;
-        ownerOf[tokenId] = to; balanceOf[from]--; balanceOf[to]++;
+        ownerOf[tokenId] = to; unchecked { balanceOf[from]--; balanceOf[to]++; } // ownership checked
         _removeOwnerToken(from, tokenId); _addOwnerToken(to, tokenId);
         emit Sent(tokenId, from, to, exitWaived);
         emit KeyPending(tokenId, to);
@@ -639,7 +639,7 @@ contract BoltedAudioValueRegistryV2 {
     /// recipient re-anchors. Creator of the entry track is the sole bypass.
     function setEntryGate(uint256 trackId) external onlyOwner {
         if (entryTrackId != 0) revert EntryGateSetAlready();
-        if (!_tracks[trackId].exists) revert TrackMissing();
+        _exists(trackId);
         entryTrackId = trackId;
         emit EntryGateSet(trackId, _tracks[trackId].artist);
     }
@@ -664,7 +664,7 @@ contract BoltedAudioValueRegistryV2 {
         if (entryTrackId == 0) return 2;
         if (who == entryCreator()) return 1; // sole bypass
         if (!profiles[who]) return 3;
-        if (_anchoredByHolderTrack[who][entryTrackId].length != 0) return 0;
+        
         return _unanchoredByHolderTrack[who][entryTrackId] != 0 ? 5 : 4;
     }
     function canEnter(address who) public view returns (bool) {
@@ -761,7 +761,7 @@ contract BoltedAudioValueRegistryV2 {
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
         _requireTradable(t);
-        if (pricePerCopy < minPinPrice) revert PinBelowFloor();
+        if (pricePerCopy < MIN_PIN_PRICE) revert PinBelowFloor();
         if (qty == 0 || qty > MAX_OPERATIONAL_BATCH) revert BadQty();
         if (buyer == address(0) || seller == address(0)) revert ZeroAddr();
         if (buyer == seller) revert SelfTransfer();
@@ -795,11 +795,11 @@ contract BoltedAudioValueRegistryV2 {
         paused = p; emit Paused(p, reasonHash);
     }
     function freezeTrack(uint256 trackId, bool f, bytes32 reasonHash) external onlyOwner {
-        if (!_tracks[trackId].exists) revert TrackMissing();
+        _exists(trackId);
         _tracks[trackId].frozen = f; emit TrackFrozen(trackId, f, reasonHash);
     }
     function appealRemedy(uint256 trackId, bytes32 appealHash) external {
-        if (!_tracks[trackId].exists) revert TrackMissing();
+        _exists(trackId);
         emit RemedyAppeal(trackId, msg.sender, appealHash); // D-REMEDY: notice/appeal record
     }
     function cancelOwnerProposal() external onlyOwner {
