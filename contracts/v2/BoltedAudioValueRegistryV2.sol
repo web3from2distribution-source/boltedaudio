@@ -22,10 +22,6 @@ import "./BavRestLibs.sol";
 /// Decisions named D-* in docs/DECISIONS.md; defaults below are the package
 /// defaults, not owner-approved policy.
 
-interface IWotsVerifier {
-    function verify(address registry, address wallet, uint256 tokenId, uint256 trackId,
-        bytes32 pkHash, bytes calldata sig) external view returns (bool);
-}
 interface IERC20 {
     function transferFrom(address f, address t, uint256 a) external returns (bool);
     function transfer(address t, uint256 a) external returns (bool);
@@ -73,7 +69,8 @@ contract BoltedAudioValueRegistryV2 {
     uint256 public routerEta;
     uint256 public constant ROUTER_DELAY = 2 days;
     address public bindingAttestor;  // D-BINDING; 0 = unattested allowed, labelled
-    address public wotsVerifier; // set-once proof-of-possession verifier
+    uint256 public pendingOwnerEta;
+    uint256 public constant GOVERNANCE_WINDOW = 7 days;
     bool public paused;
     uint256 public entryTrackId; // 0 = gate dormant (app must label ungated)
     mapping(bytes32 => bool) public attestationUsed;
@@ -94,10 +91,16 @@ contract BoltedAudioValueRegistryV2 {
     mapping(uint256 => Pin) public pins;
     mapping(address => mapping(uint256 => bool)) public hasHeardSample;
     mapping(address => uint256) public balanceOf;
-    // Indexes: no view/settle scans O(total tokens). Collection/entry scan
-    // only the holder's list (bounded page); pinned/settle use pin bucket.
+    // Indexes: no view/settle scans O(total tokens) or O(holder tokens).
+    // Collection uses bounded pages; pinned/settle use pin bucket; entry
+    // views are O(1) via per-holder-per-track anchored set + unanchored
+    // count, maintained on mint/move/anchor/revoke for EVERY track (so
+    // copies minted before setEntryGate are already indexed).
     mapping(address => uint256[]) internal _ownerTokens;
     mapping(uint256 => uint256) internal _ownerIndex;
+    mapping(address => mapping(uint256 => uint256[])) internal _anchoredByHolderTrack;
+    mapping(uint256 => uint256) internal _anchoredIndex;
+    mapping(address => mapping(uint256 => uint256)) internal _unanchoredByHolderTrack;
     mapping(bytes32 => uint256[]) internal _pinBucket;
     mapping(uint256 => uint256) internal _pinIndex;
     mapping(address => uint256) public tracksCreatedDay; // day => count packed below
@@ -136,7 +139,7 @@ contract BoltedAudioValueRegistryV2 {
 
     error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
-    error Allowance(); error Balance(); error Reentrant(); error RouterSet();
+    error Allowance(); error Balance(); error Reentrant();
     error NotRouter(); error ZeroAddr(); error AnchorMismatch(); error FirstId();
     error PlainTransferBlocked(); error FeeScheduleMismatch(); error PinBelowFloor();
     error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
@@ -230,6 +233,27 @@ contract BoltedAudioValueRegistryV2 {
         uint256[] storage b = _ownerTokens[who]; uint256 i = _ownerIndex[tokenId];
         uint256 last = b[b.length - 1]; b[i] = last; _ownerIndex[last] = i; b.pop();
     }
+    function _indexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
+        _anchoredIndex[tokenId] = _anchoredByHolderTrack[who][trackId].length;
+        _anchoredByHolderTrack[who][trackId].push(tokenId);
+    }
+    function _unindexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
+        uint256[] storage b = _anchoredByHolderTrack[who][trackId];
+        uint256 i = _anchoredIndex[tokenId]; uint256 last = b[b.length - 1];
+        b[i] = last; _anchoredIndex[last] = i; b.pop(); // stale index overwritten on re-index
+    }
+    function _requireTokenOwner(uint256 tokenId) internal view {
+        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+    }
+    function _requireTradable(Track storage t) internal view {
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+    }
+    function _requireUnique(uint256[] calldata ids) internal pure {
+        for (uint256 i = 0; i < ids.length; i++)
+            for (uint256 j = i + 1; j < ids.length; j++)
+                if (ids[i] == ids[j]) revert DuplicateToken();
+    }
     /// @dev Artist fee leg: to artist normally; if payer IS artist, to
     /// treasury instead of waived/self-paid (self-dealing fix).
     function _payArtistLeg(address payer, address artist, uint256 amt) internal {
@@ -310,6 +334,18 @@ contract BoltedAudioValueRegistryV2 {
     function pinnedCount(address seller, uint256 trackId, uint256 price) public view returns (uint256) {
         return _pinBucket[_pinKey(seller, trackId, price)].length;
     }
+    /// Bounded pin-bucket page; never returns an unbounded array.
+    function pinnedPage(address seller, uint256 trackId, uint256 price,
+        uint256 cursor, uint256 limit) external view
+        returns (uint256[] memory ids, uint256 nextCursor) {
+        if (limit == 0 || limit > MAX_PAGE) revert BadQty();
+        uint256[] storage b = _pinBucket[_pinKey(seller, trackId, price)];
+        uint256 start = cursor > b.length ? b.length : cursor;
+        uint256 n = b.length - start; if (n > limit) n = limit;
+        ids = new uint256[](n);
+        for (uint256 i = 0; i < n; i++) ids[i] = b[start + i];
+        nextCursor = start + n;
+    }
     function ownerTokenCount(address who) external view returns (uint256) {
         return _ownerTokens[who].length;
     }
@@ -340,8 +376,7 @@ contract BoltedAudioValueRegistryV2 {
         bytes32[] memory hashes, bytes32 quoteHash) internal {
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
-        if (t.frozen) revert Frozen();
-        if (t.delisted) revert Delisted();
+        _requireTradable(t);
         if (hashes.length != qty) revert AnchorMismatch();
         if (expectedFirst != nextTokenId) revert FirstId();
         (uint256 artistAmt, uint256 treasuryAmt, uint256 total) = quoteMint(msg.sender, trackId, qty);
@@ -356,7 +391,7 @@ contract BoltedAudioValueRegistryV2 {
             ownerOf[id] = msg.sender; tokenTrack[id] = trackId;
             tokenWotsPkHash[id] = hashes[i]; anchorUsedBy[hashes[i]] = id;
             tokenKeyState[id] = KeyState.Anchored; balanceOf[msg.sender]++;
-            _addOwnerToken(msg.sender, id);
+            _addOwnerToken(msg.sender, id); _indexAnchored(msg.sender, trackId, id);
         }
         _pay(msg.sender, t.artist, artistAmt);
         _pay(msg.sender, treasury, treasuryAmt);
@@ -377,8 +412,7 @@ contract BoltedAudioValueRegistryV2 {
     function hearSample(uint256 trackId) external notPaused nonReentrant returns (uint8 code) {
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
-        if (t.frozen) revert Frozen();
-        if (t.delisted) revert Delisted();
+        _requireTradable(t);
         _profile(msg.sender);
         if (msg.sender == t.artist) { emit SampleResult(msg.sender, trackId, 1, 0); return 1; }
         if (hasHeardSample[msg.sender][trackId]) { emit SampleResult(msg.sender, trackId, 2, 0); return 2; }
@@ -396,11 +430,10 @@ contract BoltedAudioValueRegistryV2 {
 
     // ---- pin / buy (layout 24) ----
     function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
-        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        _requireTokenOwner(tokenId);
         if (price < minPinPrice) revert PinBelowFloor();
         Track storage t = _tracks[tokenTrack[tokenId]];
-        if (t.frozen) revert Frozen();
-        if (t.delisted) revert Delisted();
+        _requireTradable(t);
         _preflight(msg.sender, fees.pinFee);
         _removePin(tokenId); // re-pin replaces bucket entry, never duplicates
         pins[tokenId] = Pin(msg.sender, price, true); _addPin(tokenId);
@@ -425,8 +458,7 @@ contract BoltedAudioValueRegistryV2 {
     function _buyPinned(uint256 tokenId, uint256 maxTotal, bytes32 anchor) internal {
         Pin storage p = pins[tokenId]; if (!p.active) revert NotPinned();
         Track storage t = _tracks[tokenTrack[tokenId]];
-        if (t.frozen) revert Frozen();
-        if (t.delisted) revert Delisted();
+        _requireTradable(t);
         (uint256 a, uint256 s, uint256 tr, uint256 total) = quoteBuyPinned(msg.sender, tokenId);
         if (total > maxTotal) revert MaxTotal();
         _preflight(msg.sender, total);
@@ -477,16 +509,14 @@ contract BoltedAudioValueRegistryV2 {
     function _sendBatch(uint256[] calldata tokenIds, address to, bytes32[] memory anchors) internal {
         if (tokenIds.length == 0 || tokenIds.length > MAX_OPERATIONAL_BATCH || to == address(0)) revert BadQty();
         if (to == msg.sender) revert SelfTransfer();
-        for (uint256 i = 0; i < tokenIds.length; i++)
-            for (uint256 j = i + 1; j < tokenIds.length; j++)
-                if (tokenIds[i] == tokenIds[j]) revert DuplicateToken();
+        _requireUnique(tokenIds);
         uint256 trackId = tokenTrack[tokenIds[0]];
         Track storage t = _tracks[trackId];
         bool exitWaived = paused || t.frozen || t.delisted;
         (uint256 a, uint256 tr, uint256 total) = exitWaived ? (0, 0, 0) : quoteTransfer(msg.sender, trackId);
         _preflight(msg.sender, total);
         for (uint256 i = 0; i < tokenIds.length; i++) {
-            if (ownerOf[tokenIds[i]] != msg.sender) revert NotTokenOwner();
+            _requireTokenOwner(tokenIds[i]);
             if (tokenTrack[tokenIds[i]] != trackId) revert BadQty();
             _removePin(tokenIds[i]); _move(tokenIds[i], msg.sender, to, exitWaived);
             if (anchors.length != 0) _anchor(tokenIds[i], anchors[i]);
@@ -497,7 +527,12 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _move(uint256 tokenId, address from, address to, bool exitWaived) internal {
         bytes32 old = tokenWotsPkHash[tokenId];
-        if (old != bytes32(0)) { delete anchorUsedBy[old]; tokenWotsPkHash[tokenId] = bytes32(0); }
+        uint256 trackId = tokenTrack[tokenId];
+        if (old != bytes32(0)) {
+            delete anchorUsedBy[old]; tokenWotsPkHash[tokenId] = bytes32(0);
+            _unindexAnchored(from, trackId, tokenId);
+        } else _unanchoredByHolderTrack[from][trackId]--;
+        _unanchoredByHolderTrack[to][trackId]++;
         // Explicit PendingKey until same-tx anchored variant or recipient
         // Sync anchors. Pending is never playable/entry-open.
         tokenKeyState[tokenId] = KeyState.PendingKey;
@@ -515,40 +550,34 @@ contract BoltedAudioValueRegistryV2 {
         if (usedBy != 0 && usedBy != tokenId) revert DuplicateWotsLine();
         bytes32 old = tokenWotsPkHash[tokenId];
         if (old != bytes32(0) && old != pkHash) delete anchorUsedBy[old];
+        if (old == bytes32(0)) {
+            address who = ownerOf[tokenId]; uint256 trackId = tokenTrack[tokenId];
+            _unanchoredByHolderTrack[who][trackId]--;
+            _indexAnchored(who, trackId, tokenId);
+        }
         tokenWotsPkHash[tokenId] = pkHash; anchorUsedBy[pkHash] = tokenId;
         tokenKeyState[tokenId] = KeyState.Anchored;
         emit WotsAnchored(tokenId, pkHash);
     }
     function anchorTokenWots(uint256 tokenId, bytes32 pkHash) external {
-        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        _requireTokenOwner(tokenId);
         _anchor(tokenId, pkHash); // allowed while paused: recovery is an exit right
     }
-    function setWotsVerifier(address v) external onlyOwner {
-        if (wotsVerifier != address(0)) revert RouterSet();
-        if (v == address(0) || v.code.length == 0) revert ZeroAddr();
-        wotsVerifier = v;
-    }
-    /// @notice Anchor with on-chain WOTS proof of possession: the standing
-    /// unlock signature must recover to pkHash for this exact token.
-    /// App also proof-checks locally before any anchor (basic path); this
-    /// is the contract-enforced path. Wrong-pattern anchoring only ever
-    /// self-locks (owner can re-anchor/revoke); it cannot steal playback,
-    /// which always needs the real line + wallet signature at key release.
-    function anchorTokenWotsWithProof(uint256 tokenId, bytes32 pkHash, bytes calldata sig) external {
-        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
-        if (wotsVerifier == address(0) || !IWotsVerifier(wotsVerifier).verify(
-            address(this), msg.sender, tokenId, tokenTrack[tokenId], pkHash, sig))
-            revert BadWotsLine();
-        _anchor(tokenId, pkHash);
-    }
+    /// Anchor proof-of-possession is LOCAL ONLY (Exodus re-review item 8):
+    /// the app verifies the loaded line recovers to pkHash for the exact
+    /// registry/wallet/token/track/chain unlock challenge before calling
+    /// anchorTokenWots/anchorBatch. The standing WOTS signature itself is
+    /// NEVER sent on-chain: public calldata would publish the unlock line
+    /// and any second-digest use would weaken the one-time pattern. Plain
+    /// anchoring is owner-only; a wrong pkHash can only self-lock that
+    /// copy (re-anchor/revoke heals it) and cannot steal playback, which
+    /// still needs the real line + fresh wallet signature at key release.
     function anchorBatch(uint256[] calldata tokenIds, bytes32[] calldata pkHashes) external {
         if (tokenIds.length == 0 || tokenIds.length > MAX_OPERATIONAL_BATCH || tokenIds.length != pkHashes.length)
             revert BadQty();
-        for (uint256 i = 0; i < tokenIds.length; i++)
-            for (uint256 j = i + 1; j < tokenIds.length; j++)
-                if (tokenIds[i] == tokenIds[j]) revert DuplicateToken();
+        _requireUnique(tokenIds);
         for (uint256 i = 0; i < tokenIds.length; i++) {
-            if (ownerOf[tokenIds[i]] != msg.sender) revert NotTokenOwner();
+            _requireTokenOwner(tokenIds[i]);
             _anchor(tokenIds[i], pkHashes[i]);
         }
     }
@@ -557,10 +586,12 @@ contract BoltedAudioValueRegistryV2 {
     /// set + reprint (app design docs/KEYFILE_RECOVERY.md). Old line then
     /// fails canPlay/key-release because the anchor no longer matches.
     function revokeAnchor(uint256 tokenId) external {
-        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        _requireTokenOwner(tokenId);
         bytes32 old = tokenWotsPkHash[tokenId];
         if (old == bytes32(0)) revert BadWotsLine();
         delete anchorUsedBy[old]; tokenWotsPkHash[tokenId] = bytes32(0);
+        _unindexAnchored(msg.sender, tokenTrack[tokenId], tokenId);
+        _unanchoredByHolderTrack[msg.sender][tokenTrack[tokenId]]++;
         tokenKeyState[tokenId] = KeyState.Revoked;
         emit WotsRevoked(tokenId, old);
     }
@@ -599,34 +630,23 @@ contract BoltedAudioValueRegistryV2 {
     function entryCreator() public view returns (address) {
         return entryTrackId == 0 ? address(0) : _tracks[entryTrackId].artist;
     }
-    /// @notice First anchored entry token held by `who`, else 0.
+    /// @notice Representative anchored entry token held by `who`, else 0.
+    /// O(1): reads the maintained anchored set, never scans holder tokens.
     function entryKeyToken(address who) public view returns (uint256) {
         if (entryTrackId == 0) return 0;
-        uint256[] storage mine = _ownerTokens[who];
-        for (uint256 i = 0; i < mine.length; i++) {
-            uint256 id = mine[i];
-            if (tokenTrack[id] == entryTrackId && tokenWotsPkHash[id] != bytes32(0)) return id;
-        }
-        return 0;
+        uint256[] storage a = _anchoredByHolderTrack[who][entryTrackId];
+        return a.length == 0 ? 0 : a[0];
     }
     function hasEntryKey(address who) public view returns (bool) { return entryKeyToken(who) != 0; }
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
-    /// a paid entry key (same remedy as canPlay); codes 6/7 retired.
+    /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
     function entryStatus(address who) public view returns (uint8) {
         if (entryTrackId == 0) return 2;
         if (who == entryCreator()) return 1; // sole bypass
         if (!profiles[who]) return 3;
-        bool holdsUnanchored = false;
-        uint256[] storage mine = _ownerTokens[who];
-        for (uint256 i = 0; i < mine.length; i++) {
-            uint256 id = mine[i];
-            if (tokenTrack[id] == entryTrackId) {
-                if (tokenWotsPkHash[id] != bytes32(0)) return 0;
-                holdsUnanchored = true;
-            }
-        }
-        return holdsUnanchored ? 5 : 4;
+        if (_anchoredByHolderTrack[who][entryTrackId].length != 0) return 0;
+        return _unanchoredByHolderTrack[who][entryTrackId] != 0 ? 5 : 4;
     }
     function canEnter(address who) public view returns (bool) {
         uint8 st = entryStatus(who);
@@ -677,20 +697,26 @@ contract BoltedAudioValueRegistryV2 {
         emit RouterProposed(router, routerEta);
     }
     function executeRouterRotation() external onlyOwner {
-        if (pendingRouter == address(0) || block.timestamp < routerEta) revert Timelock();
+        if (pendingRouter == address(0) || block.timestamp < routerEta
+            || block.timestamp > routerEta + GOVERNANCE_WINDOW) revert Timelock();
         commissionRouter = pendingRouter; pendingRouter = address(0); routerEta = 0;
         emit CommissionRouterSet(commissionRouter);
     }
     function cancelRouterRotation() external onlyOwner {
         pendingRouter = address(0); routerEta = 0;
     }
+    /// Old router keeps settling during ROUTER_DELAY (named behaviour);
+    /// proposal expires GOVERNANCE_WINDOW after eta if not executed.
     function proposeOwner(address next) external onlyOwner {
         if (next == address(0)) revert ZeroAddr();
-        pendingOwner = next; emit OwnerProposed(next);
+        pendingOwner = next; pendingOwnerEta = block.timestamp + GOVERNANCE_WINDOW;
+        emit OwnerProposed(next);
     }
     function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); emit OwnerAccepted(owner);
+        if (msg.sender != pendingOwner || block.timestamp > pendingOwnerEta)
+            revert NotOwner();
+        owner = msg.sender; pendingOwner = address(0); pendingOwnerEta = 0;
+        emit OwnerAccepted(owner);
     }
     function settleSlotBuy(address buyer, address seller, uint256 trackId, uint256 qty,
         uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal)
@@ -714,8 +740,7 @@ contract BoltedAudioValueRegistryV2 {
         if (paused) revert PausedErr();
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
-        if (t.frozen) revert Frozen();
-        if (t.delisted) revert Delisted();
+        _requireTradable(t);
         if (pricePerCopy < minPinPrice) revert PinBelowFloor();
         if (qty == 0 || qty > MAX_OPERATIONAL_BATCH) revert BadQty();
         if (buyer == address(0) || seller == address(0)) revert ZeroAddr();
@@ -757,5 +782,10 @@ contract BoltedAudioValueRegistryV2 {
         if (!_tracks[trackId].exists) revert TrackMissing();
         emit RemedyAppeal(trackId, msg.sender, appealHash); // D-REMEDY: notice/appeal record
     }
+    function cancelOwnerProposal() external onlyOwner {
+        pendingOwner = address(0); pendingOwnerEta = 0;
+    }
+    /// Renounce is deliberately impossible: governance must transfer to a
+    /// named successor (multisig recommended), never vanish.
     function renounceOwnership() external pure { revert NotOwner(); }
 }

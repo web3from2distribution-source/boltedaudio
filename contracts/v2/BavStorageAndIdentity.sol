@@ -202,6 +202,7 @@ contract BavProfileIdentity {
     address public owner;
     address public pendingOwner;
     address public verifier;
+    address public pendingVerifier;
     mapping(address => Profile) public profiles;
     mapping(bytes32 => address) public nameHolder;
     event ProfileSet(address indexed who, bytes32 indexed nameHash, bytes32 metadataHash);
@@ -209,7 +210,17 @@ contract BavProfileIdentity {
     event VerifiedSet(address indexed who, bool verified);
     error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
     constructor() { owner = msg.sender; }
-    function setVerifier(address v) external { if (msg.sender != owner) revert NotOwner(); verifier = v; }
+    /// Verifier rotation is two-step: proposed verifier must accept, so a
+    /// fat-fingered or dead verifier address never silently takes the role.
+    function setVerifier(address v) external {
+        if (msg.sender != owner || v == address(0)) revert NotOwner();
+        if (verifier == address(0)) { verifier = v; return; }
+        pendingVerifier = v;
+    }
+    function acceptVerifier() external {
+        if (msg.sender != pendingVerifier || pendingVerifier == address(0)) revert NotOwner();
+        verifier = msg.sender; pendingVerifier = address(0);
+    }
     function proposeOwner(address next) external {
         if (msg.sender != owner) revert NotOwner(); pendingOwner = next; }
     function acceptOwnership() external {
@@ -241,9 +252,10 @@ contract BavProfileIdentity {
         if (old != bytes32(0) && old != nameHash && nameHolder[old] == msg.sender) delete nameHolder[old];
         nameHolder[nameHash] = msg.sender;
         // Verified badge is bound to the verified name+metadata: any
-        // rename or metadata change drops it until re-verified.
+        // rename, metadata, or avatar change drops it until re-verified.
         bool keepVerified = profiles[msg.sender].verified
-            && old == nameHash && profiles[msg.sender].metadataHash == metadataHash;
+            && old == nameHash && profiles[msg.sender].metadataHash == metadataHash
+            && keccak256(bytes(profiles[msg.sender].avatarURI)) == keccak256(bytes(avatarURI));
         profiles[msg.sender] = Profile(nameHash, avatarURI, metadataHash, block.timestamp, keepVerified);
         emit ProfileSet(msg.sender, nameHash, metadataHash);
     }
