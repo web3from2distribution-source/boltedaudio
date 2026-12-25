@@ -183,7 +183,7 @@ contract BoltedAudioValueRegistryV2 {
         if (!_tracks[trackId].exists) revert TrackMissing();
         if (sender == address(0)) revert ZeroAddr();
         artistAmt = fees.sendArtistFee; // no self-dealing waiver; artist-sender leg routes to treasury
-        treasuryAmt = fees.sendTreasuryFee; total = artistAmt + treasuryAmt;
+        total = artistAmt + treasuryAmt;
     }
     function quoteBuyPinned(address buyer, uint256 tokenId)
         public view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
@@ -191,8 +191,8 @@ contract BoltedAudioValueRegistryV2 {
         if (buyer == address(0)) revert ZeroAddr();
         if (buyer == p.seller) revert SelfTransfer();
         Track storage t = _tracks[tokenTrack[tokenId]];
-        artistAmt = p.seller == t.artist ? 0 : fees.sendArtistFee; // buyer=artist leg routes to treasury, not waived
-        sellerAmt = p.price; treasuryAmt = fees.sendTreasuryFee;
+        (artistAmt, treasuryAmt) = _sendFees(); // buyer=artist leg routes to treasury, not waived
+        sellerAmt = p.price;
         total = artistAmt + sellerAmt + treasuryAmt;
     }
 
@@ -258,7 +258,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     /// @dev Artist fee leg: to artist normally; if payer IS artist, to
     /// treasury instead of waived/self-paid (self-dealing fix).
-    function _payArtistLeg(address payer, address artist, uint256 amt) internal {
+    /* Mr Redd ruling 1: ONE flat send fee every path (buyPinned/transfer/settle), seller==artist included: payer pays $0.02 at defaults, split 50/50 artist/treasury; no waiver branch. _payArtistLeg only reroutes artist leg to treasury when payer IS artist. */ function _sendFees() internal view returns (uint256, uint256) { return (fees.sendArtistFee, fees.sendTreasuryFee); } function _payArtistLeg(address payer, address artist, uint256 amt) internal {
         _pay(payer, payer == artist ? treasury : artist, amt);
     }
 
@@ -410,7 +410,7 @@ contract BoltedAudioValueRegistryV2 {
         emit FeeBreakdown(msg.sender, "MINT", artistAmt, 0, treasuryAmt, total);
     }
 
-    /// @notice Explicit result codes; artist/repeat are named, never silent.
+    /// @notice Sample (not paid play): ruling 2A — sample CAN stop on pause/freeze/delist.
     function hearSample(uint256 trackId) external notPaused nonReentrant returns (uint8 code) {
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
@@ -741,8 +741,8 @@ contract BoltedAudioValueRegistryV2 {
         if (commissionBps > 5_000) revert BadBps();
         if (commissionBps > 0 && (affiliate == address(0) || affiliate == seller
             || affiliate == buyer || affiliate == t.artist)) revert SelfDealing();
-        uint256 artistAmt = fees.sendArtistFee; // flat $0.01 artist leg per slot-buy tx regardless of seller/qty; buyer==artist routes to treasury via _payArtistLeg
-        uint256 treasuryAmt = fees.sendTreasuryFee;
+        (uint256 artistAmt, uint256 treasuryAmt) = _sendFees(); // flat $0.01 artist leg per slot-buy tx regardless of seller/qty; buyer==artist routes to treasury via _payArtistLeg
+        // treasury leg from _sendFees (Mr Redd ruling 1)
         uint256 gross = pricePerCopy * qty;
         uint256 commission = (gross * commissionBps) / 10_000;
         uint256 sellerAmt = gross - commission;
