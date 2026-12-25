@@ -50,7 +50,7 @@ Contracts, in order, Polygon mainnet, deployer = owner wallet:
 3. `registry.setCommissionRouter(campaignsV2)` (initial set; later rotation timelocked 2 days). Owner should be multisig; two-step owner transfer.
 4. Optional, separate word: `BavStorageLedger(usdc, pricePerByteYear,
    graceSeconds)` + `BavProfileIdentity()` — storage price must encode
-   first-GB-free + $0.05/GB/month policy off-chain; ledger alone does not.
+   Mr Redd ruling4 simulation arg: `BavStorageLedger(usdc, 9, 7776000)` — pricePerByteYear=9 scaled by PRICE_SCALE=20000, exact $0.45/GB/year (1,000,000,000 bytes -> 450,000 micro-USDC; 10MB -> 4,500). Upfront wallet prepay per entry; each prepay/top-up is a continuous vesting addition. Ledger has NO top-up mandate: mandate requirement = wallet-level bounded cap + expiry + revocable (session-key/allowance), never unlimited approve, no custody; until that exists top-up is payer-initiated prepay only.
 5. Register workpiece + MP4, mint deck, `setEntryGate`, pin first copies.
 App/server flip, same release:
 - `app/index.html`: `CONTRACT_ADDRESS`=V2, `REGISTRY_V2=true`, campaigns
