@@ -25,7 +25,6 @@ contract BoltedCommissionCampaignsV2 {
     mapping(uint256 => Campaign) public campaigns;
     mapping(uint256 => mapping(address => uint256)) public affiliateMinBps; // minBps+1
     mapping(uint256 => mapping(address => bool)) public slotPinned;
-    mapping(uint256 => uint256) public maxJoinedMinBps;
 
     event CampaignCreated(uint256 indexed id, address indexed seller, uint256 trackId,
         uint256 pricePerCopy, uint256 bps, uint256 expiry, uint256 pinnedInventory);
@@ -33,9 +32,10 @@ contract BoltedCommissionCampaignsV2 {
     event RateSet(uint256 indexed id, uint256 bps);
     event AffiliateJoined(uint256 indexed id, address indexed affiliate, uint256 minBps);
     event SlotPinned(uint256 indexed id, address indexed affiliate);
+    event SlotUnpinned(uint256 indexed id, address indexed affiliate);
     event SlotBought(uint256 indexed id, address indexed buyer, address indexed affiliate, uint256 qty, uint256 total);
 
-    error BadBps(); error Expired(); error NotJoined(); error NotPinnedSlot();
+    error BadBps(); error BadQty(); error Expired(); error NotJoined(); error NotPinnedSlot();
     error RateBelowFloor(); error ZeroAddr(); error NoInventory(); error BadExpiry();
     error PriceBelowFloor(); error TrackMissing(); error NotSeller(); error CampaignMissing(); error SelfDealing();
 
@@ -51,6 +51,10 @@ contract BoltedCommissionCampaignsV2 {
     }
     function _requireLive(uint256 id) internal view {
         if (!isLive(id)) revert Expired();
+    }
+    function _requireLiveQty(uint256 id, uint256 qty) internal view {
+        _requireLive(id);
+        if (qty == 0) revert BadQty();
     }
     function createCampaign(uint256 trackId, uint256 pricePerCopy, uint256 bps, uint256 expiry)
         external returns (uint256 id) {
@@ -74,7 +78,6 @@ contract BoltedCommissionCampaignsV2 {
         if (c.seller == address(0)) revert CampaignMissing();
         if (c.seller != msg.sender) revert NotSeller();
         if (bps > MAX_BPS) revert BadBps();
-        if (bps < maxJoinedMinBps[id]) revert RateBelowFloor(); // no cut under joined floors
         c.bps = bps; emit RateSet(id, bps);
     }
     function joinCampaign(uint256 id, uint256 minBps) external {
@@ -83,7 +86,6 @@ contract BoltedCommissionCampaignsV2 {
         _requireLive(id);
         if (minBps > MAX_BPS) revert BadBps();
         affiliateMinBps[id][msg.sender] = minBps + 1;
-        if (minBps > maxJoinedMinBps[id]) maxJoinedMinBps[id] = minBps;
         emit AffiliateJoined(id, msg.sender, minBps);
     }
     function pinSlot(uint256 id) external {
@@ -91,7 +93,9 @@ contract BoltedCommissionCampaignsV2 {
         if (affiliateMinBps[id][msg.sender] == 0) revert NotJoined();
         slotPinned[id][msg.sender] = true; emit SlotPinned(id, msg.sender);
     }
-    function unpinSlot(uint256 id) external { slotPinned[id][msg.sender] = false; } // exit always
+    function unpinSlot(uint256 id) external { // exit always, ungated
+        if (slotPinned[id][msg.sender]) { slotPinned[id][msg.sender] = false; emit SlotUnpinned(id, msg.sender); }
+    }
 
     function buySlotViaAffiliateProfile(uint256 id, address affiliate, uint256 qty, uint256 maxTotal)
         external returns (uint256 total) {
@@ -105,7 +109,8 @@ contract BoltedCommissionCampaignsV2 {
     }
     function _buySlotViaAffiliateProfile(uint256 id, address affiliate, uint256 qty,
         uint256 maxTotal, bytes32[] memory anchors) internal returns (uint256 total) {
-        _requireLive(id);
+        _requireLiveQty(id, qty);
+        if (affiliate == address(0)) revert ZeroAddr();
         Campaign storage c = campaigns[id];
         if (affiliate == msg.sender || affiliate == c.seller) revert SelfDealing(); // buyer=affiliate wash
         if (!slotPinned[id][affiliate]) revert NotPinnedSlot();
@@ -128,7 +133,7 @@ contract BoltedCommissionCampaignsV2 {
     }
     function _buySlotDirect(uint256 id, uint256 qty, uint256 maxTotal,
         bytes32[] memory anchors) internal returns (uint256 total) {
-        _requireLive(id); // unified: direct path now honours expiry too
+        _requireLiveQty(id, qty); // unified: direct path honours expiry too
         Campaign storage c = campaigns[id];
         total = anchors.length == 0
             ? registry.settleSlotBuy(msg.sender, c.seller, c.trackId, qty,
