@@ -77,12 +77,12 @@ contract BavExodusReconsideredTest {
     function testTreasuryEqualsCreatorReceiptTruth() public {
         BoltedAudioValueRegistryV2 r2=new BoltedAudioValueRegistryV2(address(usdc),artist,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        vm.prank(artist); usdc.approve(address(r2),type(uint256).max);
+        vm.prank(artist); r2.createAccount(); vm.prank(artist); usdc.approve(address(r2),type(uint256).max);
         vm.prank(artist); uint tr=r2.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
           "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
-        uint before=usdc.balanceOf(artist);
+        uint before=usdc.balanceOf(artist); uint tBefore=usdc.balanceOf(treasury); require(r2.owner()==treasury&&r2.treasury()==treasury,"owner/treasury pinned CREATOR, artist arg ignored");
         vm.prank(artist); r2.mintCopy(tr,1,10000,bytes32(uint256(401)));
-        require(usdc.balanceOf(artist)==before,"treasury==creator: no leg moved, none reported paid");
+        require(usdc.balanceOf(artist)==before-10000&&usdc.balanceOf(treasury)==tBefore+10000,"creator mint $0.01 to pinned CREATOR treasury");
         require(r2.canPlay(1,artist),"copy anchored playable");
     }
     function testExact57BalanceDeltas() public {
