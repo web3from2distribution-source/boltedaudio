@@ -78,7 +78,7 @@ contract BoltedAudioValueRegistryV2 {
     uint256 public nextTokenId = 1;
     uint256 public nextTrackId = 1;
 
-    mapping(address => bool) public profiles; mapping(uint256 => bool) public isGatewayTrack; mapping(address => uint256) public anchoredGatewayCount;
+    mapping(address => bool) public profiles; mapping(address => uint256) public anchoredGatewayCount;
     mapping(uint256 => Track) internal _tracks;
     mapping(uint256 => address) public ownerOf;
     mapping(uint256 => uint256) public tokenTrack;
@@ -236,12 +236,12 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _indexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         _anchoredIndex[tokenId] = _anchoredByHolderTrack[who][trackId].length;
-        _anchoredByHolderTrack[who][trackId].push(tokenId); if (isGatewayTrack[trackId]) anchoredGatewayCount[who]++;
+        _anchoredByHolderTrack[who][trackId].push(tokenId); anchoredGatewayCount[who]++;
     }
     function _unindexAnchored(address who, uint256 trackId, uint256 tokenId) internal {
         uint256[] storage b = _anchoredByHolderTrack[who][trackId];
         uint256 i = _anchoredIndex[tokenId]; uint256 last = b[b.length - 1];
-        b[i] = last; _anchoredIndex[last] = i; b.pop(); if (isGatewayTrack[trackId]) anchoredGatewayCount[who]--; // stale index overwritten on re-index
+        b[i] = last; _anchoredIndex[last] = i; b.pop(); anchoredGatewayCount[who]--; // stale index overwritten on re-index
     }
     function _requireTokenOwner(uint256 tokenId) internal view {
         if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
@@ -307,7 +307,7 @@ contract BoltedAudioValueRegistryV2 {
         bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
         _tracks[id] = Track(msg.sender, price, contentHash, mediaType, mediaURI, sampleURI,
             coverURI, bh, attested, false, false, true);
-        isGatewayTrack[id] = true; emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
+        emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
     }
     function setBindingAttestor(address a) external onlyOwner { bindingAttestor = a; }
     function setPrice(uint256 trackId, uint256 price) external {
@@ -322,7 +322,7 @@ contract BoltedAudioValueRegistryV2 {
         _tracks[trackId].delisted = delisted; emit TrackDelisted(trackId, delisted);
     }
     // Catalog truth views (layout 21): chain is source, indexer must match.
-    function trackCount() external view returns (uint256) { return nextTrackId - 1; }
+    function trackCount() external view returns (uint256) { return nextTrackId - 1; } function isGatewayTrack(uint256 id) public view returns (bool) { return id != 0 && id < nextTrackId; }
     function getTrack(uint256 id) external view returns (address artist, uint256 price,
         bytes32 contentHash, MediaType mediaType, string memory mediaURI, string memory sampleURI,
         string memory coverURI, bytes32 bindingHash, bool attested, bool frozen, bool delisted, bool exists) {
