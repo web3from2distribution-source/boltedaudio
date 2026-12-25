@@ -16,7 +16,7 @@ contract BavFixFirstTest {
     address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */; address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
+        reg=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
@@ -47,7 +47,7 @@ contract BavFixFirstTest {
     function testStorageWithdrawClaim() public {
         bytes32 ch=bytes32(uint256(777));
         vm.prank(artist); ledger.prepay(ch,1000,1); // 1000 base units, 1y
-        ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
+        vm.prank(treasury); ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         vm.warp(block.timestamp+182 days);
         uint256 un=ledger.unearnedOf(ch);
         require(un>490&&un<510,"half unearned");
@@ -62,19 +62,15 @@ contract BavFixFirstTest {
     }
     // Governance: two-step owner, timelocked router rotation.
     function testGovernance() public {
-        address next=address(0xBEEF);
-        vm.prank(fan); vm.expectRevert(); reg.proposeOwner(next);
-        vm.prank(treasury); reg.proposeOwner(next);
-        vm.prank(fan); vm.expectRevert(); reg.acceptOwnership();
-        vm.prank(next); reg.acceptOwnership();
-        require(reg.owner()==next,"owner accepted");
-        BoltedCommissionCampaignsV2 camp2=new BoltedCommissionCampaignsV2(address(reg));
-        vm.prank(next); reg.setCommissionRouter(address(camp2)); // proposes, not instant
-        require(reg.commissionRouter()==address(camp),"router unchanged during timelock");
-        vm.prank(next); vm.expectRevert(); reg.executeRouterRotation();
-        vm.warp(block.timestamp+2 days);
-        vm.prank(next); reg.executeRouterRotation();
-        require(reg.commissionRouter()==address(camp2),"router rotated after delay");
+        // Mr. Redd ruling: owner/treasury pinned to CREATOR, no transfer path exists.
+        require(reg.owner()==treasury && reg.treasury()==treasury,"pinned");
+        vm.prank(fan); vm.expectRevert(); reg.setPaused(true,bytes32(uint256(1)));
+        vm.prank(treasury); vm.expectRevert(); reg.renounceOwnership();
+        address router2=address(0xCAFE);
+        vm.prank(treasury); reg.proposeRouter(router2);
+        vm.expectRevert(); reg.executeRouter();
+        vm.warp(block.timestamp+2 days); reg.executeRouter();
+        require(reg.commissionRouter()==router2,"router after timelock");
     }
     // Indexes: collection/entry/pinned/settle bounded, exact after moves.
     function testIndexesExact() public {
@@ -147,7 +143,7 @@ contract BavFixFirstTest {
     function testFuzzStorageVesting(uint256 warpRaw) public {
         bytes32 ch=bytes32(uint256(888));
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(6)),1000);
+        vm.prank(treasury); ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(6)),1000);
         vm.warp(block.timestamp+(warpRaw%400)*1 days);
         uint256 un=ledger.unearnedOf(ch);
         require(un<=1000,"unearned bounded");
