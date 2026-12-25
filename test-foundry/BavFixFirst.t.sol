@@ -19,7 +19,7 @@ contract BavFixFirstTest {
         reg=new BoltedAudioValueRegistryV2(address(usdc),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
-        ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
+        ledger=new BavStorageLedger(address(usdc),20000,90 days); ident=new BavProfileIdentity();
         address[4] memory who=[artist,fan,guest,affiliate];
         for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);
           vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);
@@ -58,7 +58,7 @@ contract BavFixFirstTest {
         b=usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
         require(usdc.balanceOf(address(this))-b==1000-un,"earned claimed exact remainder");
-        require(!ledger.sweepAllowed(ch),"ruling3A committed never-delete"); vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch); bytes32 ch2=bytes32(uint256(778)); vm.prank(artist); ledger.prepay(ch2,500,1); uint256 b2=usdc.balanceOf(artist); vm.prank(artist); ledger.refundUnused(ch2); require(usdc.balanceOf(artist)-b2==500,"ruling3A refund pre-commit only");
+        require(!ledger.sweepAllowed(ch),"ruling3A committed never-delete"); vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch); bytes32 ch2=bytes32(uint256(778)); vm.prank(artist); ledger.prepay(ch2,500,1); uint256 b2=usdc.balanceOf(artist); vm.prank(artist); ledger.refundUnused(ch2); require(usdc.balanceOf(artist)-b2==500,"ruling3A refund pre-commit only"); vm.prank(treasury); ledger.setPricing(9,90 days); require(ledger.quotePrepay(1_000_000_000,1)==450_000,"ruling4 $0.45/GB/year exact micro"); require(ledger.quotePrepay(10_000_000,1)==4_500,"ruling4 10MB/year 4500 micro"); uint256 un2=ledger.unearnedOf(ch); vm.prank(artist); ledger.prepay(ch,1000,1); require(ledger.unearnedOf(ch)>un2,"ruling4 top-up continuous vesting addition");
     }
     // Governance: two-step owner, timelocked router rotation.
     function testGovernance() public {
