@@ -39,7 +39,7 @@ contract BavExodusResidualsTest {
     }
 
     function testEntryIndexPreGateMintAndTransitions() public {
-        // Fan holds a large non-entry library plus entry copies minted
+        // Fan holds a large anchored other-track library (every creation is a gateway) plus entry copies minted
         // BEFORE the gate is set: index must already be correct.
         vm.prank(fan); reg.bulkMint(otherTrack, 100, 1, 58_000_000, hashes(100, 10_000));
         vm.prank(fan); reg.bulkMint(entryTrack, 10, 101, 5_800_000, hashes(10, 20_000));
@@ -58,27 +58,27 @@ contract BavExodusResidualsTest {
             require(reg.entryStatus(fan) == 0, "one anchored key remains");
         }
         require(reg.entryKeyToken(fan) == 110, "last anchored key is representative");
-        // Revoke the last: holder-no-anchor, not non-holder.
+        // Revoke the last entry copy: entryKeyToken clears, but every creation is a gateway, so fan's anchored other-track library still enters.
         vm.prank(fan); reg.revokeAnchor(110);
-        require(reg.entryStatus(fan) == 5 && !reg.canEnter(fan)
-            && reg.entryKeyToken(fan) == 0, "all revoked = holder no anchor");
+        require(reg.entryStatus(fan) == 0 && reg.canEnter(fan)
+            && reg.entryKeyToken(fan) == 0, "anchored other track still enters");
         // Re-anchor one heals.
         vm.prank(fan); reg.anchorTokenWots(105, bytes32(uint256(30_105)));
         require(reg.entryStatus(fan) == 0 && reg.entryKeyToken(fan) == 105, "re-anchor heals");
         // Re-anchor same line again: no double-count corruption.
         vm.prank(fan); reg.anchorTokenWots(105, bytes32(uint256(30_105)));
         vm.prank(fan); reg.revokeAnchor(105);
-        require(reg.entryStatus(fan) == 5, "same-line re-anchor did not double count");
+        require(reg.entryStatus(fan) == 0 && reg.entryKeyToken(fan) == 0, "same-line re-anchor did not double count; other track enters");
 
-        // Gift an unanchored entry copy: fan still 5, guest 5 until anchor.
+        // Gift an unanchored entry copy: fan still 0 via anchored other track, guest 5 until anchor.
         vm.prank(fan); reg.sendCopy(101, guest);
-        require(reg.entryStatus(fan) == 5 && reg.entryStatus(guest) == 5, "gift pending both sides");
+        require(reg.entryStatus(fan) == 0 && reg.entryStatus(guest) == 5, "fan via other track, gift pending for guest");
         vm.prank(guest); reg.anchorTokenWots(101, bytes32(uint256(30_101)));
         require(reg.entryStatus(guest) == 0 && reg.entryKeyToken(guest) == 101, "guest anchored");
         // Anchored send-away: guest drops to non-holder (no other entry copy).
         vm.prank(guest); reg.sendCopy(101, fan);
         require(reg.entryStatus(guest) == 4 && reg.entryKeyToken(guest) == 0, "sent away = non-holder");
-        require(reg.entryStatus(fan) == 5, "received back unanchored");
+        require(reg.entryStatus(fan) == 0 && reg.entryKeyToken(fan) == 0, "received back unanchored; other track enters");
 
         // Anchored buy path indexes buyer immediately.
         vm.prank(fan); reg.anchorTokenWots(102, bytes32(uint256(30_102)));
