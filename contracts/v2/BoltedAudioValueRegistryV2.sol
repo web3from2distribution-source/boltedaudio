@@ -211,7 +211,7 @@ contract BoltedAudioValueRegistryV2 {
         if (who != CREATOR && !profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
     }
     function registerProfile() external { _profile(msg.sender); } function createAccount() external { _profile(msg.sender); } function _requireAccountFor(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
-    function _requireAccountFor(address who) internal view { if (who != CREATOR && !profiles[who]) revert AccountRequired(); }
+    
     function _requireAccount() internal view { _requireAccountFor(msg.sender); } // CREATOR exempt; recipients are never auto-profiled
     function _pinKey(address seller, uint256 trackId, uint256 price) internal pure returns (bytes32) {
         return keccak256(abi.encode(seller, trackId, price));
