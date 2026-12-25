@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.24;
+import "./BavRestLibs.sol";
+
+/// @title BoltedAudioValueRegistryV2 — BAV rest corrections (layout 1-28 rest)
+/// @notice Builds on rebuild-package/bav (295-line registry). Public HEAD
+/// stated d095112f. NOT deployed / NOT live / no fixed claim. Canonical
+/// registry remains unproven; this is a new generation, ABI-breaking where
+/// noted (mintCopy gains expectedTokenId; createTrack gains mediaType).
+/// Uniform NFT key: EVERY work copy is a key under ONE uniform rule —
+/// ownership + its standing WOTS anchor unlock it; no special player/
+/// entry pattern. "Uniform" is the rule, NOT one shared hash: each token
+/// carries its own derived line (one line, one token), so a leaked line
+/// endangers one copy, never the whole collection (Exodus uniform review
+/// reconsidered 2026-12-24; same-hash wallet pattern rejected on that
+/// ground — see docs/rebuild/UNIFORM-KEY-RECONSIDERED.md). Anchor moves
+/// atomically behind the scenes on mint/buy and on anchored gift/batch/
+/// campaign settlement. Plain gift clears seller anchor and sets explicit
+/// PendingKey state; recipient app Sync auto-anchors from their one
+/// collection key file. Creator entry bypass is entry-only (Mr. Redd set
+/// sole bypass); it never bypasses canPlay/download for a copy. Stork apart.
+/// Decisions named D-* in docs/DECISIONS.md; defaults below are the package
+/// defaults, not owner-approved policy.
+
+interface IERC20 {
+    function transferFrom(address f, address t, uint256 a) external returns (bool);
+    function transfer(address t, uint256 a) external returns (bool);
+    function balanceOf(address a) external view returns (uint256);
+    function allowance(address o, address s) external view returns (uint256);
+}
+
+contract BoltedAudioValueRegistryV2 {
+    uint256 public constant MAX_BATCH = 100;
+    uint256 public constant MIN_BULK = 10;
+    uint256 public constant FEE_VERSION = 2;
+    // D-FEE-PIN (layout 1): canonical schedule hard-pinned at construction.
+    // $0.01 = 10_000 USDC base units (6dp). A different schedule is a new
+    // FEE_VERSION + deployment pack entry, never a silent constructor arg.
+    uint256 public constant CANON_FEE = 10_000; // pin/mint/sample/send leg: $0.01
+    uint256 public constant MIN_WORK_MINUTES = 45;
+    uint256 public constant MIN_WORK_PRICE = 450_000; // $0.45 = 45 min x $0.01/min
+    uint256 public constant MIN_PIN_PRICE = 450_000; // same floor across the board
+    uint256 public constant MAX_TRACKS_PER_DAY = 20; // D-RATE-TRACKS backstop
+
+    struct FeeSchedule { uint256 mintFee; uint256 sampleFee; uint256 pinFee;
+        uint256 sendArtistFee; uint256 sendTreasuryFee; }
+    struct Track { address artist; uint256 price; bytes32 contentHash; MediaType mediaType;
+        string mediaURI; string sampleURI; string coverURI;
+        bytes32 bindingHash; bool attested; bool frozen; bool delisted; bool exists; }
+    struct Pin { address seller; uint256 price; bool active; }
+
+    IERC20 public immutable usdc;
+    address public immutable treasury;
+    uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
+    FeeSchedule public fees;
+    address public owner;
+    address public commissionRouter; // set-once
+    address public bindingAttestor;  // D-BINDING; 0 = unattested allowed, labelled
+    bool public paused;
+    uint256 public entryTrackId; // 0 = gate dormant (app must label ungated)
+    mapping(bytes32 => bool) public attestationUsed;
+    uint256 public nextTokenId = 1;
+    uint256 public nextTrackId = 1;
+
+    mapping(address => bool) public profiles;
+    mapping(uint256 => Track) internal _tracks;
+    mapping(uint256 => address) public ownerOf;
+    mapping(uint256 => uint256) public tokenTrack;
+    mapping(uint256 => bytes32) public tokenWotsPkHash;
+    mapping(bytes32 => uint256) public anchorUsedBy; // one line, one token
+    /// Explicit key state (Exodus: zero anchor was ambiguous).
+    /// 0=None(no token) 1=Anchored 2=PendingKey(awaiting recipient Sync)
+    /// 3=Revoked(owner cleared a compromised/lost line; re-anchor to heal)
+    enum KeyState { None, Anchored, PendingKey, Revoked }
+    mapping(uint256 => KeyState) public tokenKeyState;
+    mapping(uint256 => Pin) public pins;
+    mapping(address => mapping(uint256 => bool)) public hasHeardSample;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => uint256) public tracksCreatedDay; // day => count packed below
+    mapping(address => uint256) public tracksCreatedCount;
+    bool private _lock;
+
+    event ProfileCreated(address indexed who);
+    event TrackCreated(uint256 indexed trackId, address indexed artist, uint256 price,
+        MediaType mediaType, bytes32 bindingHash, bool attested);
+    event TrackDelisted(uint256 indexed trackId, bool delisted);
+    event Minted(address indexed minter, uint256 indexed trackId, uint256 firstTokenId, uint256 qty);
+    /// @notice Gross/net receipt (layout 1,3): paid, received back, net cost.
+    /// Creator single mint: paid 10_000, receivedBack 0, netCost 10_000.
+    /// Gas (POL) is never blended into these USDC fields; UI shows it apart.
+    event MintReceipt(address indexed minter, uint256 indexed trackId, uint256 qty,
+        uint256 grossPaid, uint256 receivedBack, uint256 netCost, bytes32 quoteHash);
+    event FeeBreakdown(address indexed payer, bytes32 indexed action, uint256 artistAmt,
+        uint256 sellerAmt, uint256 treasuryAmt, uint256 total);
+    event Pinned(uint256 indexed tokenId, address indexed seller, uint256 price);
+    event Unpinned(uint256 indexed tokenId);
+    /// @notice Explicit sample result, never a silent no-op (layout 6).
+    /// code: 0=PAID_FIRST, 1=ARTIST_FREE, 2=ALREADY_HEARD_FREE_REPLAY_DENIED
+    event SampleResult(address indexed who, uint256 indexed trackId, uint8 code, uint256 paid);
+    event Sent(uint256 indexed tokenId, address indexed from, address indexed to, bool exitWaived);
+    event WotsAnchored(uint256 indexed tokenId, bytes32 pkHash);
+    event WotsRevoked(uint256 indexed tokenId, bytes32 oldPkHash);
+    event KeyPending(uint256 indexed tokenId, address indexed holder);
+    event CommissionRouterSet(address indexed router);
+    event Paused(bool paused, bytes32 reasonHash);
+    event TrackFrozen(uint256 indexed trackId, bool frozen, bytes32 reasonHash);
+    event RemedyAppeal(uint256 indexed trackId, address indexed who, bytes32 appealHash);
+    event EntryGateSet(uint256 indexed trackId, address indexed creator);
+
+    error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
+    error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
+    error Allowance(); error Balance(); error Reentrant(); error RouterSet();
+    error NotRouter(); error ZeroAddr(); error AnchorMismatch(); error FirstId();
+    error PlainTransferBlocked(); error FeeScheduleMismatch(); error PinBelowFloor();
+    error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
+    error RateLimited(); error BadAttestation(); error TrackMissing();
+    error SelfTransfer(); error DuplicateToken(); error BadBps(); error EntryGateSetAlready();
+
+    modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
+    modifier notPaused() { if (paused) revert PausedErr(); _; }
+    modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
+
+    constructor(address usdc_, address treasury_, FeeSchedule memory fees_, uint256 minPinPrice_) {
+        if (usdc_ == address(0) || treasury_ == address(0)) revert ZeroAddr();
+        if (fees_.mintFee != CANON_FEE || fees_.sampleFee != CANON_FEE || fees_.pinFee != CANON_FEE
+            || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
+            revert FeeScheduleMismatch();
+        if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
+        usdc = IERC20(usdc_); treasury = treasury_; fees = fees_;
+        minPinPrice = minPinPrice_; owner = msg.sender;
+    }
+
+    // ---- quotes + receipts (layout 1,2,3) ----
+    function quoteMint(address minter, uint256 trackId, uint256 qty)
+        public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
+        Track storage t = _tracks[trackId];
+        if (!t.exists) revert TrackMissing();
+        if (minter == address(0)) revert ZeroAddr();
+        if (qty != 1 && (qty < MIN_BULK || qty > MAX_BATCH)) revert BadQty();
+        artistAmt = (minter == t.artist) ? 0 : t.price * qty; // nobody pays themselves
+        treasuryAmt = fees.mintFee * qty;
+        total = artistAmt + treasuryAmt;
+    }
+    function quoteMintReceipt(address minter, uint256 trackId, uint256 qty, uint256 expiry)
+        public view returns (QuoteReceipt memory q, bytes32 quoteHash) {
+        Track storage t = _tracks[trackId];
+        (uint256 a, uint256 tr, uint256 total) = quoteMint(minter, trackId, qty);
+        q = QuoteReceipt(address(this), block.chainid, minter, trackId, qty, t.price,
+            a, tr, total, FEE_VERSION, nextTokenId, expiry);
+        quoteHash = QuoteLib.hashQuote(q);
+    }
+    function quoteTransfer(address sender, uint256 trackId)
+        public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        if (sender == address(0)) revert ZeroAddr();
+        artistAmt = (sender == _tracks[trackId].artist) ? 0 : fees.sendArtistFee;
+        treasuryAmt = fees.sendTreasuryFee; total = artistAmt + treasuryAmt;
+    }
+    function quoteBuyPinned(address buyer, uint256 tokenId)
+        public view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
+        Pin storage p = pins[tokenId]; if (!p.active) revert NotPinned();
+        if (buyer == address(0)) revert ZeroAddr();
+        if (buyer == p.seller) revert SelfTransfer();
+        Track storage t = _tracks[tokenTrack[tokenId]];
+        artistAmt = (p.seller == t.artist || buyer == t.artist) ? 0 : fees.sendArtistFee;
+        sellerAmt = p.price; treasuryAmt = fees.sendTreasuryFee;
+        total = artistAmt + sellerAmt + treasuryAmt;
+    }
+
+    function _preflight(address payer, uint256 total) internal view {
+        if (total == 0) return;
+        if (usdc.allowance(payer, address(this)) < total) revert Allowance();
+        if (usdc.balanceOf(payer) < total) revert Balance();
+    }
+    function _pay(address payer, address to, uint256 amt) internal {
+        if (amt == 0 || to == payer) return;
+        require(usdc.transferFrom(payer, to, amt), "USDC");
+    }
+    function _profile(address who) internal {
+        if (!profiles[who]) { profiles[who] = true; emit ProfileCreated(who); }
+    }
+    function registerProfile() external { _profile(msg.sender); }
+
+    // ---- track creation with truth validation (layout 19,20,22) ----
+    function createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, string calldata sampleURI, string calldata coverURI)
+        external notPaused returns (uint256 id) {
+        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, false);
+    }
+    /// @notice Attested path: server that stored the ciphertext signs the
+    /// binding (EIP-191 over bindingHash+chain+registry+expiry). Required
+    /// once bindingAttestor is set (D-BINDING); until then tracks are
+    /// created unattested and MUST be labelled so in catalog/UI.
+    function createTrackAttested(uint256 price, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+        uint256 expiry, bytes calldata sig) external notPaused returns (uint256 id) {
+        if (bindingAttestor == address(0)) revert BadAttestation();
+        if (block.timestamp > expiry) revert BadAttestation();
+        bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
+        // Every field that changes the listing is bound; one attestation, one track.
+        bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
+            keccak256(abi.encode(bh, price, keccak256(bytes(sampleURI)),
+                keccak256(bytes(coverURI)), block.chainid, address(this), expiry))));
+        if (attestationUsed[digest]) revert BadAttestation();
+        if (sig.length != 65) revert BadAttestation();
+        bytes32 r; bytes32 s; uint8 v;
+        assembly { r := calldataload(sig.offset) s := calldataload(add(sig.offset, 32))
+            v := byte(0, calldataload(add(sig.offset, 64))) }
+        if (v != 27 && v != 28) revert BadAttestation();
+        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0)
+            revert BadAttestation(); // low-s only, no malleable twin
+        if (ecrecover(digest, v, r, s) != bindingAttestor) revert BadAttestation();
+        attestationUsed[digest] = true;
+        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, true);
+    }
+    function _createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, string calldata sampleURI, string calldata coverURI, bool attested)
+        internal returns (uint256 id) {
+        if (bindingAttestor != address(0) && !attested) revert BadAttestation();
+        if (price < MIN_WORK_PRICE) revert BadPrice();
+        ValidationLib.requireTrackTruth(mediaType, contentHash, mediaURI, sampleURI, coverURI);
+        uint256 day = block.timestamp / 1 days;
+        if (tracksCreatedDay[msg.sender] != day) { tracksCreatedDay[msg.sender] = day; tracksCreatedCount[msg.sender] = 0; }
+        if (++tracksCreatedCount[msg.sender] > MAX_TRACKS_PER_DAY) revert RateLimited();
+        _profile(msg.sender);
+        id = nextTrackId++;
+        bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
+        _tracks[id] = Track(msg.sender, price, contentHash, mediaType, mediaURI, sampleURI,
+            coverURI, bh, attested, false, false, true);
+        emit TrackCreated(id, msg.sender, price, mediaType, bh, attested);
+    }
+    function setBindingAttestor(address a) external onlyOwner { bindingAttestor = a; }
+    function setPrice(uint256 trackId, uint256 price) external {
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        if (_tracks[trackId].artist != msg.sender) revert NotTokenOwner();
+        if (price < MIN_WORK_PRICE) revert BadPrice();
+        _tracks[trackId].price = price; // outstanding quotes die via receipt price binding
+    }
+    function delistTrack(uint256 trackId, bool delisted) external {
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        if (_tracks[trackId].artist != msg.sender) revert NotTokenOwner();
+        _tracks[trackId].delisted = delisted; emit TrackDelisted(trackId, delisted);
+    }
+    // Catalog truth views (layout 21): chain is source, indexer must match.
+    function trackCount() external view returns (uint256) { return nextTrackId - 1; }
+    function getTrack(uint256 id) external view returns (address artist, uint256 price,
+        bytes32 contentHash, MediaType mediaType, string memory mediaURI, string memory sampleURI,
+        string memory coverURI, bytes32 bindingHash, bool attested, bool frozen, bool delisted, bool exists) {
+        Track storage t = _tracks[id];
+        return (t.artist, t.price, t.contentHash, t.mediaType, t.mediaURI, t.sampleURI,
+            t.coverURI, t.bindingHash, t.attested, t.frozen, t.delisted, t.exists);
+    }
+    function trackArtist(uint256 id) external view returns (address) { return _tracks[id].artist; }
+    function trackExists(uint256 id) external view returns (bool) { return _tracks[id].exists; }
+    function pinnedCount(address seller, uint256 trackId, uint256 price) public view returns (uint256 n) {
+        for (uint256 i = 1; i < nextTokenId; i++) {
+            Pin storage p = pins[i];
+            if (p.active && p.seller == seller && tokenTrack[i] == trackId && p.price == price) n++;
+        }
+    }
+
+    // ---- mint: expected id everywhere + explicit WOTS errors (6,8) ----
+    function bulkMint(uint256 trackId, uint256 qty, uint256 expectedFirstTokenId,
+        uint256 maxTotal, bytes32[] calldata wotsPkHashes) external notPaused nonReentrant {
+        if (qty < MIN_BULK || qty > MAX_BATCH) revert BadQty();
+        _mint(trackId, qty, expectedFirstTokenId, maxTotal, wotsPkHashes, bytes32(0));
+    }
+    /// @notice ABI break vs rebuild: expectedTokenId is now required, so a
+    /// front-running mint cannot steal the predicted per-token pattern.
+    function mintCopy(uint256 trackId, uint256 expectedTokenId, uint256 maxTotal, bytes32 wotsPkHash)
+        external notPaused nonReentrant {
+        if (wotsPkHash == bytes32(0)) revert NoWotsSignature();
+        bytes32[] memory h = new bytes32[](1); h[0] = wotsPkHash;
+        _mint(trackId, 1, expectedTokenId, maxTotal, h, bytes32(0));
+    }
+    function mintWithQuote(QuoteReceipt calldata q, bytes32 quoteHash, bytes32[] calldata wotsPkHashes)
+        external notPaused nonReentrant {
+        if (q.minter != msg.sender) revert QuoteLib.QuoteMismatch();
+        (QuoteReceipt memory fresh, ) = quoteMintReceipt(msg.sender, q.trackId, q.qty, q.expiry);
+        QuoteLib.verify(q, fresh, quoteHash);
+        if (q.qty != 1 && (q.qty < MIN_BULK || q.qty > MAX_BATCH)) revert BadQty();
+        _mint(q.trackId, q.qty, q.expectedFirstTokenId, q.total, wotsPkHashes, quoteHash);
+    }
+    function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
+        bytes32[] memory hashes, bytes32 quoteHash) internal {
+        Track storage t = _tracks[trackId];
+        if (!t.exists) revert TrackMissing();
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+        if (hashes.length != qty) revert AnchorMismatch();
+        if (expectedFirst != nextTokenId) revert FirstId();
+        (uint256 artistAmt, uint256 treasuryAmt, uint256 total) = quoteMint(msg.sender, trackId, qty);
+        if (total > maxTotal) revert MaxTotal();
+        _preflight(msg.sender, total);
+        _profile(msg.sender);
+        uint256 first = nextTokenId;
+        for (uint256 i = 0; i < qty; i++) {
+            if (hashes[i] == bytes32(0)) revert NoWotsSignature();
+            if (anchorUsedBy[hashes[i]] != 0) revert DuplicateWotsLine();
+            uint256 id = nextTokenId++;
+            ownerOf[id] = msg.sender; tokenTrack[id] = trackId;
+            tokenWotsPkHash[id] = hashes[i]; anchorUsedBy[hashes[i]] = id;
+            tokenKeyState[id] = KeyState.Anchored; balanceOf[msg.sender]++;
+        }
+        _pay(msg.sender, t.artist, artistAmt);
+        _pay(msg.sender, treasury, treasuryAmt);
+        // Receipt truth (Exodus creator edge): grossPaid is what actually
+        // left the minter. Self-pay legs are skipped by _pay, so when
+        // treasury == minter (e.g. creator is treasury) that leg never
+        // moved and must not be reported as paid. receivedBack stays 0:
+        // quote identity means nobody pays themselves price in the first
+        // place (creator gross = $0.01/copy treasury leg only).
+        uint256 grossPaid = (t.artist == msg.sender ? 0 : artistAmt)
+            + (treasury == msg.sender ? 0 : treasuryAmt);
+        emit Minted(msg.sender, trackId, first, qty);
+        emit MintReceipt(msg.sender, trackId, qty, grossPaid, 0, grossPaid, quoteHash);
+        emit FeeBreakdown(msg.sender, "MINT", artistAmt, 0, treasuryAmt, total);
+    }
+
+    /// @notice Explicit result codes; artist/repeat are named, never silent.
+    function hearSample(uint256 trackId) external notPaused nonReentrant returns (uint8 code) {
+        Track storage t = _tracks[trackId];
+        if (!t.exists) revert TrackMissing();
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+        _profile(msg.sender);
+        if (msg.sender == t.artist) { emit SampleResult(msg.sender, trackId, 1, 0); return 1; }
+        if (hasHeardSample[msg.sender][trackId]) { emit SampleResult(msg.sender, trackId, 2, 0); return 2; }
+        hasHeardSample[msg.sender][trackId] = true;
+        _preflight(msg.sender, fees.sampleFee);
+        _pay(msg.sender, t.artist, fees.sampleFee);
+        emit SampleResult(msg.sender, trackId, 0, fees.sampleFee);
+        emit FeeBreakdown(msg.sender, "SAMPLE", fees.sampleFee, 0, 0, fees.sampleFee);
+        return 0;
+    }
+    function sampleStatus(address who, uint256 trackId) external view returns (uint8) {
+        if (who == _tracks[trackId].artist) return 1;
+        return hasHeardSample[who][trackId] ? 2 : 0;
+    }
+
+    // ---- pin / buy (layout 24) ----
+    function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
+        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        if (price < minPinPrice) revert PinBelowFloor();
+        Track storage t = _tracks[tokenTrack[tokenId]];
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+        _preflight(msg.sender, fees.pinFee);
+        pins[tokenId] = Pin(msg.sender, price, true);
+        _pay(msg.sender, treasury, fees.pinFee);
+        emit Pinned(tokenId, msg.sender, price);
+        emit FeeBreakdown(msg.sender, "PIN", 0, 0, fees.pinFee, fees.pinFee);
+    }
+    function unpinFromSale(uint256 tokenId) external { // exit: always allowed
+        if (pins[tokenId].seller != msg.sender) revert NotTokenOwner();
+        delete pins[tokenId]; emit Unpinned(tokenId);
+    }
+    function buyPinned(uint256 tokenId, uint256 maxTotal) external notPaused nonReentrant {
+        _buyPinned(tokenId, maxTotal, bytes32(0));
+    }
+    /// @notice Anchored buy: pattern is bound to this exact tokenId in the
+    /// same tx, no prediction race (layout 8). Zero hash = explicit error.
+    function buyPinnedAndAnchor(uint256 tokenId, uint256 maxTotal, bytes32 wotsPkHash)
+        external notPaused nonReentrant {
+        if (wotsPkHash == bytes32(0)) revert NoWotsSignature();
+        _buyPinned(tokenId, maxTotal, wotsPkHash);
+    }
+    function _buyPinned(uint256 tokenId, uint256 maxTotal, bytes32 anchor) internal {
+        Pin storage p = pins[tokenId]; if (!p.active) revert NotPinned();
+        Track storage t = _tracks[tokenTrack[tokenId]];
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+        (uint256 a, uint256 s, uint256 tr, uint256 total) = quoteBuyPinned(msg.sender, tokenId);
+        if (total > maxTotal) revert MaxTotal();
+        _preflight(msg.sender, total);
+        address seller = p.seller; delete pins[tokenId];
+        _profile(msg.sender);
+        _move(tokenId, seller, msg.sender, false);
+        if (anchor != bytes32(0)) _anchor(tokenId, anchor);
+        _pay(msg.sender, t.artist, a); _pay(msg.sender, seller, s); _pay(msg.sender, treasury, tr);
+        emit FeeBreakdown(msg.sender, "BUY_PINNED", a, s, tr, total);
+    }
+
+    // ---- send/gift: exit transfers survive pause/freeze (layout 25) ----
+    /// @notice D-PAUSED-EXIT: while paused or track frozen/delisted, owner
+    /// exit send is allowed and send fees are waived (exitWaived=true).
+    /// Normal sends keep the canonical fee split. Plain ERC-721 stays blocked.
+    function sendCopy(uint256 tokenId, address to) external nonReentrant {
+        _sendCopy(tokenId, to, bytes32(0));
+    }
+    /// @notice Gift + recipient anchor in ONE tx when recipient pattern is
+    /// known (invite flow): recipient can play/enter immediately, no
+    /// separate anchor step. Pattern must be recipient-derived; a wrong
+    /// pattern is harmless to funds and owner can re-anchor/revoke.
+    function sendCopyAndAnchor(uint256 tokenId, address to, bytes32 recipientPkHash)
+        external nonReentrant {
+        if (recipientPkHash == bytes32(0)) revert NoWotsSignature();
+        _sendCopy(tokenId, to, recipientPkHash);
+    }
+    function _sendCopy(uint256 tokenId, address to, bytes32 anchor) internal {
+        if (to == msg.sender) revert SelfTransfer(); // would clear anchor + charge fees for nothing
+        if (ownerOf[tokenId] != msg.sender || to == address(0)) revert NotTokenOwner();
+        Track storage t = _tracks[tokenTrack[tokenId]];
+        bool exitWaived = paused || t.frozen || t.delisted;
+        (uint256 a, uint256 tr, uint256 total) = exitWaived ? (0, 0, 0) : quoteTransfer(msg.sender, tokenTrack[tokenId]);
+        _preflight(msg.sender, total);
+        delete pins[tokenId]; _profile(to); _move(tokenId, msg.sender, to, exitWaived);
+        if (anchor != bytes32(0)) _anchor(tokenId, anchor);
+        _pay(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
+        emit FeeBreakdown(msg.sender, "SEND", a, 0, tr, total);
+    }
+    function sendBatch(uint256[] calldata tokenIds, address to) external nonReentrant {
+        _sendBatch(tokenIds, to, new bytes32[](0));
+    }
+    function sendBatchAndAnchor(uint256[] calldata tokenIds, address to,
+        bytes32[] calldata recipientPkHashes) external nonReentrant {
+        if (recipientPkHashes.length != tokenIds.length) revert AnchorMismatch();
+        _sendBatch(tokenIds, to, recipientPkHashes);
+    }
+    function _sendBatch(uint256[] calldata tokenIds, address to, bytes32[] memory anchors) internal {
+        if (tokenIds.length == 0 || tokenIds.length > MAX_BATCH || to == address(0)) revert BadQty();
+        if (to == msg.sender) revert SelfTransfer();
+        for (uint256 i = 0; i < tokenIds.length; i++)
+            for (uint256 j = i + 1; j < tokenIds.length; j++)
+                if (tokenIds[i] == tokenIds[j]) revert DuplicateToken();
+        uint256 trackId = tokenTrack[tokenIds[0]];
+        Track storage t = _tracks[trackId];
+        bool exitWaived = paused || t.frozen || t.delisted;
+        (uint256 a, uint256 tr, uint256 total) = exitWaived ? (0, 0, 0) : quoteTransfer(msg.sender, trackId);
+        _preflight(msg.sender, total);
+        for (uint256 i = 0; i < tokenIds.length; i++) {
+            if (ownerOf[tokenIds[i]] != msg.sender) revert NotTokenOwner();
+            if (tokenTrack[tokenIds[i]] != trackId) revert BadQty();
+            delete pins[tokenIds[i]]; _move(tokenIds[i], msg.sender, to, exitWaived);
+            if (anchors.length != 0) _anchor(tokenIds[i], anchors[i]);
+        }
+        _profile(to);
+        _pay(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
+        emit FeeBreakdown(msg.sender, "SEND_BATCH", a, 0, tr, total);
+    }
+    function _move(uint256 tokenId, address from, address to, bool exitWaived) internal {
+        bytes32 old = tokenWotsPkHash[tokenId];
+        if (old != bytes32(0)) { delete anchorUsedBy[old]; tokenWotsPkHash[tokenId] = bytes32(0); }
+        // Explicit PendingKey until same-tx anchored variant or recipient
+        // Sync anchors. Pending is never playable/entry-open.
+        tokenKeyState[tokenId] = KeyState.PendingKey;
+        ownerOf[tokenId] = to; balanceOf[from]--; balanceOf[to]++;
+        emit Sent(tokenId, from, to, exitWaived);
+        emit KeyPending(tokenId, to);
+    }
+    function transferFrom(address, address, uint256) external pure { revert PlainTransferBlocked(); }
+
+    // ---- anchor / re-anchor / revoke / recovery (layout 9,10) ----
+    function _anchor(uint256 tokenId, bytes32 pkHash) internal {
+        if (pkHash == bytes32(0)) revert NoWotsSignature();
+        uint256 usedBy = anchorUsedBy[pkHash];
+        if (usedBy != 0 && usedBy != tokenId) revert DuplicateWotsLine();
+        bytes32 old = tokenWotsPkHash[tokenId];
+        if (old != bytes32(0) && old != pkHash) delete anchorUsedBy[old];
+        tokenWotsPkHash[tokenId] = pkHash; anchorUsedBy[pkHash] = tokenId;
+        tokenKeyState[tokenId] = KeyState.Anchored;
+        emit WotsAnchored(tokenId, pkHash);
+    }
+    function anchorTokenWots(uint256 tokenId, bytes32 pkHash) external {
+        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        _anchor(tokenId, pkHash); // allowed while paused: recovery is an exit right
+    }
+    function anchorBatch(uint256[] calldata tokenIds, bytes32[] calldata pkHashes) external {
+        if (tokenIds.length == 0 || tokenIds.length > MAX_BATCH || tokenIds.length != pkHashes.length)
+            revert BadQty();
+        for (uint256 i = 0; i < tokenIds.length; i++)
+            for (uint256 j = i + 1; j < tokenIds.length; j++)
+                if (tokenIds[i] == tokenIds[j]) revert DuplicateToken();
+        for (uint256 i = 0; i < tokenIds.length; i++) {
+            if (ownerOf[tokenIds[i]] != msg.sender) revert NotTokenOwner();
+            _anchor(tokenIds[i], pkHashes[i]);
+        }
+    }
+    /// @notice Revocation ceremony step: owner clears a compromised/lost line.
+    /// Recovery = revoke + anchorBatch with a freshly generated seed/pattern
+    /// set + reprint (app design docs/KEYFILE_RECOVERY.md). Old line then
+    /// fails canPlay/key-release because the anchor no longer matches.
+    function revokeAnchor(uint256 tokenId) external {
+        if (ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+        bytes32 old = tokenWotsPkHash[tokenId];
+        if (old == bytes32(0)) revert BadWotsLine();
+        delete anchorUsedBy[old]; tokenWotsPkHash[tokenId] = bytes32(0);
+        tokenKeyState[tokenId] = KeyState.Revoked;
+        emit WotsRevoked(tokenId, old);
+    }
+    /// @notice Explicit play-gate reason (layout 6,11). 0=OK 1=PAUSED
+    /// 2=NO_PROFILE 3=NOT_OWNER 4=PENDING_KEY 5=FROZEN 6=DELISTED
+    /// 7=NO_TOKEN 8=REVOKED. No creator/masterkey bypass here: play and
+    /// download always need owned + anchored copy (entry bypass is
+    /// entryStatus-only, per Mr. Redd sole-bypass rule).
+    function canPlayReason(uint256 tokenId, address who) public view returns (uint8) {
+        if (ownerOf[tokenId] == address(0)) return 7;
+        if (paused) return 1;
+        if (!profiles[who]) return 2;
+        if (ownerOf[tokenId] != who) return 3;
+        if (tokenKeyState[tokenId] == KeyState.Revoked) return 8;
+        if (tokenWotsPkHash[tokenId] == bytes32(0)) return 4;
+        Track storage t = _tracks[tokenTrack[tokenId]];
+        if (t.frozen) return 5;
+        if (t.delisted) return 6;
+        return 0;
+    }
+    function canPlay(uint256 tokenId, address who) public view returns (bool) {
+        return canPlayReason(tokenId, who) == 0;
+    }
+
+    // ---- entry gate / masterkeys (layout 11, contract side) ----
+    /// @notice Set-once: the entry (masterkey) track. Dormant (0) until set;
+    /// the app/server MUST label a dormant gate ungated, never gated.
+    /// Masterkey copies are ordinary copies of this track (bulk-mint the
+    /// deck, gift by sendCopy, sender mints another to invite again).
+    /// Ownership + standing WOTS anchor are checked on every entry read;
+    /// transfer zeroes the anchor, so a gifted key does not open until the
+    /// recipient re-anchors. Creator of the entry track is the sole bypass.
+    function setEntryGate(uint256 trackId) external onlyOwner {
+        if (entryTrackId != 0) revert EntryGateSetAlready();
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        entryTrackId = trackId;
+        emit EntryGateSet(trackId, _tracks[trackId].artist);
+    }
+    function entryCreator() public view returns (address) {
+        return entryTrackId == 0 ? address(0) : _tracks[entryTrackId].artist;
+    }
+    /// @notice First anchored entry token held by `who`, else 0.
+    function entryKeyToken(address who) public view returns (uint256) {
+        if (entryTrackId == 0) return 0;
+        for (uint256 id = 1; id < nextTokenId; id++)
+            if (ownerOf[id] == who && tokenTrack[id] == entryTrackId
+                && tokenWotsPkHash[id] != bytes32(0)) return id;
+        return 0;
+    }
+    function hasEntryKey(address who) public view returns (bool) { return entryKeyToken(who) != 0; }
+    /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
+    /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR 6=PAUSED 7=ENTRY_FROZEN_OR_DELISTED
+    function entryStatus(address who) public view returns (uint8) {
+        if (entryTrackId == 0) return 2;
+        if (who == entryCreator()) return 1; // sole bypass, even while paused
+        if (paused) return 6;
+        Track storage t = _tracks[entryTrackId];
+        if (t.frozen || t.delisted) return 7;
+        if (!profiles[who]) return 3;
+        bool holdsUnanchored = false;
+        for (uint256 id = 1; id < nextTokenId; id++) {
+            if (ownerOf[id] == who && tokenTrack[id] == entryTrackId) {
+                if (tokenWotsPkHash[id] != bytes32(0)) return 0;
+                holdsUnanchored = true;
+            }
+        }
+        return holdsUnanchored ? 5 : 4;
+    }
+    function canEnter(address who) public view returns (bool) {
+        uint8 st = entryStatus(who);
+        return st == 0 || st == 1; // dormant (2) is NOT an entry pass
+    }
+
+    /// @notice Uniform key status for app collection list. Codes mirror
+    /// canPlayReason; anchor returned for one-file line comparison.
+    function keyStatus(uint256 tokenId, address who)
+        external view returns (uint8 reason, uint256 trackId, bytes32 anchor) {
+        return (canPlayReason(tokenId, who), tokenTrack[tokenId], tokenWotsPkHash[tokenId]);
+    }
+    /// @notice Explicit key state: 0=None 1=Anchored 2=PendingKey 3=Revoked.
+    function keyStateOf(uint256 tokenId) external view returns (uint8) {
+        return uint8(tokenKeyState[tokenId]);
+    }
+    /// @notice Bounded collection page (scan cursor = tokenId). App uses
+    /// this to render/sync ONE key file: token, track, anchor, play reason.
+    function collectionPage(address who, uint256 cursor, uint256 limit)
+        external view returns (uint256[] memory ids, uint256[] memory tracks,
+            bytes32[] memory anchors, uint8[] memory reasons, uint256 nextCursor) {
+        if (limit == 0 || limit > MAX_BATCH) revert BadQty();
+        uint256 id = cursor < 1 ? 1 : cursor; uint256 n = 0;
+        for (uint256 i = id; i < nextTokenId && n < limit; i++)
+            if (ownerOf[i] == who) n++;
+        ids = new uint256[](n); tracks = new uint256[](n);
+        anchors = new bytes32[](n); reasons = new uint8[](n); n = 0;
+        for (; id < nextTokenId && n < ids.length; id++) if (ownerOf[id] == who) {
+            ids[n] = id; tracks[n] = tokenTrack[id];
+            anchors[n] = tokenWotsPkHash[id]; reasons[n] = canPlayReason(id, who); n++;
+        }
+        nextCursor = id;
+    }
+
+    // ---- campaigns hook ----
+    function setCommissionRouter(address router) external onlyOwner {
+        if (commissionRouter != address(0)) revert RouterSet();
+        if (router == address(0) || router.code.length == 0) revert ZeroAddr();
+        commissionRouter = router; emit CommissionRouterSet(router);
+    }
+    function settleSlotBuy(address buyer, address seller, uint256 trackId, uint256 qty,
+        uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal)
+        external nonReentrant returns (uint256 total) {
+        return _settleSlotBuy(buyer, seller, trackId, qty, pricePerCopy, affiliate,
+            commissionBps, maxTotal, new bytes32[](0));
+    }
+    /// @notice Campaign settlement + buyer anchors atomically (same order
+    /// as moved pinned copies). Buyer plays immediately; no anchor step.
+    function settleSlotBuyAndAnchor(address buyer, address seller, uint256 trackId, uint256 qty,
+        uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal,
+        bytes32[] calldata buyerPkHashes) external nonReentrant returns (uint256 total) {
+        if (buyerPkHashes.length != qty) revert AnchorMismatch();
+        return _settleSlotBuy(buyer, seller, trackId, qty, pricePerCopy, affiliate,
+            commissionBps, maxTotal, buyerPkHashes);
+    }
+    function _settleSlotBuy(address buyer, address seller, uint256 trackId, uint256 qty,
+        uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal,
+        bytes32[] memory anchors) internal returns (uint256 total) {
+        if (msg.sender != commissionRouter) revert NotRouter();
+        if (paused) revert PausedErr();
+        Track storage t = _tracks[trackId];
+        if (!t.exists) revert TrackMissing();
+        if (t.frozen) revert Frozen();
+        if (t.delisted) revert Delisted();
+        if (pricePerCopy < minPinPrice) revert PinBelowFloor();
+        if (qty == 0 || qty > MAX_BATCH) revert BadQty();
+        if (buyer == address(0) || seller == address(0)) revert ZeroAddr();
+        if (buyer == seller) revert SelfTransfer();
+        if (commissionBps > 5_000) revert BadBps();
+        if (commissionBps > 0 && (affiliate == address(0) || affiliate == seller)) revert ZeroAddr();
+        uint256 artistAmt = (seller == t.artist || buyer == t.artist) ? 0 : fees.sendArtistFee * qty;
+        uint256 treasuryAmt = fees.sendTreasuryFee * qty;
+        uint256 gross = pricePerCopy * qty;
+        uint256 commission = (gross * commissionBps) / 10_000;
+        uint256 sellerAmt = gross - commission;
+        total = artistAmt + gross + treasuryAmt;
+        if (total > maxTotal) revert MaxTotal();
+        _preflight(buyer, total);
+        _profile(buyer);
+        uint256 moved = 0;
+        for (uint256 id = 1; id < nextTokenId && moved < qty; id++) {
+            Pin storage p = pins[id];
+            if (p.active && p.seller == seller && tokenTrack[id] == trackId && p.price == pricePerCopy) {
+                delete pins[id]; _move(id, seller, buyer, false);
+                if (anchors.length != 0) _anchor(id, anchors[moved]);
+                moved++;
+            }
+        }
+        if (moved != qty) revert NotPinned();
+        _pay(buyer, t.artist, artistAmt); _pay(buyer, seller, sellerAmt);
+        if (commission > 0) _pay(buyer, affiliate, commission);
+        _pay(buyer, treasury, treasuryAmt);
+        emit FeeBreakdown(buyer, "SLOT_BUY", artistAmt, sellerAmt, treasuryAmt, total);
+    }
+
+    function setPaused(bool p, bytes32 reasonHash) external onlyOwner {
+        paused = p; emit Paused(p, reasonHash);
+    }
+    function freezeTrack(uint256 trackId, bool f, bytes32 reasonHash) external onlyOwner {
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        _tracks[trackId].frozen = f; emit TrackFrozen(trackId, f, reasonHash);
+    }
+    function appealRemedy(uint256 trackId, bytes32 appealHash) external {
+        if (!_tracks[trackId].exists) revert TrackMissing();
+        emit RemedyAppeal(trackId, msg.sender, appealHash); // D-REMEDY: notice/appeal record
+    }
+    function renounceOwnership() external pure { revert NotOwner(); }
+}

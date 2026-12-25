@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity 0.8.24;
+import "./BavRestLibs.sol";
+
+/// @title BavStorageLedger + BavProfileIdentity — layout 5,20,22 corrections
+/// @notice Storage: prepaid ledger, grace, never-delete committed media.
+/// Identity: signed profile metadata, address-first, verified badge separate
+/// from a self-chosen name. NOT deployed/live; policy decisions D-STORAGE-*,
+/// D-IDENTITY-* in docs/DECISIONS.md. No secret/key material anywhere here.
+
+interface IERC20S {
+    function transferFrom(address f, address t, uint256 a) external returns (bool);
+    function transfer(address t, uint256 a) external returns (bool);
+    function balanceOf(address a) external view returns (uint256);
+    function allowance(address o, address s) external view returns (uint256);
+}
+
+/// @notice Prepaid storage escrow. Money in is accounted per contentHash;
+/// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
+/// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
+/// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
+/// option in any state. Refund is only of unused pre-commit prepay, or of
+/// prepaid time beyond a provider-exit export (D-STORAGE-REFUND).
+contract BavStorageLedger is IStorageAttestor {
+    enum State { None, Prepaid, Active, Grace, ExportOnly }
+    struct Entry { address payer; uint256 bytesStored; uint256 balance;
+        uint256 paidUntil; uint256 graceUntil; bytes32 manifestHash;
+        bool committed; State state; }
+    struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
+
+    IERC20S public immutable usdc;
+    address public owner;
+    address public attestor; // storage provider / scrubber signer role
+    uint256 public pricePerByteYear; // USDC base units; D-STORAGE-PRICE
+    uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
+    mapping(bytes32 => Entry) public entries;
+    mapping(bytes32 => Attestation) internal _att;
+    bool private _lock;
+
+    event Prepaid(bytes32 indexed contentHash, address indexed payer, uint256 amount, uint256 paidUntil);
+    event Committed(bytes32 indexed contentHash, bytes32 manifestHash, uint256 bytesStored);
+    event Renewed(bytes32 indexed contentHash, uint256 paidUntil);
+    event Refunded(bytes32 indexed contentHash, address indexed to, uint256 amount);
+    event StateChanged(bytes32 indexed contentHash, State state);
+    event Attested(bytes32 indexed contentHash, address indexed attestor, uint256 bytesStored, bytes32 manifestHash);
+    event AttestationChallenged(bytes32 indexed contentHash, address indexed challenger, bytes32 reasonHash);
+
+    error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
+    error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
+
+    modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
+    modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
+
+    constructor(address usdc_, uint256 pricePerByteYear_, uint256 graceSeconds_) {
+        if (usdc_ == address(0) || pricePerByteYear_ == 0 || graceSeconds_ == 0) revert ZeroAddr();
+        usdc = IERC20S(usdc_); owner = msg.sender;
+        pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
+    }
+    function setAttestor(address a) external onlyOwner { attestor = a; }
+    function setPricing(uint256 p, uint256 g) external onlyOwner {
+        if (p == 0 || g == 0) revert BadAmount(); pricePerByteYear = p; graceSeconds = g; }
+
+    function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
+        return bytesStored * pricePerByteYear * years_;
+    }
+    function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
+        if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
+        uint256 amount = quotePrepay(bytesStored, years_);
+        Entry storage e = entries[contentHash];
+        if (e.payer == address(0)) { e.payer = msg.sender; e.bytesStored = bytesStored; e.state = State.Prepaid; }
+        else {
+            if (e.payer != msg.sender) revert NotPayer(); // no stranger top-up refundable to payer
+            if (e.bytesStored != bytesStored) revert BadAmount(); // one entry, one size truth
+        }
+        require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
+        e.balance += amount;
+        uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
+        e.paidUntil = base + years_ * 365 days;
+        e.graceUntil = e.paidUntil + graceSeconds;
+        if (e.committed) e.state = State.Active;
+        emit Prepaid(contentHash, msg.sender, amount, e.paidUntil);
+    }
+    /// @notice Manifest-last commit marker: from here, never-delete applies.
+    function markCommitted(bytes32 contentHash, bytes32 manifestHash, uint256 bytesStored) external {
+        if (msg.sender != attestor && msg.sender != owner) revert NotAttestor();
+        Entry storage e = entries[contentHash];
+        if (e.payer == address(0)) revert NoEntry();
+        if (e.committed) revert AlreadyCommitted();
+        if (manifestHash == bytes32(0) || bytesStored != e.bytesStored) revert BadAmount();
+        e.committed = true; e.manifestHash = manifestHash; e.bytesStored = bytesStored;
+        e.state = block.timestamp <= e.paidUntil ? State.Active : State.Grace;
+        emit Committed(contentHash, manifestHash, bytesStored);
+    }
+    function refreshState(bytes32 contentHash) public returns (State) {
+        Entry storage e = entries[contentHash];
+        if (!e.committed) return e.state;
+        State s = block.timestamp <= e.paidUntil ? State.Active
+            : block.timestamp <= e.graceUntil ? State.Grace : State.ExportOnly;
+        if (s != e.state) { e.state = s; emit StateChanged(contentHash, s); }
+        return s;
+    }
+    /// @notice The never-delete rule, as a view sweep code must consult.
+    function sweepAllowed(bytes32 contentHash) external view returns (bool) {
+        return !entries[contentHash].committed;
+    }
+    function refundUnused(bytes32 contentHash) external nonReentrant {
+        Entry storage e = entries[contentHash];
+        if (e.payer != msg.sender) revert NotPayer();
+        if (e.committed) revert AlreadyCommitted(); // committed prepay funds retention
+        uint256 amount = e.balance; e.balance = 0; e.paidUntil = 0; e.graceUntil = 0;
+        e.state = State.None; e.payer = address(0); e.bytesStored = 0;
+        if (amount > 0) require(usdc.transfer(msg.sender, amount), "USDC");
+        emit Refunded(contentHash, msg.sender, amount);
+    }
+    function attestStored(bytes32 contentHash, uint256 bytesStored, bytes32 manifestHash, uint256 asOf)
+        external returns (bool) {
+        if (msg.sender != attestor) revert NotAttestor();
+        Entry storage e = entries[contentHash];
+        if (!e.committed) revert NoEntry();
+        if (manifestHash != e.manifestHash || bytesStored != e.bytesStored) revert BadAmount();
+        if (asOf == 0 || asOf > block.timestamp) revert BadAmount();
+        _att[contentHash] = Attestation(msg.sender, bytesStored, manifestHash, asOf);
+        emit Attested(contentHash, msg.sender, bytesStored, manifestHash);
+        return true;
+    }
+    function lastAttestation(bytes32 contentHash) external view
+        returns (address, uint256, bytes32, uint256) {
+        Attestation storage a = _att[contentHash];
+        return (a.attestor, a.bytesStored, a.manifestHash, a.asOf);
+    }
+    function challengeAttestation(bytes32 contentHash, bytes32 reasonHash) external {
+        emit AttestationChallenged(contentHash, msg.sender, reasonHash);
+    }
+}
+
+/// @notice Signed profile metadata (layout 22). Address is identity; name is
+/// a claim. A nameHash can be held by one address at a time (first claim,
+/// release by holder — D-IDENTITY-NAME); "verified" is a separate verifier
+/// attestation and is never implied by holding a name.
+contract BavProfileIdentity {
+    struct Profile { bytes32 nameHash; string avatarURI; bytes32 metadataHash;
+        uint256 updatedAt; bool verified; }
+    address public owner;
+    address public verifier;
+    mapping(address => Profile) public profiles;
+    mapping(bytes32 => address) public nameHolder;
+    event ProfileSet(address indexed who, bytes32 indexed nameHash, bytes32 metadataHash);
+    event NameReleased(address indexed who, bytes32 indexed nameHash);
+    event VerifiedSet(address indexed who, bool verified);
+    error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
+    constructor() { owner = msg.sender; }
+    function setVerifier(address v) external { if (msg.sender != owner) revert NotOwner(); verifier = v; }
+
+    function profileDigest(address who, bytes32 nameHash, bytes32 metadataHash, uint256 expiry)
+        public view returns (bytes32) {
+        return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
+            keccak256(abi.encode("BAV-PROFILE-v2", who, nameHash, metadataHash,
+                block.chainid, address(this), expiry))));
+    }
+    function setProfile(bytes32 nameHash, string calldata avatarURI, bytes32 metadataHash,
+        uint256 expiry, bytes calldata sig) external {
+        if (block.timestamp > expiry) revert StaleProfile();
+        if (nameHash == bytes32(0) || bytes(avatarURI).length > 512) revert BadSignature();
+        if (sig.length != 65) revert BadSignature();
+        bytes32 r; bytes32 s; uint8 v;
+        assembly { r := calldataload(sig.offset) s := calldataload(add(sig.offset, 32))
+            v := byte(0, calldataload(add(sig.offset, 64))) }
+        if (v != 27 && v != 28) revert BadSignature();
+        if (uint256(s) > 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D576E7357A4501DDFE92F46681B20A0)
+            revert BadSignature();
+        if (ecrecover(profileDigest(msg.sender, nameHash, metadataHash, expiry), v, r, s) != msg.sender)
+            revert BadSignature();
+        address holder = nameHolder[nameHash];
+        if (holder != address(0) && holder != msg.sender) revert NameTaken();
+        bytes32 old = profiles[msg.sender].nameHash;
+        if (old != bytes32(0) && old != nameHash && nameHolder[old] == msg.sender) delete nameHolder[old];
+        nameHolder[nameHash] = msg.sender;
+        bool wasVerified = profiles[msg.sender].verified;
+        profiles[msg.sender] = Profile(nameHash, avatarURI, metadataHash, block.timestamp, wasVerified);
+        emit ProfileSet(msg.sender, nameHash, metadataHash);
+    }
+    function releaseName() external {
+        bytes32 old = profiles[msg.sender].nameHash;
+        if (old != bytes32(0) && nameHolder[old] == msg.sender) delete nameHolder[old];
+        profiles[msg.sender].nameHash = bytes32(0);
+        emit NameReleased(msg.sender, old);
+    }
+    function setVerified(address who, bool verified) external {
+        if (msg.sender != verifier && msg.sender != owner) revert NotOwner();
+        if (profiles[who].nameHash == bytes32(0)) revert NoProfile(); // no verified ghost
+        profiles[who].verified = verified; emit VerifiedSet(who, verified);
+    }
+}
