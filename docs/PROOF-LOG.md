@@ -60,3 +60,11 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 2. `forge test` full Foundry suite including `BavCreatorGate`.
 3. Hardhat compile + 123-test V1 suite re-run at new HEAD.
 4. Deployment simulation / fork simulation of the V2 deploy order; only then consider deploy.
+
+
+## 2026-12-25 — surgical restore from 33847ae (web UI, main)
+- Present at 33847ae: profiles/registerProfile, entryCreator bypass, flat CANON_FEE send legs, shrink helpers, pending-sync/router back-pointer, WOTS/bulk. Missing: CREATOR const/pin, createAccount/AccountRequired, isGatewayTrack, anchoredGatewayCount, shared _hasEntry; slot-buy fees were per-qty.
+- Restored: c8a12ca CREATOR owner/treasury pin (ctor arg ignored), createAccount + AccountRequired gate in shared _createTrack/_mint (CREATOR exempt, exits ungated), gateway + anchoredGatewayCount, shared _hasEntry for entryStatus/hasEntryKey/canEnter (CREATOR no profile=1, entry creator=1, profiled anchored gateway holder=0); 8183960 hasEntryKey; a539cfc app ensureAccount; 1cebfb4 derived isGatewayTrack view (size shrink, no mapping); 21306c4 flat $0.02 slot-buy split per tx.
+- BavCreatorGate: members it references now exist; compile by inspection only. Foundry UNRUN (no forge in web UI), Hardhat UNRUN in this pass.
+- Size: ESTIMATE ONLY, not measured. Prior 24,447 B claim had ~129 B headroom; restored gate/count/_hasEntry likely exceed EIP-170 despite derived-view shrink. Recompile and measure before any deploy; shrink further if over.
+- Verdict: NOT deploy-ready until recompile size + forge test + Hardhat + deployment simulation pass. No clone/gas/deploy/transactions.
