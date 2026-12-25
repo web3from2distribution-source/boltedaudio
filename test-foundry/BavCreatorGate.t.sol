@@ -61,7 +61,7 @@ require(usdc.balanceOf(artist)-bA==570000,"seller price; artist leg 0 when selle
 require(usdc.balanceOf(CREATOR)-bC==10000,"$0.01 treasury leg to CREATOR");
 }
 function testSettleSlotBuyFlatTwoCentPerTx() public {
-vm.prank(artist); reg.mintBulk(track,2,20000); vm.prank(artist); reg.pinForSale(1,570000); vm.prank(artist); reg.pinForSale(2,570000); vm.prank(artist); uint cid=camp.createCampaign(track,570000,1000,block.timestamp+7 days);
+bytes32[] memory hs=new bytes32[](10); for(uint i=0;i<10;i++) hs[i]=bytes32(uint256(6400+i)); vm.prank(artist); reg.bulkMint(track,10,1,100000,hs); vm.prank(artist); reg.pinForSale(1,570000); vm.prank(artist); reg.pinForSale(2,570000); vm.prank(artist); uint cid=camp.createCampaign(track,570000,1000,block.timestamp+7 days);
 uint bC=usdc.balanceOf(CREATOR); uint bF=usdc.balanceOf(fan);
 // qty 2 in ONE tx: gross 1140000 + flat $0.02 total fees (not per copy).
 vm.prank(fan); uint total=camp.buySlotDirect(cid,2,1160000);

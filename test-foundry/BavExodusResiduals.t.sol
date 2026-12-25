@@ -23,7 +23,7 @@ contract BavExodusResidualsTest {
         address[3] memory who = [artist, fan, guest];
         for (uint256 i = 0; i < 3; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            if (who[i] != guest) { vm.prank(who[i]); reg.createAccount(); } vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); // guest starts profile-less for entryStatus 3, registers in test
         }
         vm.prank(artist);
         entryTrack = reg.createTrack(570_000, bytes32(uint256(0xE1)), MediaType.MP4,
@@ -104,13 +104,13 @@ contract BavRouterRegistryCheckTest {
         BoltedAudioValueRegistryV2 reg = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
         BoltedAudioValueRegistryV2 other = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
         BoltedCommissionCampaignsV2 wrong = new BoltedCommissionCampaignsV2(address(other));
-        vm.expectRevert(); reg.setCommissionRouter(address(wrong));
-        vm.expectRevert(); reg.setCommissionRouter(address(usdc)); // non-router contract
+        vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); vm.expectRevert(); reg.setCommissionRouter(address(wrong)); // treasury is CREATOR-pinned owner
+        vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); vm.expectRevert(); reg.setCommissionRouter(address(usdc)); // non-router contract
         BoltedCommissionCampaignsV2 right = new BoltedCommissionCampaignsV2(address(reg));
-        reg.setCommissionRouter(address(right));
+        vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); reg.setCommissionRouter(address(right));
         require(reg.commissionRouter()==address(right),"bound router set");
         // rotation proposal also checked
-        vm.expectRevert(); reg.setCommissionRouter(address(wrong));
+        vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); vm.expectRevert(); reg.setCommissionRouter(address(wrong)); // treasury is CREATOR-pinned owner
         require(reg.pendingRouter()==address(0),"wrong rotation not proposed");
     }
 }
