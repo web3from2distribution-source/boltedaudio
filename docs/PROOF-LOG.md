@@ -2,6 +2,14 @@
 
 Each entry is tied to the exact HEAD it was measured at. Do not carry a result forward to a later HEAD without re-running it.
 
+## 2026-12-25 — BAV cross-reference pass (GitHub web UI, main)
+
+- HEAD before: `587ce52` (expected/verified). No clone, no gas, no deploy. `REGISTRY_V2` remains `false`; V2 canonical only after deploy+verify and Mr. Redd's deploy word.
+- Rulings applied: owner/treasury pinned CREATOR `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27` (no owner-transfer path in registry/storage/identity); mint $0.01/copy treasury, artist own price; send $0.02/tx 50/50; creator exempt from account gate, every creation key exits ungated; WOTS/bulk/fees atop gas, playback/storage policies unchanged.
+- Fixed: shared `_requireAccount/_requireAccountFor` gates hear/pin/buy/send(non-exit)/settle-buyer, recipients never auto-profiled; swap-pop index deletes; slot-buy flat $0.02/tx artist+treasury legs regardless of seller/qty; CREATOR in constants, stray `treasury_` ctor arg removed (tests/deploy docs aligned); `_pay` balance-delta standard-USDC guard; `bindingHash` v3 (chainId+registry) lib+caller; QuoteLib single canonical hash + `validateMath`, expiry inclusive (valid at expiry, stale after); duplicate `hasEntryKey` deleted — correction: it is `_hasEntry(who) <= 1`, NOT `!= 2` as an earlier entry claimed.
+- Storage/identity: vestingStart reset on prepay, balance-delta credit + `Renewed`, monotonic `attestStored`, `refundUnused` deletes entry, `ZeroAddr`/`BadAmount`/`ZeroNameHash`/`BadURI` split correctly, profile nonce in digest (replay consumed). Campaigns: `maxJoinedMinBps` ratchet removed, local `BadQty` via shared `_requireLiveQty`, affiliate zero guard, `SlotUnpinned`; `IRegistryV2` signatures match registry. App: `ensureAccount` gated on `REGISTRY_V2` (live V1 untouched), creator exempt, single mint covered, duplicate `profiles` ABI removed. Batch caps: operational 100 vs bulk `MAX_BATCH` 10000 — 10000 is a ceiling, not a gas-safe default. Router rotation remains propose/execute/cancel with timelock+expiry.
+- Honest status: Foundry/Hardhat were NOT run in this pass (web UI only, no clone). Registry size was NOT re-measured; prior conflicting figures (24,631 over / 24,496 under the 24,576 limit) cannot both carry forward. Net registry change is roughly size-neutral (owner-transfer removal vs gates/`_pay` delta/helper), estimate ±200 bytes — an estimate only. Left: recompile + size check, forge/Hardhat runs, app simulation, any further rulings, deploy word.
+
 ## 2026-12-25 — review-fix pass (web UI, main)
 
 - HEAD before this pass: `0d80ee0301e11feba74981e4bdb7345244af846d`
