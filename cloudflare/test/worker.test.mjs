@@ -759,6 +759,16 @@ function mockR2() {
     master: { plainBytes: 12345, totalPieces: 1 } }));
   ok("mismatched retry aborts orphan multipart, opens fresh",
     s3.json.master.resumed === false && r2.uploads.size === 2);
+  ok("resume sessionId stable on reuse, changes on replacement",
+    s1.json.master.sessionId === s2.json.master.sessionId &&
+    s3.json.master.sessionId !== s1.json.master.sessionId &&
+    s2.json.master.uploadId === s1.json.master.uploadId);
+  await rejects("old multipart token rejected after session replacement",
+    () => routes3.uploadChunk({ wallet: artist.address, contentHash: hash,
+      role: "master", index: 0, total: 2,
+      uploadSession: s1.json.master.sessionToken },
+      wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length)),
+    /stale multipart session/);
   // RPC fallback: first endpoint down, second answers.
   const profileResult = "0x" + "0".repeat(64 * 4 - 1) + "1";
   let rpcCalls = [];
