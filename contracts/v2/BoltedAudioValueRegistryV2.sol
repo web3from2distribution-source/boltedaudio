@@ -432,7 +432,7 @@ contract BoltedAudioValueRegistryV2 {
         _preflight(msg.sender, CANON_FEE);
         _pay(msg.sender, t.artist, CANON_FEE);
         emit SampleResult(msg.sender, trackId, 0, CANON_FEE);
-        emit FeeBreakdown(msg.sender, "SAMPLE", CANON_FEE, 0, 0, CANON_FEE);
+        _fee(msg.sender, "SAMPLE", CANON_FEE, 0, 0, CANON_FEE);
         return 0;
     }
     function sampleStatus(address who, uint256 trackId) external view returns (uint8) {
@@ -452,7 +452,7 @@ contract BoltedAudioValueRegistryV2 {
         pins[tokenId] = Pin(msg.sender, price, true); _addPin(tokenId);
         _pay(msg.sender, treasury, CANON_FEE);
         emit Pinned(tokenId, msg.sender, price);
-        emit FeeBreakdown(msg.sender, "PIN", 0, 0, CANON_FEE, CANON_FEE);
+        _fee(msg.sender, "PIN", 0, 0, CANON_FEE, CANON_FEE);
     }
     function unpinFromSale(uint256 tokenId) external { // exit: always allowed
         if (pins[tokenId].seller != msg.sender) revert NotTokenOwner();
@@ -481,7 +481,7 @@ contract BoltedAudioValueRegistryV2 {
         _move(tokenId, seller, msg.sender, false);
         if (anchor != bytes32(0)) _anchor(tokenId, anchor);
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, seller, s); _pay(msg.sender, treasury, tr);
-        emit FeeBreakdown(msg.sender, "BUY_PINNED", a, s, tr, total);
+        _fee(msg.sender, "BUY_PINNED", a, s, tr, total);
     }
 
     // ---- send/gift: exit transfers survive pause/freeze (layout 25) ----
@@ -511,7 +511,7 @@ contract BoltedAudioValueRegistryV2 {
         _removePin(tokenId); _move(tokenId, msg.sender, to, exitWaived); // recipient creates account explicitly
         if (anchor != bytes32(0)) _anchor(tokenId, anchor);
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
-        emit FeeBreakdown(msg.sender, "SEND", a, 0, tr, total);
+        _fee(msg.sender, "SEND", a, 0, tr, total);
     }
     function sendBatch(uint256[] calldata tokenIds, address to) external nonReentrant {
         _sendBatch(tokenIds, to, new bytes32[](0));
@@ -539,7 +539,7 @@ contract BoltedAudioValueRegistryV2 {
         }
         // recipient creates account explicitly via createAccount()
         _payArtistLeg(msg.sender, t.artist, a); _pay(msg.sender, treasury, tr);
-        emit FeeBreakdown(msg.sender, "SEND_BATCH", a, 0, tr, total);
+        _fee(msg.sender, "SEND_BATCH", a, 0, tr, total);
     }
     function _move(uint256 tokenId, address from, address to, bool exitWaived) internal {
         bytes32 old = tokenWotsPkHash[tokenId];
@@ -654,7 +654,7 @@ contract BoltedAudioValueRegistryV2 {
         return a.length == 0 ? 0 : a[0];
     }
     /// @notice Authoritative entry check agreeing with entryStatus/canEnter: CREATOR or entry-track creator bypass, or a profiled holder of ANY anchored gateway copy. entryKeyToken only names an entryTrack copy and may return 0 for other gateway holders and for bypasses; hasEntryKey is authoritative. 
-    function hasEntryKey(address who) public view returns (bool) { return who == CREATOR || (entryTrackId != 0 && who == entryCreator()) || (profiles[who] && anchoredGatewayCount[who] != 0); }
+    function hasEntryKey(address who) public view returns (bool) { return canEnter(who); } // == entryStatus 0/1; single source
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
@@ -788,7 +788,7 @@ contract BoltedAudioValueRegistryV2 {
         _payArtistLeg(buyer, t.artist, artistAmt); _pay(buyer, seller, sellerAmt);
         if (commission > 0) _pay(buyer, affiliate, commission);
         _pay(buyer, treasury, treasuryAmt);
-        emit FeeBreakdown(buyer, "SLOT_BUY", artistAmt, sellerAmt, treasuryAmt, total);
+        _fee(buyer, "SLOT_BUY", artistAmt, sellerAmt, treasuryAmt, total);
     }
 
     function setPaused(bool p, bytes32 reasonHash) external onlyOwner {
