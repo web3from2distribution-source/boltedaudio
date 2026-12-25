@@ -828,6 +828,11 @@ export function createRoutes({
       Date.now() - Number(prior.updatedAt ?? 0) < UPLOAD_SESSION_TTL * 1000 &&
       (!r2 || (prior.uploadId && prior.bakUploadId));
     let uploadId = null, bakUploadId = null, storedParts = [];
+    // Resume binding: one sessionId per multipart pair. Parts/etags are
+    // valid only under the sessionId+uploadIds that stored them.
+    let sessionId = reusable && prior.sessionId ? prior.sessionId
+      : (globalThis.crypto?.randomUUID ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
     if (reusable) {
       uploadId = prior.uploadId; bakUploadId = prior.bakUploadId;
       storedParts = Array.isArray(prior.parts) ? prior.parts : [];
@@ -841,14 +846,14 @@ export function createRoutes({
     await writeUploadState(contentHash, role, {
       wallet: String(wallet).toLowerCase(), plainBytes, totalPieces,
       sizing: 1,
-      sampleHash, uploadId, bakUploadId, parts: storedParts,
+      sampleHash, uploadId, bakUploadId, sessionId, parts: storedParts,
       updatedAt: Date.now()
     });
     return { alreadyStored: false, totalPieces, plainBytes,
-      resumed: !!reusable, storedParts,
+      resumed: !!reusable, storedParts, uploadId, bakUploadId, sessionId,
       storage: r2 ? "r2-multipart" : "kv-pieces",
       ...makeSession("upload", wallet, 0, { contentHash, role, plainBytes,
-        totalPieces, uploadId, bakUploadId, sampleHash },
+        totalPieces, uploadId, bakUploadId, sessionId, sampleHash },
         UPLOAD_SESSION_TTL) };
   }
   function uploadClaims(token, wallet, contentHash, role) {
@@ -857,6 +862,19 @@ export function createRoutes({
         !eq(c.contentHash, contentHash) || (role && c.role !== role))
       throw new Error("bad upload session");
     return c;
+  }
+  // Current server state must match the session claims exactly, else the
+  // token belongs to a replaced/dead multipart: refuse, never upload or
+  // complete parts under the wrong session.
+  async function requireBoundState(claims, contentHash, role) {
+    const state = await readUploadState(contentHash, role);
+    if (!state || state.sessionId !== claims.sessionId ||
+        state.uploadId !== claims.uploadId || state.bakUploadId !== claims.bakUploadId ||
+        !eq(state.wallet ?? "", claims.wallet) ||
+        state.plainBytes !== claims.plainBytes || state.totalPieces !== claims.totalPieces ||
+        (state.sampleHash ?? null) !== (claims.sampleHash ?? null))
+      throw new Error("stale multipart session — reopen the upload session to resume");
+    return state;
   }
   async function validateWrapped(part, contentHash, role) {
     let wrapped;
@@ -893,6 +911,24 @@ export function createRoutes({
       };
       const parts = norm(part.chunked?.parts);
       const bakParts = norm(part.chunked?.bakParts);
+      const bound = await readUploadState(contentHash, role);
+      const alreadyComplete = async () => {
+        for (const key of [name, `${name}.bak`]) {
+          const head = await r2.head(key).catch(() => null);
+          if (!head || head.size !== bytes) return false;
+        } return true;
+      };
+      if (bound) {
+        await requireBoundState(claims, contentHash, role);
+        const recorded = new Map((bound.parts ?? []).map((x) => [x.partNumber, x]));
+        for (let i = 0; i < claims.totalPieces; i++) {
+          const rec = recorded.get(i + 1);
+          if (!rec || rec.etag !== parts[i].etag || rec.bakEtag !== bakParts[i].etag)
+            throw new Error("upload parts do not match this multipart session — resume upload");
+        }
+      } else if (!(await alreadyComplete())) {
+        throw new Error("stale multipart session — reopen the upload session to resume");
+      }
       // Idempotent commit: if a previous final call already completed
       // both objects (response lost in transit), do not complete again.
       // Per-object: if a previous commit completed only one object
@@ -1018,19 +1054,17 @@ export function createRoutes({
         }
         const name = mediaName(h, role === "sample");
         if (r2) {
+          const boundState = await requireBoundState(claims, h, role);
           const part = await r2.resumeMultipartUpload(name, claims.uploadId)
             .uploadPart(i + 1, bytes);
           const bakPart = await r2.resumeMultipartUpload(`${name}.bak`, claims.bakUploadId)
             .uploadPart(i + 1, bytes);
-          const state = await readUploadState(h, role);
-          if (state && state.uploadId === claims.uploadId) {
-            state.parts = (Array.isArray(state.parts) ? state.parts : [])
-              .filter((x) => x.partNumber !== i + 1);
-            state.parts.push({ partNumber: i + 1, etag: part.etag,
-              bakEtag: bakPart.etag });
-            state.updatedAt = Date.now();
-            await writeUploadState(h, role, state);
-          }
+          boundState.parts = (Array.isArray(boundState.parts) ? boundState.parts : [])
+            .filter((x) => x.partNumber !== i + 1);
+          boundState.parts.push({ partNumber: i + 1, etag: part.etag,
+            bakEtag: bakPart.etag });
+          boundState.updatedAt = Date.now();
+          await writeUploadState(h, role, boundState);
           return { json: { ok: true, index: i, total, backup: true,
             partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
             sha256: sha256Hex(bytes) } };
