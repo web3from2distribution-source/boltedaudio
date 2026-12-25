@@ -750,7 +750,7 @@ contract BoltedAudioValueRegistryV2 {
         if (commissionBps > 0 && (affiliate == address(0) || affiliate == seller
             || affiliate == buyer || affiliate == t.artist)) revert SelfDealing();
         uint256 artistAmt = seller == t.artist ? 0 : fees.sendArtistFee * qty;
-        uint256 treasuryAmt = fees.sendTreasuryFee * qty;
+        uint256 treasuryAmt = fees.sendTreasuryFee;
         uint256 gross = pricePerCopy * qty;
         uint256 commission = (gross * commissionBps) / 10_000;
         uint256 sellerAmt = gross - commission;
