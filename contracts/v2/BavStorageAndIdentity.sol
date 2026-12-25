@@ -35,7 +35,7 @@ contract BavStorageLedger is IStorageAttestor {
     IERC20S public immutable usdc;
     address public constant owner = CREATOR; // pinned, no transfer path
     address public attestor; // storage provider / scrubber signer role
-    uint256 public pricePerByteYear; // USDC base units; D-STORAGE-PRICE
+    uint256 public pricePerByteYear; uint256 public constant PRICE_SCALE = 20000; uint256 public constant GB_BYTES = 1_000_000_000; uint256 public constant PRICE_PER_GB_YEAR = 450_000;
     uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
     mapping(bytes32 => Entry) public entries;
     mapping(bytes32 => Attestation) internal _att;
@@ -85,7 +85,7 @@ contract BavStorageLedger is IStorageAttestor {
         if (p == 0 || g == 0) revert BadAmount(); pricePerByteYear = p; graceSeconds = g; }
 
     function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
-        return bytesStored * pricePerByteYear * years_;
+        uint256 n = bytesStored * pricePerByteYear * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; // ruling4 ceil; arg pricePerByteYear=9 exact at 1GB: 450000 micro = $0.45/GB/year
     }
     function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
         if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
