@@ -20,7 +20,18 @@ Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 4. **Entry gate:** register workpiece on V2, artist bulk-mints key deck
    (10 = $0.10), then `setEntryGate(trackId)` once, set Worker
    `ENTRY_TRACK_ID` to that id, creator wallet sole bypass.
-5. **Audit/source verify:** Exodus uniform-key review reconsidered
+5. **Batch ceiling / app cap:** V2 `MAX_BATCH=10,000` is mint-quote/bulk
+   headroom only. App `APP_MAX_BATCH=100` is the only user-facing batch and
+   checkout cap until a later revenue/operations unlock. Send, anchor,
+   campaign settlement, and collection paging stay operationally capped at
+   100. Local measurement at 100 copies was ~15.96M gas (~159k/copy); at
+   325 gwei and POL $0.056, gas was about one-third of artist mint fees
+   ($0.29 gas vs $1.00 fees at 100; estimate, not guarantee). Extrapolated
+   10,000-copy single-call gas (~1.59B) will exceed ordinary Polygon block
+   and wallet/RPC limits, so unlocking above 100 requires chunked,
+   resumable app orchestration, indexer/scan-cap work, live gas estimation,
+   and a separate decision — never just raising the UI number.
+6. **Audit/source verify:** Exodus uniform-key review reconsidered
    2026-12-24 (docs/rebuild/UNIFORM-KEY-RECONSIDERED.md: PendingKey/
    Revoked states, key-file epoch+checksum, receipt truth; same-hash
    rejected, per-token lines kept) + PolygonScan Standard-JSON verify same day for
@@ -29,14 +40,14 @@ Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 
 ## Exact deploy contents (when word is given)
 Contracts, in order, Polygon mainnet, deployer = owner wallet:
-1. `BoltedAudioValueRegistryV2(usdc, treasury, FeeSchedule(10000×5), 10000)`
+1. `BavWotsVerifier()` then `BoltedAudioValueRegistryV2(usdc, treasury, FeeSchedule(10000×5), 450000)`; `registry.setWotsVerifier(verifier)` (set-once)
    - usdc = native Polygon USDC `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359`
    - treasury = pay wallet `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27`
    - fees all $0.01 (pin fee $0.01); `minPinPrice=450000` locked:
      minimum price $0.45 across board (45 min × $0.01/min). Constructor
      rejects any other floor; create/set-price/pin/campaign enforce it.
 2. `BoltedCommissionCampaignsV2(registryV2)`
-3. `registry.setCommissionRouter(campaignsV2)` (set-once)
+3. `registry.setCommissionRouter(campaignsV2)` (initial set; later rotation timelocked 2 days). Owner should be multisig; two-step owner transfer.
 4. Optional, separate word: `BavStorageLedger(usdc, pricePerByteYear,
    graceSeconds)` + `BavProfileIdentity()` — storage price must encode
    first-GB-free + $0.05/GB/month policy off-chain; ledger alone does not.
@@ -53,6 +64,7 @@ App/server flip, same release:
 - [ ] E2E staging green + full Foundry/app/Worker suites (reconsidered
       run recorded exodus-reconsidered.md; rerun at exact deploy commit)
 - [ ] Browser staging: real upload→register→mint→play→gift on local/fork
+- [ ] Exodus re-review of fix-first commit (paid playback, vesting storage, governance, indexes, self-dealing, badge, anchor proof, sync consent, resume binding)
 - [ ] Storage/identity in or out decided (pin/min price locked $0.45)
 - [ ] Deployer/treasury/creator wallets confirmed; POL+USDC balances read
 - [ ] Standard-JSON packs generated from exact commit; verify same day

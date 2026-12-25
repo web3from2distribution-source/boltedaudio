@@ -7,7 +7,7 @@ canonical addresses. Sim/compile evidence is in logs/ and is not E2E.
 | # | Area | Expected |
 |---|---|---|
 | 1 | Creator single mint $0.25 track | Paid $0.01, back $0, net $0.01 + gas separate; MintReceipt matches |
-| 2 | Artist bulk 100 / fan bulk 100 | $1.00 / $26.00 + gas; both succeed; qty 9/101 revert BadQty |
+| 2 | Artist bulk 100 / fan bulk 100 | $1.00 / $26.00 + gas; both succeed; app qty >100 blocked; contract quote 10,000 allowed, 10,001 reverts BadQty; large single tx may exceed block/RPC gas |
 | 3 | Quote receipt | Price change / split-swap / stale / wrong chain → revert, UI requotes |
 | 4 | Front-run single mint | FirstId revert, pattern not bound to wrong token, requote path |
 | 5 | No-signature mint/buy/send | NO_WOTS_SIGNATURE before prompt, nothing sent |
