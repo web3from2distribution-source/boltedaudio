@@ -44,12 +44,12 @@ contract BavE2EStagingTest {
         require(b-usdc.balanceOf(artist)==100000,"artist10 $0.10");
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.bulkMint(track,10,13,5800000,hashes(10,300));
-        require(b-usdc.balanceOf(guest)==5800000,"fan10 $5.80");
+        require(b-usdc.balanceOf(guest)==5800000&&reg.canPlay(3,guest),"guest10 5.80");
         // Pin/buy exact token, anchored immediately.
         vm.prank(artist); reg.pinForSale(3,570000);
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.buyPinnedAndAnchor(3,590000,bytes32(uint256(401)));
-        require(b-usdc.balanceOf(guest)==580000&&reg.canPlay(3,guest),"pin buy $0.57+$0.01 treasury; artist leg 0 when seller is artist (ruling pending)");
+        require(b-usdc.balanceOf(guest)==590000&&reg.canPlay(3,guest),"ruling1 pin buy price+0.02 split 50/50 seller=artist");
         // Gift with unknown recipient pattern: explicit pending-key, then
         // recipient Sync (anchorBatch) re-anchors and entry opens.
         address invitee=address(0x99); usdc.mint(invitee,1000000);
