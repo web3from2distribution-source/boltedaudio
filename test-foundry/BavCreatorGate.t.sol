@@ -14,8 +14,8 @@ address CREATOR=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;
 uint256 track; uint256 track2;
 function setUp() public {
 usdc=new MockUSDC2();
-// treasury arg (artist) must be ignored: pinned to CREATOR.
-reg=new BoltedAudioValueRegistryV2(address(usdc),artist,BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+// no treasury arg: owner/treasury pinned to CREATOR constants.
+reg=new BoltedAudioValueRegistryV2(address(usdc),BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
 camp=new BoltedCommissionCampaignsV2(address(reg));
 vm.prank(CREATOR); reg.setCommissionRouter(address(camp));
 address[3] memory who=[artist,fan,guest];
@@ -26,7 +26,7 @@ vm.prank(artist); track2=reg.createTrack(570000,bytes32(uint256(2)),MediaType.MP
 }
 function testOwnerTreasuryPinnedCreator() public {
 require(reg.owner()==CREATOR,"owner pinned CREATOR");
-require(reg.treasury()==CREATOR,"treasury pinned CREATOR, ctor arg ignored");
+require(reg.treasury()==CREATOR,"treasury pinned CREATOR");
 }
 function testCreatorExemptNoAccount() public {
 require(!reg.profiles(CREATOR),"creator has no account");
