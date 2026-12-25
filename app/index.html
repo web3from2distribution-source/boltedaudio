@@ -197,7 +197,7 @@
         <button class="ghost small" id="syncKeyFileBtn"><span class="stepNo">2</span>Sync with library</button>
         <button class="ghost small" id="downloadKeyFileBtn">Download current file</button>
       </div>
-      <p class="note">One file per wallet. After you upload it, basic sync runs behind the scenes on entry/play and catalog changes: lines and anchors update in this same file. Sync button only reprints/downloads the newest file.</p>
+      <p class="note">One file per wallet. Press <b>Sync with library</b> once to consent to background sync for this wallet. After that, basic sync runs behind the scenes on entry/play; any background change shows a <b>pending-sync marker</b> until you press Sync again to reprint/download the newest file. Without consent, nothing spends gas or changes your file behind the scenes.</p>
     </div>
     <div id="libraryGrid" class="grid"></div>
   </section>
@@ -316,7 +316,7 @@
         <li>Optional but recommended: type a passphrase before downloading. Keep that passphrase with the file record; without it, that encrypted printing cannot be opened.</li>
         <li>Returning: press <b>Upload my key file</b> and choose the newest printing for the connected wallet. Enter its passphrase if it asks.</li>
         <li>Check the key-file box: filename, file size, wallet, number of WOTS lines, last NFT lock used, and the whole collection list must look right.</li>
-        <li>After upload, <b>basic sync runs behind the scenes</b>: missing lines are written, lines for copies you no longer own are removed, pending copies are anchored, and the collection list updates. If anchoring needs gas, the exact blocker is one wallet signature.</li>
+        <li>Press <b>Sync with library</b> once — that is your consent for background sync on this wallet, and it reprints/downloads the newest file. After consent, <b>basic sync runs behind the scenes</b> on entry/play: missing lines are written, lines for copies you no longer own are removed, pending copies are anchored. A visible <b>pending-sync marker</b> means the file on disk is stale: press Sync to download the newest printing. Without consent, no gas is spent and nothing changes behind the scenes.</li>
         <li>After minting, buying, sending, or gifting, the app prints/downloads the newest file. Keep that newest printing and replace the older one in your safe place.</li>
         <li>Do <b>not</b> generate a new seed to fix a small problem. A new seed is a new identity and old lines still need the old file. Only replace it if you understand that and the app asks you to type REPLACE.</li>
       </ol>
@@ -354,7 +354,7 @@
       <h3 style="margin-top:28px">5. Mint copies</h3>
       <ol>
         <li>Upload your key file first. Every copy is a key: NFT ownership plus its own anchored WOTS line unlocks it.</li>
-        <li>Find your creation and press <b>Mint 1 copy</b>, or use batch mint where shown for 10–100 copies.</li>
+        <li>Find your creation and press <b>Mint 1 copy</b>, or use batch mint where shown for 10–100 copies. The app shows at most <b>100 copies</b> per batch for now, even though the contract ceiling is higher; larger batches stay locked until revenue and operations can support them safely.</li>
         <li>Read the exact quote in the status box. Artist minting your own work: <b>$0.01 per copy</b> gross and net, plus gas. You do not pay your own price to yourself.</li>
         <li>Fan minting: work price + <b>$0.01 per copy</b>, plus gas. Example: $0.57 work = $0.58 for one fan copy; 10 fan copies = $5.80. Artist 10 copies = $0.10.</li>
         <li>If USDC allowance is short, approve exactly the quoted USDC first. That approval is a separate wallet signature and does not mint by itself. Then approve the mint signature.</li>
@@ -421,7 +421,9 @@
       <b>Pin:</b> $0.01 + gas. <b>Unpin:</b> $0 + gas. <b>Buy pinned:</b> listed price + $0.02 split per copy + gas
       ($0.01 split when seller is artist). <b>Send/gift:</b> $0.02 split + gas ($0.01 artist-sent); batch $0.02 flat to 100 where shown.
       <b>Storage:</b> first 1 GB free, then $0.05/GB/month separate where storage billing is active.
-      Polygon gas is always separate and changes with the network; USDC fees never hide inside gas.</p>
+      Polygon gas is always separate and changes with the network; USDC fees never hide inside gas.
+      At one measured rate (325 gwei, POL $0.056), batch-mint gas was roughly <b>one-third of the $0.01-per-copy artist mint fees</b>;
+      that is an estimate at that rate, not a guarantee, and your wallet shows the live gas before you sign.</p>
 
       <h3 style="margin-top:28px">12. Errors and exact blockers</h3>
       <ul>
@@ -495,6 +497,12 @@ const POLYGON_CHAIN_ID = 137;
 const REGISTRY_V2 = false;
 const IPFS_GATEWAY = "https://ipfs.io/ipfs/";
 const SCAN_LIMIT = 1000; // client-side scan cap until an indexer exists
+/* Contract mint ceiling is 10,000, but the app intentionally shows and
+   allows only 100 copies per batch/checkout until a later revenue and
+   operations unlock. Large single transactions can exceed Polygon block
+   or wallet/RPC gas limits; never raise this UI cap by itself. */
+const CONTRACT_MAX_BATCH = 10000;
+const APP_MAX_BATCH = 100;
 /* Entry gate (BAV app only; dbprecept.us stays open). The key server is
    the single source of config: GET /entry returns the designated entry
    track (45-minute work, $0.45/copy = 1 penny/minute) once activated,
@@ -1244,7 +1252,7 @@ async function slotCard(slot, attribution = null) {
     <div class="meta">Per copy: + send fee 0.02 USDC split treasury/artist (0.01 if seller is the artist) + Polygon gas.
     Buy several and every copy settles at that same per-copy split, atomically in one transaction — exact totals shown before signing.</div>
     <div class="row">
-      <input type="number" min="1" max="${Math.min(count, 100)}" value="1" aria-label="Quantity (1 to ${Math.min(count, 100)} per checkout)" style="max-width:110px">
+      <input type="number" min="1" max="${Math.min(count, APP_MAX_BATCH)}" value="1" aria-label="Quantity (1 to ${Math.min(count, APP_MAX_BATCH)} per checkout)" style="max-width:110px">
       <span class="meta">of ${count} available</span>
     </div>
     <div class="row">
@@ -1269,8 +1277,8 @@ async function buySlot(slot, qty, attribution = null) {
   await requireEntry("buy copies");
   requireKeyFile();
   await requireTrackNotFrozen(slot.trackId, "buying copies");
-  if (!Number.isInteger(qty) || qty < 1 || qty > Math.min(slot.tokenIds.length, 100))
-    throw new Error("Quantity must be 1–" + Math.min(slot.tokenIds.length, 100) +
+  if (!Number.isInteger(qty) || qty < 1 || qty > Math.min(slot.tokenIds.length, APP_MAX_BATCH))
+    throw new Error("Quantity must be 1–" + Math.min(slot.tokenIds.length, APP_MAX_BATCH) +
       " per checkout (copies available in this slot: " + slot.tokenIds.length + ").");
   const tokenIds = slot.tokenIds.slice(0, qty);
 
@@ -1452,7 +1460,8 @@ async function mintBatch(trackId, quantity) {
   await requireEntry("mint copies");
   requireKeyFile();
   await requireTrackNotFrozen(trackId, "minting");
-  if (!Number.isInteger(quantity) || quantity < 10 || quantity > 100) throw new Error("Batch quantity must be 10–100 copies.");
+  if (!Number.isInteger(quantity) || quantity < 10 || quantity > APP_MAX_BATCH)
+    throw new Error("Batch quantity must be 10–" + APP_MAX_BATCH + " copies in the app for now.");
   const q = await registry.quoteBatchMint(trackId, quantity);
   // Each copy is programmed with its OWN independent WOTS pattern,
   // anchored on-chain at mint (one pkHash per tokenId).
@@ -1824,7 +1833,8 @@ async function persistUploadResume(cacheKey, state, session) {
       await crypto.subtle.wrapKey("raw", rawKey, kw, "AES-KW"))];
     await idbTx("uploads", "readwrite", (st) => st.put({ cacheKey,
       baseIv: [...state.baseIv], parts: [...state.parts], bakParts: [...state.bakParts],
-      iv: [...iv], encSession, wrappedTrackKey, expiresAt: Date.now() + 7 * 86400000 }));
+      iv: [...iv], encSession, wrappedTrackKey, binding: state.binding || null,
+      expiresAt: Date.now() + 7 * 86400000 }));
   } catch (_) { /* resume persistence is best-effort; in-tab state remains */ }
 }
 async function loadUploadResume(cacheKey) {
@@ -1842,7 +1852,8 @@ async function loadUploadResume(cacheKey) {
         { name: "AES-GCM", iv: new Uint8Array(rec.iv) }, gcm, new Uint8Array(rec.encSession))));
     }
     return { state: { trackKey, baseIv: new Uint8Array(rec.baseIv),
-      parts: new Map(rec.parts), bakParts: new Map(rec.bakParts) }, session };
+      parts: new Map(rec.parts), bakParts: new Map(rec.bakParts),
+      binding: rec.binding || null }, session };
   } catch (_) { return null; }
 }
 function clearUploadResume(cacheKey) {
@@ -1870,7 +1881,18 @@ async function encryptAndUploadStreaming(file, wrapKey, role, labelHash, plainHa
       parts: new Map(), bakParts: new Map() };
     uploadResumeCache.set(cacheKey, state);
   }
-  if (session.storedParts) {
+  // Resume parts are bound to ONE multipart session: if the server issued
+  // different uploadIds, restored etags belong to a dead multipart and are
+  // discarded (same key/IV kept, pieces re-upload). Server storedParts are
+  // adopted only for the session that issued them.
+  const binding = [session.uploadId || "", session.bakUploadId || "",
+    session.sessionId || ""].join("|");
+  if (state.binding && state.binding !== binding) {
+    state.parts.clear(); state.bakParts.clear();
+    setStatus("Upload session changed — old stored pieces belong to a dead multipart and will re-upload under the current session. Same key, no duplicate track.");
+  }
+  state.binding = binding;
+  if (session.storedParts && session.resumed) {
     // Same key + server-side etag record: adopt any piece the server
     // stored whose response never reached this tab.
     for (const x of session.storedParts)
@@ -3006,7 +3028,7 @@ function renderAlignment(a) {
       " · " + a.extra.length + " line(s) for NFTs no longer owned" + (a.extra.length ? " (#" + a.extra.join(", #") + ")" : "") +
       " · " + a.mismatched.length + " line(s) not matching the NFT's anchored pattern" + (a.mismatched.length ? " (#" + a.mismatched.join(", #") + ")" : "") +
       " · " + (a.pending ? a.pending.length : 0) + " pending-key (received, not yet anchored)" + (a.pending && a.pending.length ? " (#" + a.pending.join(", #") + ")" : "") +
-      ". Basic sync runs behind the scenes on entry/play; exact blocker is its anchor signature.";
+      ". Press Sync once to consent to background sync; after that it runs on entry/play and a pending-sync marker shows until you reprint.";
 }
 function formatBytes(n) {
   if (!Number.isFinite(n)) return "size unknown";
@@ -3031,7 +3053,10 @@ function renderKeyFileCollection() {
   const rows = [...keyFile.lines].sort((x,y)=>x.tokenId-y.tokenId).map((l) =>
     "<li>NFT #" + l.tokenId + " · track #" + l.trackId + " · WOTS " + esc(shortHash(l.pkHash)) +
     " · " + esc(status(l.tokenId)) + "</li>").join("");
-  el.innerHTML = "<b>Whole collection in this one file (" + keyFile.lines.length + " WOTS line" +
+  el.innerHTML = (pendingSyncMarker
+      ? "<b>Pending sync</b> (" + esc(pendingSyncMarker.reason) + "): " +
+        esc(pendingSyncMarker.detail) + "<br>" : "") +
+    "<b>Whole collection in this one file (" + keyFile.lines.length + " WOTS line" +
     (keyFile.lines.length === 1 ? "" : "s") + ")</b>" +
     (rows ? "<ul>" + rows + "</ul>" : "<br>No lines yet — background sync writes lines for every NFT key you own.") +
     (a && a.missing.length ? "<br>Owned without a line: #" + a.missing.join(", #") + " — background sync adds them." : "");
@@ -3252,6 +3277,25 @@ async function rewriteKeyFile(reason) {
 /* Reconcile lines against on-chain ownership: add lines for owned tokens
    missing one (mint/buy/receive), remove lines for tokens no longer
    owned (send/sell). Then rewrite + download. */
+/* Background-sync consent (Exodus fix-first): no surprise gas, no stale
+   file. Auto-sync runs ONLY after the user presses Sync once for this
+   wallet (consent stored per wallet). Without consent it only marks
+   pending-sync. With consent, background changes set a visible
+   pending-sync marker until explicit Sync reprints/downloads newest. */
+let pendingSyncMarker = null;
+function syncConsentKey() { return "bav-sync-consent:" + String(account || "").toLowerCase(); }
+function hasSyncConsent() {
+  try { return localStorage.getItem(syncConsentKey()) === "1"; } catch (_) { return false; }
+}
+function grantSyncConsent() {
+  try { localStorage.setItem(syncConsentKey(), "1"); } catch (_) {}
+}
+function markPendingSync(reason, detail) {
+  pendingSyncMarker = { reason: String(reason || "sync"), detail: String(detail || ""),
+    at: new Date().toISOString() };
+  renderKeyFileCollection();
+}
+function clearPendingSync() { pendingSyncMarker = null; renderKeyFileCollection(); }
 async function syncKeyFile(options = {}) {
   requireReady();
   if (!keyFile) throw new Error("Generate or upload your .bolt key file first.");
@@ -3274,9 +3318,14 @@ async function syncKeyFile(options = {}) {
   // Received NFTs arrive with no anchored pattern (transfer cleared the
   // previous owner's). Anchor YOUR pattern for each owned token whose
   // chain pattern does not match its line — gas only, one batch call.
-  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash }));
+  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash,
+    trackId: l.trackId, signature: l.signature, challenge: l.challenge }));
   const anchored = await ensureAnchored(pairs);
-  if (!options.background) await downloadKeyFile();
+  if (!options.background) { grantSyncConsent(); await downloadKeyFile(); clearPendingSync(); }
+  else if (added || removed || !anchored)
+    markPendingSync(options.reason || "background sync",
+      added + " added, " + removed + " removed" + (anchored ? "" : ", anchor not approved") +
+      " — press Sync with library to reprint/download the newest file.");
   await checkAlignment().catch(() => {});
   setStatus("Key file synced" + (options.background ? " behind the scenes" : " and newly printed") +
     ": " + added + " line(s) added, " + removed + " edited out, " +
@@ -3290,6 +3339,12 @@ let autoSyncInFlight = null;
 async function autoSyncLoadedKeyFile(reason) {
   if (!keyFile || !account || !registry ||
       keyFile.wallet.toLowerCase() !== account.toLowerCase()) return false;
+  if (!hasSyncConsent()) {
+    // No consent: never spend gas or mutate behind the scenes.
+    markPendingSync(reason, "press Sync with library once to consent to background sync for this wallet.");
+    setStatus("Pending sync: background sync needs your consent first — press Sync with library once. No gas was spent and your key file was not changed.");
+    return false;
+  }
   if (autoSyncInFlight) return autoSyncInFlight;
   autoSyncInFlight = (async () => {
     try { return await syncKeyFile({ background: true, reason }); }
@@ -3303,6 +3358,17 @@ async function autoSyncLoadedKeyFile(reason) {
    calls of up to 100 (gas only, no platform fee). Returns true when
    every pattern matches the chain, false if the user cancelled. */
 async function ensureAnchored(pairs) {
+  // Proof of possession before anchoring: only anchor a pkHash that the
+  // loaded key file's own WOTS signature actually recovers to, for this
+  // wallet/token/track challenge. Arbitrary patterns are never anchored.
+  for (const pair of pairs) {
+    if (pair.signature && pair.trackId != null) {
+      const challenge = pair.challenge || unlockChallenge(account, pair.tokenId, pair.trackId);
+      if (wotsVerifyPkHash(pair.signature, challenge) !== pair.pkHash.toLowerCase())
+        throw new Error("Anchor refused: key-file line for NFT #" + pair.tokenId +
+          " does not prove possession of its WOTS pattern. Restore the newest key file, then Sync.");
+    }
+  }
   const mismatched = [];
   for (const pair of pairs) {
     const anchored = await registry.tokenWotsPkHash(pair.tokenId);
@@ -3329,7 +3395,8 @@ async function ensureAnchored(pairs) {
 async function anchorKeyFile() {
   requireReady();
   requireKeyFile();
-  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash }));
+  const pairs = keyFile.lines.map((l) => ({ tokenId: l.tokenId, pkHash: l.pkHash,
+    trackId: l.trackId, signature: l.signature, challenge: l.challenge }));
   const done = await ensureAnchored(pairs);
   keyFileStatus(done
     ? "Every NFT's own WOTS pattern matches the chain."
