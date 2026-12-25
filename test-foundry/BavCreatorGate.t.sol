@@ -5,8 +5,8 @@ import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
 import "./BavRest.t.sol";
 /// CREATOR pinning + account gate + gateway entry + flat $0.02 splits.
 /// CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 (owner+treasury).
-contract BavCreatorGateTest {
-Vm2 vm = Vm2(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
+interface VmCG { function prank(address) external; function expectRevert(bytes4) external; } contract BavCreatorGateTest { // VmCG above: local cheatcodes like other suites' VmX; bytes4 overload keeps AccountRequired selector assertion
+VmCG vm = VmCG(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
 MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
 address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
 address noAcct=address(0x99);
@@ -21,8 +21,8 @@ vm.prank(CREATOR); reg.setCommissionRouter(address(camp));
 address[3] memory who=[artist,fan,guest];
 for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max); vm.prank(who[i]); usdc.approve(address(camp),type(uint256).max);}
 usdc.mint(noAcct,100000000); vm.prank(noAcct); usdc.approve(address(reg),type(uint256).max);
-vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(1)),MediaType.MP4,"m","s","c","t","BAV","A");
-vm.prank(artist); track2=reg.createTrack(570000,bytes32(uint256(2)),MediaType.MP4,"m2","s2","c2","t2","BAV2","A");
+vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(1)),MediaType.MP3,"https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
+vm.prank(artist); track2=reg.createTrack(570000,bytes32(uint256(2)),MediaType.MP3,"https://cdn.example/a2.boltenc","https://cdn.example/s2.boltenc","https://cdn.example/c2.png");
 }
 function testOwnerTreasuryPinnedCreator() public {
 require(reg.owner()==CREATOR,"owner pinned CREATOR");
@@ -36,7 +36,7 @@ vm.prank(CREATOR); reg.mintCopy(track,1,10000,bytes32(uint256(11))); uint id=1;
 require(reg.canPlay(id,CREATOR),"creator mint without account plays");
 }
 function testNonCreatorWithoutAccountReverts() public {
-vm.prank(noAcct); vm.expectRevert(BoltedAudioValueRegistryV2.AccountRequired.selector); reg.createTrack(570000,bytes32(uint256(3)),MediaType.MP4,"m","s","c","t","BAV","A");
+vm.prank(noAcct); vm.expectRevert(BoltedAudioValueRegistryV2.AccountRequired.selector); reg.createTrack(570000,bytes32(uint256(3)),MediaType.MP3,"https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
 vm.prank(noAcct); vm.expectRevert(BoltedAudioValueRegistryV2.AccountRequired.selector); reg.mintCopy(track,1,580000,bytes32(uint256(12)));
 require(!reg.hasEntryKey(noAcct)&&!reg.canEnter(noAcct),"no account no entry");
 }
