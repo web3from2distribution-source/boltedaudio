@@ -513,7 +513,7 @@ const MIN_PRICE_USDC = 450000n; // $0.45 = 45 min x $0.01/min, across the board
 const PIN_FEE_USDC = 10000n; // $0.01
 
 const REGISTRY_ABI = [
-  "function registerProfile(string displayName, string metadataURI)",
+  "function createAccount()", "function profiles(address) view returns (bool)", "function registerProfile(string displayName, string metadataURI)",
   "function profiles(address wallet) view returns (string name, string metadataURI, uint256 createdAt, bool exists)",
   "function PIN_FEE() view returns (uint256)",
   "function profileCount() view returns (uint256)",
@@ -808,7 +808,7 @@ async function refreshEntryGate() {
       ") — wait a minute and refresh.");
   }
 }
-async function requireEntry(action) {
+async function ensureAccount() { if (await registry["profiles(address)"](account)) return; const tx = await registry.createAccount(); await tx.wait(); } async function requireEntry(action) {
   let gate = await refreshEntryGate();
   if (!gate.allowed && typeof autoSyncLoadedKeyFile === "function" &&
       await autoSyncLoadedKeyFile("entry"))
@@ -1458,7 +1458,7 @@ async function mintCopy(trackId) {
 
 async function mintBatch(trackId, quantity) {
   requireReady();
-  await requireEntry("mint copies");
+  await ensureAccount(); await requireEntry("mint copies");
   requireKeyFile();
   await requireTrackNotFrozen(trackId, "minting");
   if (!Number.isInteger(quantity) || quantity < 10 || quantity > APP_MAX_BATCH)
@@ -2260,7 +2260,7 @@ async function createTrack() {
 }
 async function createTrackInner() {
   requireReady();
-  await requireEntry("register tracks");
+  await ensureAccount(); await requireEntry("register tracks");
   const description = $("trackDescription").value.trim();
   const byteLen = new TextEncoder().encode(description).length;
   if (byteLen < 1 || byteLen > 200) throw new Error("Title — artist must be 1–200 bytes (currently " + byteLen + ").");
