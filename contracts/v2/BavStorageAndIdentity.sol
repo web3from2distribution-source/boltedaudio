@@ -33,8 +33,7 @@ contract BavStorageLedger is IStorageAttestor {
     struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
 
     IERC20S public immutable usdc;
-    address public owner;
-    address public pendingOwner;
+    address public constant owner = CREATOR; // pinned, no transfer path
     address public attestor; // storage provider / scrubber signer role
     uint256 public pricePerByteYear; // USDC base units; D-STORAGE-PRICE
     uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
@@ -51,8 +50,6 @@ contract BavStorageLedger is IStorageAttestor {
     event AttestationChallenged(bytes32 indexed contentHash, address indexed challenger, bytes32 reasonHash);
     event Withdrawn(bytes32 indexed contentHash, address indexed to, uint256 amount, uint256 paidUntil);
     event EarnedClaimed(bytes32 indexed contentHash, address indexed to, uint256 amount);
-    event OwnerProposed(address indexed pendingOwner);
-    event OwnerAccepted(address indexed owner);
 
     error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
     error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
@@ -61,16 +58,12 @@ contract BavStorageLedger is IStorageAttestor {
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
     constructor(address usdc_, uint256 pricePerByteYear_, uint256 graceSeconds_) {
-        if (usdc_ == address(0) || pricePerByteYear_ == 0 || graceSeconds_ == 0) revert ZeroAddr();
-        usdc = IERC20S(usdc_); owner = CREATOR;
+        if (usdc_ == address(0)) revert ZeroAddr();
+        if (pricePerByteYear_ == 0 || graceSeconds_ == 0) revert BadAmount();
+        usdc = IERC20S(usdc_);
         pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
     }
-    function setAttestor(address a) external onlyOwner { attestor = a; }
-    function proposeOwner(address next) external onlyOwner {
-        if (next == address(0)) revert ZeroAddr(); pendingOwner = next; emit OwnerProposed(next); }
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); emit OwnerAccepted(owner); }
+    function setAttestor(address a) external onlyOwner { if (a == address(0)) revert ZeroAddr(); attestor = a; }
     function _settle(Entry storage e) internal {
         if (e.vestingAmount == 0 || e.vestingStart == 0) return;
         if (block.timestamp >= e.paidUntil) {
@@ -98,25 +91,31 @@ contract BavStorageLedger is IStorageAttestor {
         if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
         uint256 amount = quotePrepay(bytesStored, years_);
         Entry storage e = entries[contentHash];
+        bool renewal = e.payer != address(0);
         if (e.payer == address(0)) { e.payer = msg.sender; e.bytesStored = bytesStored; e.state = State.Prepaid; }
         else {
             if (e.payer != msg.sender) revert NotPayer(); // no stranger top-up refundable to payer
             if (e.bytesStored != bytesStored) revert BadAmount(); // one entry, one size truth
         }
         _settle(e);
+        uint256 beforeBal = usdc.balanceOf(address(this));
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
-        e.balance += amount; e.vestingAmount += amount;
-        if (e.vestingStart == 0) e.vestingStart = block.timestamp;
+        uint256 received = usdc.balanceOf(address(this)) - beforeBal;
+        if (received == 0) revert BadAmount(); // balance-delta: credit only what arrived
+        e.balance += received; e.vestingAmount += received;
+        e.vestingStart = block.timestamp; // reset: new money must not vest from an old start
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
         e.paidUntil = base + years_ * 365 days;
         e.graceUntil = e.paidUntil + graceSeconds;
         if (e.committed) e.state = State.Active;
-        emit Prepaid(contentHash, msg.sender, amount, e.paidUntil);
+        emit Prepaid(contentHash, msg.sender, received, e.paidUntil);
+        if (renewal) emit Renewed(contentHash, e.paidUntil);
     }
     /// @notice Manifest-last commit marker: from here, never-delete applies.
     function markCommitted(bytes32 contentHash, bytes32 manifestHash, uint256 bytesStored) external {
         if (msg.sender != attestor && msg.sender != owner) revert NotAttestor();
         Entry storage e = entries[contentHash];
+        bool renewal = e.payer != address(0);
         if (e.payer == address(0)) revert NoEntry();
         if (e.committed) revert AlreadyCommitted();
         if (manifestHash == bytes32(0) || bytesStored != e.bytesStored) revert BadAmount();
@@ -140,9 +139,8 @@ contract BavStorageLedger is IStorageAttestor {
         Entry storage e = entries[contentHash];
         if (e.payer != msg.sender) revert NotPayer();
         if (e.committed) revert AlreadyCommitted(); // committed prepay funds retention
-        uint256 amount = e.balance; e.balance = 0; e.paidUntil = 0; e.graceUntil = 0;
-        e.vestingAmount = 0; e.vestingStart = 0; e.claimable = 0;
-        e.state = State.None; e.payer = address(0); e.bytesStored = 0;
+        uint256 amount = e.balance;
+        delete entries[contentHash]; // no stale fields survive a refund
         if (amount > 0) require(usdc.transfer(msg.sender, amount), "USDC");
         emit Refunded(contentHash, msg.sender, amount);
     }
@@ -178,7 +176,7 @@ contract BavStorageLedger is IStorageAttestor {
         Entry storage e = entries[contentHash];
         if (!e.committed) revert NoEntry();
         if (manifestHash != e.manifestHash || bytesStored != e.bytesStored) revert BadAmount();
-        if (asOf == 0 || asOf > block.timestamp) revert BadAmount();
+        if (asOf == 0 || asOf > block.timestamp || asOf <= _att[contentHash].asOf) revert BadAmount(); // monotonic: stale attestations rejected
         _att[contentHash] = Attestation(msg.sender, bytesStored, manifestHash, asOf);
         emit Attested(contentHash, msg.sender, bytesStored, manifestHash);
         return true;
@@ -201,21 +199,22 @@ contract BavProfileIdentity {
     address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;
     struct Profile { bytes32 nameHash; string avatarURI; bytes32 metadataHash;
         uint256 updatedAt; bool verified; }
-    address public owner;
-    address public pendingOwner;
+    address public constant owner = CREATOR; // pinned, no transfer path
     address public verifier;
     address public pendingVerifier;
     mapping(address => Profile) public profiles;
     mapping(bytes32 => address) public nameHolder;
+    mapping(address => uint256) public nonces; // replay guard: digest binds current nonce, setProfile increments
     event ProfileSet(address indexed who, bytes32 indexed nameHash, bytes32 metadataHash);
     event NameReleased(address indexed who, bytes32 indexed nameHash);
     event VerifiedSet(address indexed who, bool verified);
     error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
-    constructor() { owner = CREATOR; }
+    error ZeroAddr(); error ZeroNameHash(); error BadURI();
     /// Verifier rotation is two-step: proposed verifier must accept, so a
     /// fat-fingered or dead verifier address never silently takes the role.
     function setVerifier(address v) external {
-        if (msg.sender != owner || v == address(0)) revert NotOwner();
+        if (msg.sender != owner) revert NotOwner();
+        if (v == address(0)) revert ZeroAddr();
         if (verifier == address(0)) { verifier = v; return; }
         pendingVerifier = v;
     }
@@ -223,22 +222,18 @@ contract BavProfileIdentity {
         if (msg.sender != pendingVerifier || pendingVerifier == address(0)) revert NotOwner();
         verifier = msg.sender; pendingVerifier = address(0);
     }
-    function proposeOwner(address next) external {
-        if (msg.sender != owner) revert NotOwner(); pendingOwner = next; }
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner || pendingOwner == address(0)) revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); }
 
     function profileDigest(address who, bytes32 nameHash, bytes32 metadataHash, uint256 expiry)
         public view returns (bytes32) {
         return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
             keccak256(abi.encode("BAV-PROFILE-v2", who, nameHash, metadataHash,
-                block.chainid, address(this), expiry))));
+                block.chainid, address(this), expiry, nonces[who])))); // expiry inclusive; nonce kills replay
     }
     function setProfile(bytes32 nameHash, string calldata avatarURI, bytes32 metadataHash,
         uint256 expiry, bytes calldata sig) external {
         if (block.timestamp > expiry) revert StaleProfile();
-        if (nameHash == bytes32(0) || bytes(avatarURI).length > 512) revert BadSignature();
+        if (nameHash == bytes32(0)) revert ZeroNameHash();
+        if (bytes(avatarURI).length > 512) revert BadURI();
         if (sig.length != 65) revert BadSignature();
         bytes32 r; bytes32 s; uint8 v;
         assembly { r := calldataload(sig.offset) s := calldataload(add(sig.offset, 32))
@@ -258,6 +253,7 @@ contract BavProfileIdentity {
         bool keepVerified = profiles[msg.sender].verified
             && old == nameHash && profiles[msg.sender].metadataHash == metadataHash
             && keccak256(bytes(profiles[msg.sender].avatarURI)) == keccak256(bytes(avatarURI));
+        nonces[msg.sender]++; // consume signature: same sig can never replay
         profiles[msg.sender] = Profile(nameHash, avatarURI, metadataHash, block.timestamp, keepVerified);
         emit ProfileSet(msg.sender, nameHash, metadataHash);
     }
@@ -270,6 +266,7 @@ contract BavProfileIdentity {
     }
     function setVerified(address who, bool verified) external {
         if (msg.sender != verifier && msg.sender != owner) revert NotOwner();
+        if (who == address(0)) revert ZeroAddr();
         if (profiles[who].nameHash == bytes32(0)) revert NoProfile(); // no verified ghost
         profiles[who].verified = verified; emit VerifiedSet(who, verified);
     }
