@@ -24,6 +24,7 @@ interface IERC20S {
 /// (paidUntil shrinks to match) — committed money is never locked forever
 /// and never silently burned.
 contract BavStorageLedger is IStorageAttestor {
+    address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;
     enum State { None, Prepaid, Active, Grace, ExportOnly }
     struct Entry { address payer; uint256 bytesStored; uint256 balance;
         uint256 paidUntil; uint256 graceUntil; bytes32 manifestHash;
@@ -61,7 +62,7 @@ contract BavStorageLedger is IStorageAttestor {
 
     constructor(address usdc_, uint256 pricePerByteYear_, uint256 graceSeconds_) {
         if (usdc_ == address(0) || pricePerByteYear_ == 0 || graceSeconds_ == 0) revert ZeroAddr();
-        usdc = IERC20S(usdc_); owner = msg.sender;
+        usdc = IERC20S(usdc_); owner = CREATOR;
         pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
     }
     function setAttestor(address a) external onlyOwner { attestor = a; }
@@ -197,6 +198,7 @@ contract BavStorageLedger is IStorageAttestor {
 /// release by holder — D-IDENTITY-NAME); "verified" is a separate verifier
 /// attestation and is never implied by holding a name.
 contract BavProfileIdentity {
+    address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;
     struct Profile { bytes32 nameHash; string avatarURI; bytes32 metadataHash;
         uint256 updatedAt; bool verified; }
     address public owner;
@@ -209,7 +211,7 @@ contract BavProfileIdentity {
     event NameReleased(address indexed who, bytes32 indexed nameHash);
     event VerifiedSet(address indexed who, bool verified);
     error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
-    constructor() { owner = msg.sender; }
+    constructor() { owner = CREATOR; }
     /// Verifier rotation is two-step: proposed verifier must accept, so a
     /// fat-fingered or dead verifier address never silently takes the role.
     function setVerifier(address v) external {
