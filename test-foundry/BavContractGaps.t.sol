@@ -18,7 +18,7 @@ contract BavContractGapsTest {
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     BavStorageLedger ledger; BavProfileIdentity ident;
     address artist = address(0xA1); address fan = address(0xF1);
-    address guest = address(0x61); address treasury = address(0x7);
+    address guest = address(0x61); address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR: owner+treasury pinned, ctor arg ignored */;
     address affiliate = address(0xAF); uint256 track;
     uint256 constant SUPPLY = 400_000_000;
 
@@ -27,14 +27,14 @@ contract BavContractGapsTest {
         reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         camp = new BoltedCommissionCampaignsV2(address(reg));
-        reg.setCommissionRouter(address(camp));
+        vm.prank(treasury); reg.setCommissionRouter(address(camp));
         ledger = new BavStorageLedger(address(usdc), 1, 90 days);
         ident = new BavProfileIdentity();
         address[4] memory who = [artist, fan, guest, affiliate];
         for (uint256 i = 0; i < 4; i++) {
             usdc.mint(who[i], 100_000_000);
             vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
-            vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
+            vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
         track = reg.createTrack(570_000, bytes32(uint256(0x7A4C)), MediaType.MP4,
@@ -52,12 +52,12 @@ contract BavContractGapsTest {
     function testEntryGateMatrix() public {
         require(reg.entryStatus(artist) == 2 && !reg.canEnter(artist), "dormant is not a pass");
         vm.prank(fan); vm.expectRevert(); reg.setEntryGate(track);
-        vm.expectRevert(); reg.setEntryGate(999);
-        reg.setEntryGate(track);
-        vm.expectRevert(); reg.setEntryGate(track); // set-once
+        vm.prank(treasury); vm.expectRevert(); reg.setEntryGate(999);
+        vm.prank(treasury); reg.setEntryGate(track);
+        vm.prank(treasury); vm.expectRevert(); reg.setEntryGate(track); // set-once
         require(reg.entryCreator() == artist, "creator");
         require(reg.entryStatus(artist) == 1 && reg.canEnter(artist), "creator sole bypass");
-        require(reg.entryStatus(fan) == 3 && !reg.canEnter(fan), "no profile denied");
+        require(reg.entryStatus(address(0x99)) == 3 && !reg.canEnter(address(0x99)), "no profile denied");
         vm.prank(fan); reg.registerProfile();
         require(reg.entryStatus(fan) == 4 && !reg.canEnter(fan), "non-holder denied");
         // masterkey deck: artist bulk-mints 10 at $0.10 total gross=net
@@ -76,20 +76,20 @@ contract BavContractGapsTest {
         require(reg.entryStatus(fan) == 5 && !reg.canEnter(fan), "revoked line closes gate");
         vm.prank(fan); reg.anchorTokenWots(1, bytes32(uint256(7102)));
         // paused: holder blocked, creator bypass stands, exit send still works
-        reg.setPaused(true, bytes32(uint256(1)));
+        vm.prank(treasury); reg.setPaused(true, bytes32(uint256(1)));
         require(reg.entryStatus(fan) == 0 && reg.canEnter(fan), "paused never revokes paid entry key");
         require(reg.entryStatus(artist) == 1 && reg.canEnter(artist), "paused creator bypass");
         vm.prank(fan); reg.sendCopy(1, guest);
-        reg.setPaused(false, bytes32(0));
+        vm.prank(treasury); reg.setPaused(false, bytes32(0));
         require(reg.entryStatus(guest) == 5, "exit-gifted guest needs anchor");
         vm.prank(guest); reg.anchorTokenWots(1, bytes32(uint256(7103)));
         require(reg.canEnter(guest), "guest holder enters");
         // frozen entry track: holder denied, creator bypass, exit allowed
-        reg.freezeTrack(track, true, bytes32(uint256(2)));
+        vm.prank(treasury); reg.freezeTrack(track, true, bytes32(uint256(2)));
         require(reg.entryStatus(guest) == 0 && reg.canEnter(guest), "frozen never revokes paid entry key");
         require(reg.canEnter(artist), "frozen creator bypass");
         vm.prank(guest); reg.sendCopy(1, fan);
-        reg.freezeTrack(track, false, bytes32(0));
+        vm.prank(treasury); reg.freezeTrack(track, false, bytes32(0));
     }
 
     // ---- track-4 shape proof: MP4 $0.57 mint -> play -> sample -> pin/buy -> gift ----
@@ -98,7 +98,7 @@ contract BavContractGapsTest {
         vm.prank(artist); reg.mintCopy(track, 1, 10_000, bytes32(uint256(4001)));
         require(b - usdc.balanceOf(artist) == 10_000, "creator $0.01 gross=net");
         require(reg.canPlay(1, artist) && reg.canPlayReason(1, artist) == 0, "creator plays MP4");
-        require(reg.canPlayReason(1, fan) == 2, "fan no profile reason");
+        require(reg.canPlayReason(1, address(0x99)) == 2, "fan no profile reason");
         vm.prank(fan); require(reg.hearSample(track) == 0, "sample paid first");
         require(usdc.balanceOf(artist) == b - 10_000 + 10_000, "sample $0.01 to artist");
         vm.prank(fan); require(reg.hearSample(track) == 2, "sample repeat code");
@@ -109,8 +109,8 @@ contract BavContractGapsTest {
         // pin + anchored buy: exact token, no prediction race
         vm.prank(artist); reg.pinForSale(1, 570_000);
         b = usdc.balanceOf(guest);
-        vm.prank(guest); reg.buyPinnedAndAnchor(1, 580_000, bytes32(uint256(4003)));
-        require(b - usdc.balanceOf(guest) == 580_000, "buy $0.57+$0.01 treasury");
+        vm.prank(guest); reg.buyPinnedAndAnchor(1, 590_000, bytes32(uint256(4003)));
+        require(b - usdc.balanceOf(guest) == 590_000, "buy $0.57+$0.02 artist/treasury split");
         require(reg.canPlay(1, guest), "buyer plays immediately");
         vm.prank(guest); reg.sendCopy(1, fan);
         require(reg.canPlayReason(1, fan) == 4, "gift clears anchor");
@@ -136,9 +136,9 @@ contract BavContractGapsTest {
     function testFrozenDelistedExit() public {
         vm.prank(artist); reg.bulkMint(track, 10, 1, 100_000, hashes(10, 9000));
         vm.prank(artist); reg.pinForSale(1, 570_000);
-        vm.expectRevert(); reg.freezeTrack(999, true, bytes32(0));
+        vm.prank(treasury); vm.expectRevert(); reg.freezeTrack(999, true, bytes32(0));
         vm.prank(fan); vm.expectRevert(); reg.appealRemedy(999, bytes32(uint256(1)));
-        reg.freezeTrack(track, true, bytes32(uint256(3)));
+        vm.prank(treasury); reg.freezeTrack(track, true, bytes32(uint256(3)));
         vm.prank(fan); vm.expectRevert(); reg.mintCopy(track, 11, 580_000, bytes32(uint256(9101)));
         vm.prank(fan); vm.expectRevert(); reg.hearSample(track);
         vm.prank(artist); vm.expectRevert(); reg.pinForSale(2, 570_000);
@@ -150,7 +150,7 @@ contract BavContractGapsTest {
         require(usdc.balanceOf(artist) == b, "frozen exit waived");
         vm.prank(fan); reg.anchorTokenWots(1, bytes32(uint256(9102))); // recovery right
         vm.prank(fan); reg.appealRemedy(track, bytes32(uint256(4)));
-        reg.freezeTrack(track, false, bytes32(0));
+        vm.prank(treasury); reg.freezeTrack(track, false, bytes32(0));
         vm.prank(artist); reg.delistTrack(track, true);
         vm.prank(fan); vm.expectRevert(); reg.mintCopy(track, 11, 580_000, bytes32(uint256(9103)));
         require(reg.canPlayReason(1, fan) == 0, "delisted stops commerce, paid playback preserved");
@@ -193,13 +193,13 @@ contract BavContractGapsTest {
         require(total == 1_160_000, "slot total");
         require(bFan - usdc.balanceOf(fan) == 1_160_000, "buyer paid total");
         require(usdc.balanceOf(affiliate) - bAff == 114_000, "commission exact");
-        require(usdc.balanceOf(artist) - bArt == 1_026_000, "seller exact");
-        require(usdc.balanceOf(treasury) - bTr == 20_000, "treasury exact");
+        require(usdc.balanceOf(artist) - bArt == 1_036_000 /* seller 1_026_000 + flat $0.01 artist leg */, "seller exact");
+        require(usdc.balanceOf(treasury) - bTr == 10_000, "treasury flat $0.01/tx exact");
         require(reg.ownerOf(1) == fan && reg.ownerOf(2) == fan, "copies moved");
         require(reg.canPlayReason(1, fan) == 4, "slot copy needs anchor");
         vm.prank(fan); reg.anchorTokenWots(1, bytes32(uint256(11101)));
         require(reg.canPlay(1, fan), "slot copy plays after anchor");
-        vm.prank(guest); camp.buySlotDirect(id, 1, 580_000);
+        vm.prank(guest); camp.buySlotDirect(id, 1, 590_000);
         require(reg.ownerOf(3) == guest, "direct slot moved");
         vm.expectRevert(); camp.deactivateCampaign(999);
         vm.expectRevert(); camp.setRate(999, 100);
@@ -235,7 +235,7 @@ contract BavContractGapsTest {
     // ---- attested create: bound fields + single use ----
     function testAttestedBindingSingleUse() public {
         uint256 pk = 0xA77E57;
-        reg.setBindingAttestor(vm.addr(pk));
+        vm.prank(treasury); reg.setBindingAttestor(vm.addr(pk));
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1, bytes32(uint256(1)), MediaType.MP3,
             "https://cdn.example/a.boltenc", "", "https://cdn.example/c.png"); // unattested blocked
         bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist, bytes32(uint256(77)),
@@ -327,8 +327,7 @@ contract BavHandler {
     constructor(BoltedAudioValueRegistryV2 reg_, MockUSDC2 usdc_) {
         reg = reg_; usdc = usdc_;
         usdc.mint(address(this), 100_000_000);
-        usdc.approve(address(reg), type(uint256).max);
-        track = reg.createTrack(570_000, bytes32(uint256(0xBEEF)), MediaType.MP4,
+        usdc.approve(address(reg), type(uint256).max); reg.createAccount(); vm.prank(fan); reg.createAccount(); track = reg.createTrack(570_000, bytes32(uint256(0xBEEF)), MediaType.MP4,
             "https://cdn.example/v.boltenc", "", "https://cdn.example/c.png");
     }
     function mint(uint256 qtyRaw) external {
@@ -366,7 +365,7 @@ contract BavHandler {
 contract BavInvariantTest {
     Vm2 vm = Vm2(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavHandler handler;
-    address treasury = address(0x7);
+    address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR: owner+treasury pinned, ctor arg ignored */;
     function setUp() public {
         usdc = new MockUSDC2();
         reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
