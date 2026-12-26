@@ -106,7 +106,7 @@ library ValidationLib {
         if (!endsWith(uri, ".boltenc")) revert BadURI();
     }
     function requireCoverURI(string memory uri) internal pure {
-        if (bytes(uri).length == 0) revert CoverRequired();
+        if (bytes(uri).length == 0) revert CoverRequired(); if (bytes(uri).length <= 8) revert BadURI(); // 58: scheme alone (https:// or ipfs://) is not a cover
         if (!_lenOk(uri)) revert BadURI();
         _noBadChars(uri);
         if (endsWith(uri, ".boltenc")) revert BadURI();

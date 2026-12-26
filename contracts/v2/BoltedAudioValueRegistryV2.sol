@@ -23,7 +23,7 @@ import "./BavRestLibs.sol";
 /// defaults, not owner-approved policy.
 
 interface IRouterRegistry { function registry() external view returns (address); }
-interface IERC20 {
+interface IERC20 { function decimals() external view returns (uint8);
     function transferFrom(address f, address t, uint256 a) external returns (bool);
     function transfer(address t, uint256 a) external returns (bool);
     function balanceOf(address a) external view returns (uint256);
@@ -46,7 +46,7 @@ contract BoltedAudioValueRegistryV2 {
     uint256 public constant FEE_VERSION = 2;
     address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27; // owner+treasury pinned, no transfer path
     address public constant treasury = CREATOR;
-    address public constant owner = CREATOR;     /// Mr. Redd ruling: owner and treasury are pinned to CREATOR, no transfer path.     address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;     address public constant treasury = CREATOR;     address public constant owner = CREATOR;
+    address public constant owner = CREATOR; // 54: single owner+treasury, both pinned to CREATOR
     // D-FEE-PIN (layout 1): canonical schedule hard-pinned at construction.
     // $0.01 = 10_000 USDC base units (6dp). A different schedule is a new
     // FEE_VERSION + deployment pack entry, never a silent constructor arg.
@@ -145,14 +145,14 @@ contract BoltedAudioValueRegistryV2 {
     error NoWotsSignature(); error BadWotsLine(); error DuplicateWotsLine();
     error RateLimited(); error BadAttestation(); error TrackMissing();
     error SelfTransfer(); error DuplicateToken(); error BadBps(); error EntryGateSetAlready();
-    error Timelock(); error SelfDealing();
+    error Timelock(); error SelfDealing(); error BadDecimals();
 
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
     modifier notPaused() { if (paused) revert PausedErr(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
     constructor(address usdc_, address storageLedger_, FeeSchedule memory fees_, uint256 minPinPrice_) {
-        if (usdc_ == address(0)) revert ZeroAddr();
+        if (usdc_ == address(0)) revert ZeroAddr(); if (IERC20(usdc_).decimals() != 6) revert BadDecimals(); // 56: USDC is 6-decimal; wrong token must not deploy
         if (fees_.mintFee != CANON_FEE || fees_.sampleFee != CANON_FEE || fees_.pinFee != CANON_FEE
             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
             revert FeeScheduleMismatch();

@@ -8,7 +8,7 @@ import "../contracts/v2/BavStorageAndIdentity.sol";
 // Do NOT call these passed until forge output exists.
 interface Vm { function prank(address) external; function expectRevert() external;
     function warp(uint256) external; }
-contract MockUSDC2 {
+contract MockUSDC2 { function decimals() external pure returns (uint8) { return 6; }
     mapping(address=>uint256) public balanceOf;
     mapping(address=>mapping(address=>uint256)) public allowance;
     function mint(address t,uint256 a) external { balanceOf[t]+=a; }

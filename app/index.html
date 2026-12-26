@@ -502,7 +502,7 @@ const KEY_SERVER_URL = "https://bav-key-server.web3from2distribution.workers.dev
    Empty = trust-on-first-use with the fingerprint displayed at upload. */
 const EXPECTED_SERVER_KEY_FINGERPRINT = "0x1292d1592c54ab41299c99be3a46db6d984c5898ae7684e5888149e8877abeb5";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
-const POLYGON_CHAIN_ID = 137;
+const POLYGON_CHAIN_ID = 137; if (window.ethereum && window.ethereum.on) window.ethereum.on('chainChanged', () => window.location.reload()); // 57: re-run the connect-time Polygon guard after any chain switch
 /* Rebuild V2 registry is NOT deployed. Flip only with the verified V2
    address in the same deploy commit; anchored gift/buy then ride one tx. */
 const REGISTRY_V2 = false; // canonical V2 only after deploy+verify; live V1 until then

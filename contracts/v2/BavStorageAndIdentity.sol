@@ -7,7 +7,7 @@ import "./BavRestLibs.sol";
 /// Identity: signed profile metadata, address-first, verified badge separate
 /// from a self-chosen name. NOT deployed/live; policy decisions D-STORAGE-*,
 /// D-IDENTITY-* in docs/DECISIONS.md. No secret/key material anywhere here.
-interface IERC20S {
+interface IERC20S { function decimals() external view returns (uint8);
     function transferFrom(address f, address t, uint256 a) external returns (bool);
     function transfer(address t, uint256 a) external returns (bool);
     function balanceOf(address a) external view returns (uint256);
@@ -69,13 +69,13 @@ contract BavStorageLedger is IStorageAttestor {
     event Withdrawn(bytes32 indexed contentHash, address indexed to, uint256 amount, uint256 paidUntil);
     event EarnedClaimed(bytes32 indexed contentHash, address indexed to, uint256 amount);
     event ReservationReleased(bytes32 indexed contentHash, address indexed oldPayer, uint256 unearnedRefunded);
-    error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
+    error NotOwner(); error ZeroAddr(); error BadDecimals(); error BadAmount(); error NotPayer();
     error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
     error StaleCommit(); error HashAlreadyUsed();
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
     constructor(address usdc_, uint256 pricePerByteYear_, uint256 graceSeconds_) {
-        if (usdc_ == address(0)) revert ZeroAddr();
+        if (usdc_ == address(0)) revert ZeroAddr(); if (IERC20S(usdc_).decimals() != 6) revert BadDecimals(); // 56
         if (pricePerByteYear_ == 0 || graceSeconds_ == 0) revert BadAmount();
         usdc = IERC20S(usdc_);
         pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
@@ -351,7 +351,7 @@ contract BavProfileIdentity {
     event NameReleased(address indexed who, bytes32 indexed nameHash);
     event VerifiedSet(address indexed who, bool verified);
     error NotOwner(); error NameTaken(); error BadSignature(); error StaleProfile(); error NoProfile();
-    error ZeroAddr(); error ZeroNameHash(); error BadURI();
+    error ZeroAddr(); error BadDecimals(); error ZeroNameHash(); error BadURI();
     /// Verifier rotation is two-step: proposed verifier must accept, so a
     /// fat-fingered or dead verifier address never silently takes the role.
     function setVerifier(address v) external {
