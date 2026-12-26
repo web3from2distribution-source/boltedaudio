@@ -12,3 +12,6 @@
 - 72 Library linking: deploy docs must state which libraries, if any, need linking and their addresses, or explicitly `none` - never leave it implicit.
 - 73 Verbatim user messages: preserve owner rulings verbatim in the rulings file; paraphrase elsewhere must link back, not replace them.
 - 74 Final Luna scan sign-off: pending Luna critical/high/medium completion. Sign-off requires Luna scan of final HEAD, recorded in PROOF-LOG with commit + counts. Not signed off by this docs change.
+
+Correction: deploy directions link is [../deploy/DEPLOYMENT-DIRECTIONS.md](../deploy/DEPLOYMENT-DIRECTIONS.md) (not DEPLOY.md). For 72, ValidationLib is external-linked per V2 GATE; BavRestLibs internal - see deploy note, do not assume none.
+
