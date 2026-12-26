@@ -781,3 +781,8 @@ contract BoltedAudioValueRegistryV2 {
     /// Renounce is deliberately impossible: owner is pinned to CREATOR.
     function renounceOwnership() external pure { revert NotOwner(); }
 }
+
+// Low 70: BadQty gate - valid qty is 1, or MIN_BULK..MAX_BATCH for bulk/batch; qty 0, 2..MIN_BULK-1, or above MAX_BATCH reverts BadQty. Comment only, no logic change.
+
+// Entry points differ: mint/bulk gates use MIN_BULK..MAX_BATCH; settleSlotBuy uses qty 1..MAX_OPERATIONAL_BATCH (qty==0 reverts BadQty). Check the specific gate before changing bounds.
+
