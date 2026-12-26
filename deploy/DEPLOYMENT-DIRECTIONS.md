@@ -311,3 +311,7 @@ not the source.
   is proven live. Public release January 15, 2027.
 
 > V2 GATE (rulings 13-18): this deploy kit is v1 registry+campaigns only. V2 requires ValidationLib (external, link first), BavStorageLedger, registry constructor (usdc, storageLedger, fees, minPinPrice), setAttestor, optimizer_runs=50, registry 24475B margin 101. Do not deploy v2 from this kit as-is. See docs/rebuild/RULINGS-6-74.md.
+
+## Version banner / library linking (low 68/72, from c81608d)
+
+Banner at top says V2 current and supersedes V1 steps below; V1 flattened Remix kit is retained for V1 beta only - do not deploy V1 files for V2. Verify HEAD + Luna final sign-off (74) before any deploy. Library linking conflict to reconcile before deploy: top banner says BavRestLibs internal/inlined (do not link), while V2 GATE section says ValidationLib is external and must be deployed/linked first. Treat ValidationLib as external-linked unless Luna final scan proves otherwise, record its address in PROOF-LOG, and do not deploy while these sections disagree.
