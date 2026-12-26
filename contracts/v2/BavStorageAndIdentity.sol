@@ -80,7 +80,43 @@ contract BavStorageLedger is IStorageAttestor {
         usdc = IERC20S(usdc_);
         pricePerByteYear = pricePerByteYear_; graceSeconds = graceSeconds_;
     }
-    function setAttestor(address a) external onlyOwner { if (a == address(0)) revert ZeroAddr(); attestor = a; }
+        // Rulings 6A-12 (see docs/rebuild/STORAGE-RULING5.md): grace every lapse (8B), never-delete
+    // reserve, $0.02 send-cover earmark, sponsor explicit, prospective price.
+    uint256 public constant SEND_COVER = 20000; // $0.02 in USDC micro-units
+    mapping(bytes32 => bool) public graceUsed;
+    mapping(bytes32 => uint256) public lockedPricePerByteYear;
+    mapping(bytes32 => uint256) public neverDeleteReserve;
+    mapping(bytes32 => address) public sponsorOf;
+    event NeverDeleteReserveFunded(bytes32 indexed h, address indexed from, uint256 amount);
+    event SponsorRecorded(bytes32 indexed h, address indexed sponsor);
+    function mintReadyVersioned(bytes32 h, uint256 version) external view returns (bool) {
+        return version == 1 && mintReady(h); // unknown hash version fails closed
+    }
+    function deletionEligible(bytes32 h) external view returns (bool) {
+        Entry storage e = entries[h];
+        return !everCommitted[h] && !e.committed && e.paidUntil != 0 && block.timestamp > e.paidUntil + graceSeconds;
+    }
+    function fundNeverDeleteReserve(bytes32 h, uint256 amount) external {
+        if (h == bytes32(0) || amount == 0) revert BadAmount();
+        neverDeleteReserve[h] += amount;
+        if (!usdc.transferFrom(msg.sender, address(this), amount)) revert BadAmount();
+        emit NeverDeleteReserveFunded(h, msg.sender, amount);
+    }
+    function fundSendCover(bytes32 h) external { // $0.02 cover, earmarked to reserve
+        if (h == bytes32(0)) revert BadAmount();
+        neverDeleteReserve[h] += SEND_COVER;
+        if (!usdc.transferFrom(msg.sender, address(this), SEND_COVER)) revert BadAmount();
+        emit NeverDeleteReserveFunded(h, msg.sender, SEND_COVER);
+    }
+    function sendCoverPresentation() external pure returns (uint256 amount, bool earmarkedToNeverDeleteReserve) {
+        return (SEND_COVER, true);
+    }
+    function spendNeverDeleteReserve(bytes32 h, uint256 amount, address to) external onlyOwner {
+        if (amount == 0 || amount > neverDeleteReserve[h] || to == address(0)) revert BadAmount();
+        neverDeleteReserve[h] -= amount;
+        if (!usdc.transfer(to, amount)) revert BadAmount();
+    }
+function setAttestor(address a) external onlyOwner { if (a == address(0)) revert ZeroAddr(); attestor = a; }
     function _settle(Entry storage e) internal {
         if (e.vestingAmount == 0 || e.vestingStart == 0) return;
         if (block.timestamp >= e.paidUntil) {
@@ -129,9 +165,9 @@ contract BavStorageLedger is IStorageAttestor {
     }
     function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
         if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
-        uint256 amount = quotePrepay(bytesStored, years_);
+        if (lockedPricePerByteYear[contentHash]==0) lockedPricePerByteYear[contentHash]=pricePerByteYear; uint256 amount = (bytesStored * lockedPricePerByteYear[contentHash] * years_ + PRICE_SCALE - 1) / PRICE_SCALE;
         Entry storage e = entries[contentHash];
-        if (e.payer != address(0) && e.payer != msg.sender) {
+        if (e.payer != address(0) && e.payer != msg.sender && e.committed && block.timestamp > e.paidUntil) { sponsorOf[contentHash]=msg.sender; emit SponsorRecorded(contentHash,msg.sender); } else if (e.payer != address(0) && e.payer != msg.sender) {
             bool expiredReservation = !e.committed && !everCommitted[contentHash]
                 && block.timestamp > e.firstPrepaidAt + COMMIT_WINDOW;
             if (!expiredReservation) revert NotPayer(); // no stranger top-up refundable to payer

@@ -20,7 +20,7 @@ contract BavBatchCeilingTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc),
+        reg = new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),
             BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
         camp = new BoltedCommissionCampaignsV2(address(reg));
         vm.prank(treasury); reg.setCommissionRouter(address(camp));

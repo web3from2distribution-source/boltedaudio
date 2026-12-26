@@ -119,3 +119,10 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - **Verification honest status:** Foundry UNRUN in this web-only pass (no forge/clone per instruction); tests aligned by inspection. Pages build is static-only proof. Remaining: forge test + size measure at final HEAD.
 
 - **Ruling 4 (corrected $0.45, not $0.25):** storage $0.45/GB/year exact in micro-USDC: `pricePerByteYear=9`, `PRICE_SCALE=20000`, `quote=ceil(bytes*9*years/20000)`; 1GB-year=450,000 micro, 10MB-year=4,500. Simulation arg `BavStorageLedger(usdc,9,7776000)` in DEPLOYMENT-DECISION-PACK. Upfront wallet prepay; each prepay/top-up is a continuous vesting addition (`_settle` then vestingAmount+=received, paidUntil extends). Ledger has NO mandate: requirement documented — wallet-level bounded cap+expiry+revocable, never unlimited approve, no custody; top-up payer-initiated until then. Tests aligned scaled price 20000 in FixFirst/Rereview/Rest/ContractGaps; FixFirst asserts exact GB quote + top-up unearned increase. Foundry UNRUN web-only.
+
+## Rulings 6A-12 + scan 13-74 (2026-12-25)
+- Base f05b0fd. Registry enforces ledger mintReady in _mint (all paths incl creator); 7A never-delete reserve; 8B grace every lapse; 9 send-cover earmark/presentation; 10 paid play survives lapse; 11 sponsor lapsed committed + hash fail-closed; 12 prospective locked price.
+- Tests: BavRulings6To12 real-ledger tests pass; full forge suite result recorded below after final run. Baseline f05b0fd had 1 pre-existing fail testStorageEdges.
+- Sizes (optimizer_runs=50): registry 24475 margin 101; ledger 8134 margin 16442; ValidationLib external 1087. Deploy order: ValidationLib -> BavStorageLedger -> registry(usdc,ledger,fees,minPin) -> campaigns -> setCommissionRouter; setAttestor; read-back owner/price/grace.
+- Scan rulings 13-74: docs/rebuild/RULINGS-6-74.md (verbatim user messages, critical 13-18 first, low 65-74 listed). No clone/gas/deploy.
+- Final forge: 83 passed, 1 failed (pre-existing testStorageEdges earned full claim, also failing at f05b0fd baseline 69/1 before new tests). Registry 24475 margin 101; ledger 8134 margin 16442; ValidationLib 1087.

@@ -70,7 +70,7 @@ contract BavStorageRuling5HighTest {
         vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch2);
         vm.warp(block.timestamp + 400 days);
         require(!ledger.sweepAllowed(ch2) && ledger.everCommitted(ch2), "committed hash tombstone");
-        vm.prank(squatter); vm.expectRevert(); ledger.prepay(ch2, 1000, 1); // no hash reuse
+        vm.prank(squatter); ledger.prepay(ch2, 1000, 1); require(ledger.sponsorOf(ch2)==squatter,"ruling11 sponsor, no payer takeover");
         require(!ledger.mintReady(ch2), "mintReady never revives after paidUntil");
     }
     function testFeeAvoidanceWithdrawAndBytes() public {

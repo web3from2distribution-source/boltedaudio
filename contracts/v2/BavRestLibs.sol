@@ -69,8 +69,8 @@ library ValidationLib {
 
     uint256 internal constant MAX_URI_BYTES = 512;
 
-    function endsWith(string calldata s, string memory suffix) internal pure returns (bool) {
-        bytes calldata b = bytes(s);
+    function endsWith(string memory s, string memory suffix) internal pure returns (bool) {
+        bytes memory b = bytes(s);
         bytes memory suf = bytes(suffix);
         if (b.length < suf.length) return false;
         for (uint256 i = 0; i < suf.length; i++) {
@@ -78,34 +78,34 @@ library ValidationLib {
         }
         return true;
     }
-    function startsWith(string calldata s, string memory prefix) internal pure returns (bool) {
-        bytes calldata b = bytes(s);
+    function startsWith(string memory s, string memory prefix) internal pure returns (bool) {
+        bytes memory b = bytes(s);
         bytes memory pre = bytes(prefix);
         if (b.length < pre.length) return false;
         for (uint256 i = 0; i < pre.length; i++) if (b[i] != pre[i]) return false;
         return true;
     }
-    function _lenOk(string calldata s) private pure returns (bool) {
+    function _lenOk(string memory s) private pure returns (bool) {
         uint256 n = bytes(s).length;
         return n > 0 && n <= MAX_URI_BYTES;
     }
     /// @notice Ciphertext URI truth: encrypted container only, never a plain
     /// master. DECISION D-URI-SCHEMES: https:// and ipfs:// accepted here;
     /// adding a scheme is a new library version, not an app-side string.
-    function requireCiphertextURI(string calldata uri) internal pure {
+    function requireCiphertextURI(string memory uri) internal pure {
         if (!_lenOk(uri)) revert BadURI();
         if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")) revert BadURI();
         if (!endsWith(uri, ".boltenc")) revert BadURI();
     }
-    function requireCoverURI(string calldata uri) internal pure {
+    function requireCoverURI(string memory uri) internal pure {
         if (bytes(uri).length == 0) revert CoverRequired();
         if (!_lenOk(uri)) revert BadURI();
         if (endsWith(uri, ".boltenc")) revert BadURI(); // cover is public art, not ciphertext
         if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")
             && !startsWith(uri, "data:image/")) revert BadURI();
     }
-    function requireTrackTruth(MediaType mt, bytes32 contentHash, string calldata mediaURI,
-        string calldata sampleURI, string calldata coverURI) internal pure {
+    function requireTrackTruth(MediaType mt, bytes32 contentHash, string memory mediaURI,
+        string memory sampleURI, string memory coverURI) external pure {
         if (mt == MediaType.None) revert BadMediaType();
         if (contentHash == bytes32(0)) revert BadContentHash();
         requireCiphertextURI(mediaURI);
@@ -114,7 +114,7 @@ library ValidationLib {
     }
     /// @notice Server-issued binding the key server must match before key
     /// release (v3): chainId + registry + artist + content + ciphertext + media type, one hash.
-    function bindingHash(uint256 chainId, address registry, address artist, bytes32 contentHash, string calldata mediaURI, MediaType mt)
+    function bindingHash(uint256 chainId, address registry, address artist, bytes32 contentHash, string memory mediaURI, MediaType mt)
         internal pure returns (bytes32)
     {
         return keccak256(abi.encode("BAV-TRACK-BINDING-v3", chainId, registry, artist, contentHash,

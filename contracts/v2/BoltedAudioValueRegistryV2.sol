@@ -30,6 +30,7 @@ interface IERC20 {
     function allowance(address o, address s) external view returns (uint256);
 }
 
+interface IBavMintReady{function mintReady(bytes32)external view returns(bool);}
 contract BoltedAudioValueRegistryV2 {
     /// Mint ceiling only. The app deliberately exposes at most 100 copies
     /// until a later revenue/operations unlock. A 10,000-copy single call
@@ -63,6 +64,7 @@ contract BoltedAudioValueRegistryV2 {
     struct Pin { address seller; uint256 price; bool active; }
 
     IERC20 public immutable usdc;
+    address private immutable storageLedger;
     uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
     FeeSchedule public fees;
     address public commissionRouter; // initial set, then timelocked rotation
@@ -149,13 +151,13 @@ contract BoltedAudioValueRegistryV2 {
     modifier notPaused() { if (paused) revert PausedErr(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
-    constructor(address usdc_, FeeSchedule memory fees_, uint256 minPinPrice_) {
+    constructor(address usdc_, address storageLedger_, FeeSchedule memory fees_, uint256 minPinPrice_) {
         if (usdc_ == address(0)) revert ZeroAddr();
         if (fees_.mintFee != CANON_FEE || fees_.sampleFee != CANON_FEE || fees_.pinFee != CANON_FEE
             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
             revert FeeScheduleMismatch();
         if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
-        usdc = IERC20(usdc_); fees = fees_;
+        usdc = IERC20(usdc_); require(storageLedger_!=address(0),"ledger"); storageLedger=storageLedger_; fees = fees_;
         minPinPrice = minPinPrice_;
     }
 
@@ -376,6 +378,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
         bytes32[] memory hashes, bytes32 quoteHash) internal {
+        if(!IBavMintReady(storageLedger).mintReady(_tracks[trackId].contentHash)) revert BadQty();
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
         _requireTradable(t);

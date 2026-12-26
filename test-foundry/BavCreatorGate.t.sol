@@ -15,7 +15,7 @@ uint256 track; uint256 track2;
 function setUp() public {
 usdc=new MockUSDC2();
 // no treasury arg: owner/treasury pinned to CREATOR constants.
-reg=new BoltedAudioValueRegistryV2(address(usdc),BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+reg=new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
 camp=new BoltedCommissionCampaignsV2(address(reg));
 vm.prank(CREATOR); reg.setCommissionRouter(address(camp));
 address[3] memory who=[artist,fan,guest];

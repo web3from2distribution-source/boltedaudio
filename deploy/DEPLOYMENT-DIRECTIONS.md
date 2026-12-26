@@ -309,3 +309,5 @@ not the source.
   audited. Keep first actions small and your own until the full loop —
   upload → mint → pin → buy → play, including an affiliate-profile sale —
   is proven live. Public release January 15, 2027.
+
+> V2 GATE (rulings 13-18): this deploy kit is v1 registry+campaigns only. V2 requires ValidationLib (external, link first), BavStorageLedger, registry constructor (usdc, storageLedger, fees, minPinPrice), setAttestor, optimizer_runs=50, registry 24475B margin 101. Do not deploy v2 from this kit as-is. See docs/rebuild/RULINGS-6-74.md.

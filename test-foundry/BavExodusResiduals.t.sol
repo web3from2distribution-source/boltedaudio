@@ -18,7 +18,7 @@ contract BavExodusResidualsTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc),
+        reg = new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
         address[3] memory who = [artist, fan, guest];
         for (uint256 i = 0; i < 3; i++) {
@@ -101,8 +101,8 @@ contract BavRouterRegistryCheckTest {
         MockUSDC2 usdc = new MockUSDC2();
         BoltedAudioValueRegistryV2.FeeSchedule memory fees =
             BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000);
-        BoltedAudioValueRegistryV2 reg = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
-        BoltedAudioValueRegistryV2 other = new BoltedAudioValueRegistryV2(address(usdc),fees,450000);
+        BoltedAudioValueRegistryV2 reg = new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),fees,450000);
+        BoltedAudioValueRegistryV2 other = new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),fees,450000);
         BoltedCommissionCampaignsV2 wrong = new BoltedCommissionCampaignsV2(address(other));
         vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); vm.expectRevert(); reg.setCommissionRouter(address(wrong)); // treasury is CREATOR-pinned owner
         vm.prank(0x118Fc9f45223FF1D2a0D4631E141938b2160BB27); vm.expectRevert(); reg.setCommissionRouter(address(usdc)); // non-router contract
