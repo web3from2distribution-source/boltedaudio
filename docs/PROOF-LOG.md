@@ -32,6 +32,13 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - HEAD after this pass: see commit list below / final report (this file's own commit is the last of the pass; its hash cannot be recorded inside itself).
 
 
+## 2026-12-25 — ruling5 HIGH + collection/store (GitHub web UI, main)
+
+- HEAD before: `8f09f5e` (expected/verified). Original repo only; no clone, no gas, no deploy, Luna not messaged, no Pages change.
+- Commits: `64ea32d` storage HIGH (commit window/mintReady expiry/payer-squat takeover+release/unearned-only refund/hash tombstone/fee avoidance/attestor claim pays owner), `4362e4e` Foundry HIGH tests incl. stale commit/mint, `6e5adfb` stale BavFixFirst storage assertions, `1c6b6ac` app Collection tab owned articles + store only pinned/preview-only unpinned/no retail mint + artist bulk cap noted/no retail bulk charge, `d704195` app collection/store static test, `2341b5e` docs with rulings 6-12 remain undecided list.
+- Proof status: diffs reviewed in GitHub web UI. Forge/app tests were NOT run in this task (no clone), so no pass is claimed here — re-run required at the new HEAD before deploy.
+
+
 ## 2026-12-25 — storage ruling5 concluded (GitHub web UI, main)
 - HEAD before: `23c63da` (verified). Original repo only; no clone, no gas, no deploy, Luna not messaged.
 - Ruling5: artist prepays 1yr $0.45/GB/yr at registration before commit/mint; holders no per-copy storage contract; ongoing pooled from $0.02 send fees ($0.01 treasury leg). Report: docs/rebuild/STORAGE-RULING5.md (Pages docs).
