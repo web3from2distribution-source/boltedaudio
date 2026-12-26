@@ -89,6 +89,7 @@ contract BavStorageLedger is IStorageAttestor {
     mapping(bytes32 => address) public sponsorOf;
     event NeverDeleteReserveFunded(bytes32 indexed h, address indexed from, uint256 amount);
     event SponsorRecorded(bytes32 indexed h, address indexed sponsor);
+    event NeverDeleteReserveSpent(bytes32 indexed h, address indexed to, uint256 amount);
     function mintReadyVersioned(bytes32 h, uint256 version) external view returns (bool) {
         return version == 1 && mintReady(h); // unknown hash version fails closed
     }
@@ -113,7 +114,7 @@ contract BavStorageLedger is IStorageAttestor {
     }
     function spendNeverDeleteReserve(bytes32 h, uint256 amount, address to) external onlyOwner {
         if (amount == 0 || amount > neverDeleteReserve[h] || to == address(0)) revert BadAmount();
-        neverDeleteReserve[h] -= amount;
+        neverDeleteReserve[h] -= amount; emit NeverDeleteReserveSpent(h, to, amount);
         if (!usdc.transfer(to, amount)) revert BadAmount();
     }
 function setAttestor(address a) external onlyOwner { if (a == address(0)) revert ZeroAddr(); attestor = a; }
@@ -136,7 +137,12 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
     }
     function setPricing(uint256 p, uint256 g) external onlyOwner {
         if (p == 0 || g == 0) revert BadAmount(); pricePerByteYear = p; graceSeconds = g; }
-    function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
+    uint256 public constant MAX_PREPAY_YEARS = 100;
+    uint256 public constant MAX_PREPAY_BYTES = 1000000000000;
+    function _checkPrepayBounds(uint256 b, uint256 y) internal pure { if (b==0||y==0||y>MAX_PREPAY_YEARS||b>MAX_PREPAY_BYTES) revert BadAmount(); }
+    /// Medium 43: quote at locked price prepay charges for h (UI must use this, not quotePrepay, once locked).
+    function quotePrepayFor(bytes32 h, uint256 bytesStored, uint256 years_) public view returns (uint256) { _checkPrepayBounds(bytesStored, years_); uint256 p = lockedPricePerByteYear[h]; if (p==0) p = pricePerByteYear; uint256 n = bytesStored * p * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; }
+    function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) { _checkPrepayBounds(bytesStored, years_);
         uint256 n = bytesStored * pricePerByteYear * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; // ceil: $0.45/GB/yr at pricePerByteYear=9
     }
     function _clearReservation(Entry storage e) internal {
@@ -164,7 +170,7 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
         _releaseUncommitted(contentHash, e);
     }
     function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
-        if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
+        if (contentHash == bytes32(0)) revert BadAmount(); _checkPrepayBounds(bytesStored, years_);
         if (lockedPricePerByteYear[contentHash]==0) lockedPricePerByteYear[contentHash]=pricePerByteYear; uint256 amount = (bytesStored * lockedPricePerByteYear[contentHash] * years_ + PRICE_SCALE - 1) / PRICE_SCALE;
         Entry storage e = entries[contentHash];
         if (e.payer != address(0) && e.payer != msg.sender && e.committed && block.timestamp > e.paidUntil) { sponsorOf[contentHash]=msg.sender; emit SponsorRecorded(contentHash,msg.sender); } else if (e.payer != address(0) && e.payer != msg.sender) {

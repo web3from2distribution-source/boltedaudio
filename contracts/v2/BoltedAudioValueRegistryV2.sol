@@ -137,7 +137,7 @@ contract BoltedAudioValueRegistryV2 {
     event RemedyAppeal(uint256 indexed trackId, address indexed who, bytes32 appealHash);
     event EntryGateSet(uint256 indexed trackId, address indexed creator);
 
-    error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
+    error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty(); error NotMintReady();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
     error Allowance(); error Balance(); error Reentrant();
     error NotRouter(); error ZeroAddr(); error AccountRequired(); error AnchorMismatch(); error FirstId();
@@ -157,7 +157,7 @@ contract BoltedAudioValueRegistryV2 {
             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
             revert FeeScheduleMismatch();
         if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
-        usdc = IERC20(usdc_); require(storageLedger_!=address(0),"ledger"); storageLedger=storageLedger_; fees = fees_;
+                usdc = IERC20(usdc_); require(storageLedger_!=address(0),"ledger"); storageLedger=storageLedger_; fees = fees_;
         minPinPrice = minPinPrice_;
     }
 
@@ -378,7 +378,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
         bytes32[] memory hashes, bytes32 quoteHash) internal {
-        if(!IBavMintReady(storageLedger).mintReady(_tracks[trackId].contentHash)) revert BadQty();
+        if(!IBavMintReady(storageLedger).mintReady(_tracks[trackId].contentHash)) revert NotMintReady();
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
         _requireTradable(t);
