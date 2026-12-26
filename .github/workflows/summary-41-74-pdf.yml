@@ -1,0 +1,50 @@
+name: summary-41-74-pdf
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - docs/rebuild/SUMMARY-41-74.md
+      - .github/workflows/summary-41-74-pdf.yml
+permissions:
+  contents: write
+jobs:
+  pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate PDF from summary
+        run: |
+          python3 - <<'PY'
+          import textwrap
+          src=open('docs/rebuild/SUMMARY-41-74.md').read().splitlines()
+          lines=[]
+          for s in src:
+              lines += textwrap.wrap(s,92) or ['']
+          pages=[lines[i:i+48] for i in range(0,len(lines),48)] or [['']]
+          objs=[]
+          def esc(s):
+              return s.replace('\\','\\\\').replace('(','\\(').replace(')','\\)')
+          kids=' '.join(f'{4+2*i} 0 R' for i in range(len(pages)))
+          objs.append('<< /Type /Catalog /Pages 2 0 R >>')
+          objs.append(f'<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>')
+          objs.append('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+          for p in pages:
+              stream='BT /F1 10 Tf 50 770 Td 14 TL '+' '.join(f'({esc(l)}) Tj T*' for l in p)+' ET'
+              objs.append('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R /Resources << /Font << /F1 3 0 R >> >> >>' % (len(objs)+2))
+              objs.append(f'<< /Length {len(stream)} >>\nstream\n{stream}\nendstream')
+          out='%PDF-1.4\n'; offs=[]
+          for i,o in enumerate(objs,1):
+              offs.append(len(out)); out+=f'{i} 0 obj\n{o}\nendobj\n'
+          x=len(out); out+=f'xref\n0 {len(objs)+1}\n0000000000 65535 f \n'
+          for o in offs: out+=f'{o:010d} 00000 n \n'
+          out+=f'trailer << /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n'
+          open('docs/rebuild/SUMMARY-41-74.pdf','wb').write(out.encode('ascii','replace'))
+          print('pages',len(pages),'lines',len(lines))
+          PY
+      - name: Commit PDF
+        run: |
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git add docs/rebuild/SUMMARY-41-74.pdf
+          git diff --cached --quiet || git commit -m 'PDF summary 41-74 (Actions, excl Luna high/critical)'
+          git push
