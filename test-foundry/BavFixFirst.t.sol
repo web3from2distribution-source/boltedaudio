@@ -147,7 +147,7 @@ contract BavFixFirstTest {
         vm.warp(block.timestamp+(warpRaw%400)*1 days);
         uint256 un=ledger.unearnedOf(ch);
         require(un<=1000,"unearned bounded");
-        if(un>0){uint b=usdc.balanceOf(artist);vm.prank(artist);ledger.withdrawUnearned(ch,un);
-            require(usdc.balanceOf(artist)-b==un,"fuzz withdraw exact");}
+        if(un>0){uint b=usdc.balanceOf(artist);vm.prank(artist);vm.expectRevert();ledger.withdrawUnearned(ch,un); // ruling5 locked first year at any warp<365d
+            require(usdc.balanceOf(artist)==b,"fuzz ruling5 no clawback");}
     }
 }
