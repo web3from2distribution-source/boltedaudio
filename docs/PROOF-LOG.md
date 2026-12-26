@@ -126,3 +126,9 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - Sizes (optimizer_runs=50): registry 24475 margin 101; ledger 8134 margin 16442; ValidationLib external 1087. Deploy order: ValidationLib -> BavStorageLedger -> registry(usdc,ledger,fees,minPin) -> campaigns -> setCommissionRouter; setAttestor; read-back owner/price/grace.
 - Scan rulings 13-74: docs/rebuild/RULINGS-6-74.md (verbatim user messages, critical 13-18 first, low 65-74 listed). No clone/gas/deploy.
 - Final forge: 83 passed, 1 failed (pre-existing testStorageEdges earned full claim, also failing at f05b0fd baseline 69/1 before new tests). Registry 24475 margin 101; ledger 8134 margin 16442; ValidationLib 1087.
+
+## 2026-12-25 - low 65-74 pass (GitHub web UI, main)
+- HEAD before: c81608d. Original repo only; no clone, no gas, no deploy. Luna critical handled separately, not signed off here (74 pending).
+- Entry format (66): date, HEAD before, scope, exact command/counts if run, sizes if measured, what was NOT run.
+- Changes docs/comments only: 973ca7f docs index, 8191fd4 foundry optimizer comment, 870d100 README size correction, 7bece57 deploy banner/linking conflict, 7c150fa docs link fix, 91138f3 BadQty comment. No logic change.
+- NOT run: forge/compile/size re-measure in web UI - re-run required at final HEAD after Luna critical/high/medium; no new pass count claimed.
