@@ -137,3 +137,10 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - Payer-bound/versioned mint, sponsor withdraw, reserve nonReentrant/balance-delta, locked price/sponsor/grace clear, grace lock, cover https/ipfs reject data/quote/backslash, app cover copy + grace countdown + ExportOnly manifest, profile-pause test, indexer SponsorRecorded order, TERMS.md, redundant URI/no proxy, 67A V1 referenced so retained deprecated.
 - Forge: BavGaps47Test 6/6; targeted withdraw/fuzz/sponsor/fee tests pass; full run before clawback fix 102 passed, 3 failed (testStorageEdges pre-existing high19, plus 2 withdraw regressions then fixed and retested pass).
 - Sizes: RegistryV2 24,543 (33 B margin), BavStorageLedger 9,752, CampaignsV2 4,153. No clone/gas/deploy; no high/Luna section.
+
+
+## Exodus held fixes proof + PDF summary 41-74 (2026-12-25)
+- HEAD before: 85ef0cc. Scope: Exodus part only; Luna critical/high excluded/untouched. No clone/gas/deploy; original GitHub only.
+- Verified in repo docs: medium 41-64 (MEDIUM-41-64.md), gaps 47-64 + held 65-74 (GAPS-47-74.md), Exodus residuals all FIXED/pushed 03b39f0 (EXODUS-RESIDUALS.md). No new contract/code fix was outstanding in this scope.
+- Summary: ae68d94 docs/rebuild/SUMMARY-41-74.md; workflow 9bbfb46 .github/workflows/summary-41-74-pdf.yml; Actions run summary-41-74-pdf #1 success (14s); PDF committed by Actions 646a9b8 docs/rebuild/SUMMARY-41-74.pdf (3.83 KB, preview renders).
+- NOT run: forge/compile/size (no clone per instruction); no gas/deploy. Luna high/critical remain separate.
