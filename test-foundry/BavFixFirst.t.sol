@@ -47,17 +47,17 @@ contract BavFixFirstTest {
     function testStorageWithdrawClaim() public {
         bytes32 ch=bytes32(uint256(777));
         vm.prank(artist); ledger.prepay(ch,1000,1); // 1000 base units, 1y
-        vm.prank(treasury); ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
+        vm.prank(treasury); ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000); require(ledger.mintReady(ch),"ruling5 mintReady in window");
         vm.warp(block.timestamp+182 days);
         uint256 un=ledger.unearnedOf(ch);
         require(un>490&&un<510,"half unearned");
-        require(ledger.mintReady(ch),"ruling5 mintReady only after 1yr prepay+commit"); uint256 b=usdc.balanceOf(artist); vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,un); // grace-abuse clawback in locked year reverts
+        require(!ledger.mintReady(ch),"ruling5 HIGH stale mintReady expired at 182d"); uint256 b=usdc.balanceOf(artist); vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,un); // grace-abuse clawback in locked year reverts
         vm.warp(block.timestamp+183 days); // locked year fully earned
         require(usdc.balanceOf(artist)==b,"ruling5 first prepaid year locked, no clawback");
         vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,1);
-        b=usdc.balanceOf(address(this));
+        b=usdc.balanceOf(treasury);
         ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this))-b==1000,"ruling5 full first year earned/claimable");
+        require(usdc.balanceOf(treasury)-b==1000,"ruling5 HIGH earned pays owner not attestor");
         require(!ledger.sweepAllowed(ch),"ruling3A committed never-delete"); vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch); bytes32 ch2=bytes32(uint256(778)); vm.prank(artist); ledger.prepay(ch2,500,1); uint256 b2=usdc.balanceOf(artist); vm.prank(artist); ledger.refundUnused(ch2); require(usdc.balanceOf(artist)-b2==500,"ruling3A refund pre-commit only"); vm.prank(treasury); ledger.setPricing(9,90 days); require(ledger.quotePrepay(1_000_000_000,1)==450_000,"ruling4 $0.45/GB/year exact micro"); require(ledger.quotePrepay(10_000_000,1)==4_500,"ruling4 10MB/year 4500 micro"); uint256 un2=ledger.unearnedOf(ch); vm.prank(artist); ledger.prepay(ch,1000,1); require(ledger.unearnedOf(ch)>un2,"ruling4 top-up continuous vesting addition");
     }
     // Governance: two-step owner, timelocked router rotation.
