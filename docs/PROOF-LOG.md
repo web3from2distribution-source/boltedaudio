@@ -30,6 +30,14 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 
 - HEAD before this pass: `0d80ee0301e11feba74981e4bdb7345244af846d`
 - HEAD after this pass: see commit list below / final report (this file's own commit is the last of the pass; its hash cannot be recorded inside itself).
+
+
+## 2026-12-25 — storage ruling5 concluded (GitHub web UI, main)
+- HEAD before: `23c63da` (verified). Original repo only; no clone, no gas, no deploy, Luna not messaged.
+- Ruling5: artist prepays 1yr $0.45/GB/yr at registration before commit/mint; holders no per-copy storage contract; ongoing pooled from $0.02 send fees ($0.01 treasury leg). Report: docs/rebuild/STORAGE-RULING5.md (Pages docs).
+- Code b35c20d: committedAt + first-year withdraw lock (grace-abuse clawback reverts), markCommitted requires paidUntil>=now+365d, prepay received>=amount, mintReady gate view. Supersedes ruling3A withdrawal in year 1.
+- Tests 3195354 + fuzz follow-up: mintReady, locked-year clawback revert, full year earned, stale prepay cannot commit, fuzz no clawback warp<365d. NOT run in web UI; no forge/compile pass claimed — re-run required, prior 62/63 at 23c63da not carried forward.
+- Loopholes rulings6-12 listed in report with options/effects/recommendation, NOT decided: mintReady enforcement in registry, abandon/ExportOnly funding, grace cycling/vesting reset, send-cover adequacy/batch dilution, owned play vs storage state, bytes attestation/payer/hash reuse, price governance/minimums.
 - Commits in this pass (oldest first): `4b13245` registry hasEntryKey/entryStatus unification; Foundry harness commits for BavContractGaps, BavExodusReconsidered (+receipt truth), BavExodusResiduals, BavFixFirst (+governance prank), BavRest, BavBatchCeiling, BavRereview, BavUniformKey, BavE2EStaging; `BavCreatorGate` new Foundry tests; app V2 createAccount/AccountRequired/CREATOR + restorePendingSync; deploy docs V2 order; pending-sync test; this proof log. Exact hashes: GitHub commits list for 2026-12-25.
 - No gas, no deploy, no transactions were sent in this pass. `REGISTRY_V2` remains `false` in the app.
 
