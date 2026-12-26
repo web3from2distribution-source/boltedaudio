@@ -1,10 +1,18 @@
 # Bolted Audio — Deployment Directions (Remix + MetaMask, Polygon mainnet)
 
-## V2 (current — supersedes V1 steps below)  Deploy from `contracts/v2/` in this order:  Libraries in `contracts/v2/BavRestLibs.sol` are `internal` — do **not** deploy or link them separately; they are inlined. Deploy in this order: 1. `BavStorageLedger` (`contracts/v2/BavStorageAndIdentity.sol`) — constructor: `(usdc, pricePerByteYear, graceSeconds)`. **Ruling4 ruled: pricePerByteYear=9 ($0.45/GB/year exact), graceSeconds=7776000 (grace 90d), constructor `(usdc, 9, 7776000)`. Ruling5 pending; pricePerByteYear/graceSeconds are ruled values, not placeholders — do not deploy until ruling5/final review.** 2. `BavProfileIdentity` (same file) — constructor: `()`. 3. `BoltedAudioValueRegistryV2` (`contracts/v2/BoltedAudioValueRegistryV2.sol`) — constructor: `(usdc, FeeSchedule{10000,10000,10000,10000,10000}, 450000)` (450000 = minPinPrice). **Owner and treasury are pinned to CREATOR `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27`** (no treasury argument). Read back `owner()` and `treasury()` — both must equal CREATOR before wiring anything. 4. `BoltedCommissionCampaignsV2` (`contracts/v2/BoltedCommissionCampaignsV2.sol`) — constructor: `(registry)` (address from step 3). Simulated total deployment gas ≈ **8.42M** (simulation only, not a quote). 5. Wiring requires the **CREATOR key** (owner-only): `registry.setCommissionRouter(campaigns)`, plus any `setBindingAttestor(...)`, `setPaused(...)`/`freezeTrack(...)`, and verifier/attestor configuration. A non-CREATOR deployer key cannot do these — plan the signing session around the CREATOR wallet. 6. App: do **not** flip `REGISTRY_V2` live until the verified V2 registry address is set in the same commit. Non-CREATOR wallets must `createAccount()` before create/mint/buy (`AccountRequired` otherwise); CREATOR is exempt.  The V1 flattened Remix kit and steps below are retained for the V1 beta only; do not deploy V1 files for a V2 launch.  ---  Browser path only. No terminal. Two contracts, deployed in order, then wired
+> **LEGACY V1 KIT — DO NOT DEPLOY (ruling 67).** These flattened files
+> are the V1 registry/campaigns. Deploying them creates a rival
+> canonical registry (IDs from 1) without the V2 rulings. V2 deploy
+> directions are written only after the reconciled line is declared
+> deploy-ready and Mr. Redd gives the deploy word. License for this
+> repo is proprietary (see LICENSE); any MIT header in flattened
+> legacy files does not change that.
+
+Browser path only. No terminal. Two contracts, deployed in order, then wired
 together once, then the app and key server are pointed at them.
 
-**Status: test beta, unaudited, deployment-ready pending final review — not
-yet deployed.** Public release is January 15, 2027; minting is not live
+**Status: legacy V1 kit, unaudited, superseded by the local V2 line —
+not deploy-ready.** Public release is January 15, 2027; minting is not live
 publicly yet. First real-money actions after deployment should be small (your
 own track, your own wallet) until the full loop is proven live:
 upload → create track → mint → pin → buy → play.
@@ -309,9 +317,3 @@ not the source.
   audited. Keep first actions small and your own until the full loop —
   upload → mint → pin → buy → play, including an affiliate-profile sale —
   is proven live. Public release January 15, 2027.
-
-> V2 GATE (rulings 13-18): this deploy kit is v1 registry+campaigns only. V2 requires ValidationLib (external, link first), BavStorageLedger, registry constructor (usdc, storageLedger, fees, minPinPrice), setAttestor, optimizer_runs=50, registry 24475B margin 101. Do not deploy v2 from this kit as-is. See docs/rebuild/RULINGS-6-74.md.
-
-## Version banner / library linking (low 68/72, from c81608d)
-
-Banner at top says V2 current and supersedes V1 steps below; V1 flattened Remix kit is retained for V1 beta only - do not deploy V1 files for V2. Verify HEAD + Luna final sign-off (74) before any deploy. Library linking conflict to reconcile before deploy: top banner says BavRestLibs internal/inlined (do not link), while V2 GATE section says ValidationLib is external and must be deployed/linked first. Treat ValidationLib as external-linked unless Luna final scan proves otherwise, record its address in PROOF-LOG, and do not deploy while these sections disagree.

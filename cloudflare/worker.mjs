@@ -1,21 +1,41 @@
 // BAV key server — Cloudflare Worker adaptation of ../bav-key-server.mjs.
 // Same endpoints, same request/response shapes the app calls:
-//   GET  /server-key   POST /upload   POST /play   POST /sample
-//   POST /session      GET  /media/<contentHash>[.sample].boltenc
+//   GET  /server-key[?artist=0x..]   POST /upload   POST /play   POST /sample
+//   POST /stream (ruling 13: server decrypts + watermarks; no raw key
+//   ever leaves this Worker — /play and /sample issue stream sessions)
+//   POST /session      POST /sponsorGas  POST /sponsorGasCheck
+//   GET  /media/<contentHash>[.sample].boltenc
 //   GET  /cover/<sha256>.<jpg|png|webp>  (public cover art, content-addressed)
 //   GET  /entry        (public entry-gate config)  POST /entry (signed check)
 //
 // Entry gate (BAV app only; dbprecept.us stays open): when ENTRY_TRACK_ID
-// is set (>0), member actions (play key release, upload) require current
+// is set (>0), member actions (play streaming, upload) require current
 // ownership of a copy of that designated 45-minute entry track plus its
 // WOTS key-file line aligned with the anchored pattern, checked fresh on
 // every such request. ENTRY_CREATOR_WALLET is the sole bypass. Samples
 // and the storefront stay open. ENTRY_TRACK_ID unset/0 = gate not yet
-// activated (deploy-safe before the entry work is registered/minted);
-// no contract change either way.
+// activated (deploy-safe before the entry work is registered/minted),
+// UNLESS ENTRY_REQUIRED=1, in which case an unset/0 track fails closed:
+// member actions are denied (creator included) until the track is set.
+// No contract change either way.
 //
-// Storage: D1 holds track records + wrapped keys + used nonces (persistent,
-// no expiry). New ciphertext goes to R2 (binding MEDIA_R2, bucket
+// Wallet auth (ruling 26A): EIP-712 typed signatures ONLY — domain
+// {name:"BoltedAudio",version:"2",chainId:137,verifyingContract:
+// registry}, primaryType BAVAction. Body shape:
+//   { wallet, ...payload, signature,
+//     typed: { action, id, payloadHash, timestamp, nonce } }
+// payloadHash = canonicalPayloadHash(body minus signature/typed),
+// timestamp = milliseconds since epoch, id is a string. Legacy plain
+// "BAV|..." / "BAV2|..." messages are rejected, never fallen back to.
+// Every upload chunk and every upload commit carries its own fresh
+// signature (ruling 28A); the bearer upload-session token alone no
+// longer authorizes either. Actions/ids exactly as the app signs
+// them: upload/0 = uploadSession, upload/<trackId> = cover-only
+// upload, uploadChunk/<index>, uploadCommit/0, play/<tokenId>,
+// sample/<trackId>.
+//
+// Storage: D1 holds track records + wrapped keys + used nonces
+// (expired nonces pruned opportunistically). New ciphertext goes to R2 (binding MEDIA_R2, bucket
 // bav-media-r2) as one multipart object plus a .bak double-back object,
 // with a small manifest written last as the commit point; GET /media/*
 // streams the object body, never assembling it in the isolate. Legacy
@@ -26,11 +46,17 @@
 // key, so public serving is fine.
 //
 // Crypto preserved byte-for-byte: ML-KEM-768 + X25519 hybrid wrap
-// (BAV-KEY-WRAP-v2 labels), AES-256-GCM .boltenc v1 (legacy, readable)
+// (BAV-KEY-WRAP-v2 legacy labels; ruling 18A v3 per-artist envelope
+// labels under a rotatable keyring — see parseServerKeyring),
+// AES-256-GCM .boltenc v1 (legacy, readable)
 // and v2 (per-piece GCM, streaming; docs/encryption-format.md), WOTS w=16 alignment
 // gate (wallet signature + token WOTS line vs anchored pattern + ownership
 // + canPlay), generic refusal. Artist-side encryption unchanged; this
-// Worker never receives plaintext and rejects plaintext uploads.
+// Worker rejects plaintext uploads, but at commit it unwraps the
+// track key and decrypt-verifies the stored ciphertext piece by
+// piece (SHA-256(plaintext) must equal the claimed hash) so garbage
+// cannot squat a contentHash. Plaintext exists only transiently in
+// that check, is zeroed piece by piece, and is never stored/served.
 //
 // Custody, honestly: SERVER_KEY_JSON and SESSION_SECRET are Worker secrets.
 // Whoever holds the server private key plus public ciphertext could unwrap
@@ -65,7 +91,89 @@ export const BOLTENC_HEADER_LEN = 20;
 export const BOLTENC_V2_HEADER_LEN = 64;
 export const STREAM_PIECE_PLAIN_BYTES = 5 * 1024 * 1024;
 export const MAX_SAMPLE_BYTES = 100_000_000;
+// Ruling 11A: sponsorship, when an operator enables it, covers Polygon
+// gas ONLY for this one hash-bound action. It never covers work price,
+// platform fees, samples, pins, sends, or storage (all USDC, separate).
+export const SPONSOR_GAS_ACTION = "createTrack";
 const ZERO_HASH = "0x" + "00".repeat(32);
+// Per-wallet RATE caps only (rulings 27-revised + 39B, Mr. Redd
+// 2026-12-25): rate limits and the entry gate stay; there are NO
+// storage limits and NO storage-payment gate — unlimited catalog.
+// Storage accounting in storage_ledger is bookkeeping only, never a
+// refusal. Caps operator-tunable via createRoutes limits / RATE_*.
+export const DEFAULT_LIMITS = {
+  signedPerHour: 600,          // any wallet-signed request (nonce cap)
+  uploadSessionPerHour: 60,
+  uploadCommitPerHour: 60,
+  coverPerHour: 60,
+  chunkPerHour: 5000,          // 320-piece master + sample = 640
+  sponsorPerHour: 20,
+  mediaPerHour: 600            // 52: public ciphertext egress per IP
+};
+
+// Rulings 51/57/59/61/69 (medium/low hardening): strict env parsing
+// (NaN never fails open), route allowlist (no inherited-property
+// dispatch), capped streaming body reads, sanitized errors, and
+// security headers on every response.
+export function envInt(value, fallback, min, max) {
+  if (value === undefined || value === null || value === "") return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max)
+    throw new Error("invalid server configuration (fail-closed)");
+  return n;
+}
+export function envHttpsUrl(value, fallback = "") {
+  const v = String(value ?? "").trim() || fallback;
+  if (!v) return "";
+  let u; try { u = new URL(v); } catch {
+    throw new Error("invalid server configuration (fail-closed)"); }
+  if (u.protocol !== "https:" && u.hostname !== "localhost" &&
+      u.hostname !== "127.0.0.1")
+    throw new Error("invalid server configuration (fail-closed)");
+  return v.replace(/\/$/, "");
+}
+export const POST_ROUTES = new Set(["entry", "uploadSession",
+  "uploadChunk", "upload", "play", "sample", "stream", "sponsorGas",
+  "sponsorGasCheck", "session"]);
+export const JSON_BODY_CAPS = { upload: 16 * 1024 * 1024,
+  uploadChunk: 16 * 1024 * 1024 };
+export const DEFAULT_JSON_BODY_CAP = 1024 * 1024;
+const SAFE_ERROR = /^(not found|bad |rate limit:|unlock alignment|sample alignment|upload rejected|commit already|stale multipart|manifest hash|cover image|plaintext uploads|contentHash|gas sponsorship|session expired|locked media|decrypted media|no on-chain|not this track|this contentHash|entry|the |a |an |request body|chunk too|invalid server|SERVER_|SESSION_|DB \(|SPONSOR_|wrappedKey|master |sample |artist|profile|track|wallet|signature|replayed|missing|invalid|too many|too large|request failed)/i;
+export function publicError(e) {
+  const m = String(e?.message || "request failed");
+  if (m.length > 300 || /https?:\/\/|\b(sql|d1_|r2_|kv_|stack|at [A-Za-z]+ \()/i.test(m))
+    return "request failed — wait a minute and retry";
+  return SAFE_ERROR.test(m) ? m : "request failed — wait a minute and retry";
+}
+export async function readCappedBody(request, cap) {
+  const declared = request.headers.get("content-length");
+  if (declared !== null &&
+      (!/^\d+$/.test(declared.trim()) || Number(declared) > cap))
+    throw Object.assign(new Error("request body too large"), { status: 413 });
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader(), parts = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      throw Object.assign(new Error("request body too large"), { status: 413 });
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total); let o = 0;
+  for (const part of parts) { out.set(part, o); o += part.byteLength; }
+  return out;
+}
+export const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Resource-Policy": "cross-origin"
+};
 
 // ---- byte helpers ----
 const enc = new TextEncoder();
@@ -148,12 +256,55 @@ export const streamPieceWireBytes = (plainBytes, totalPieces, i) =>
   (i === 0 ? BOLTENC_V2_HEADER_LEN : 0);
 
 // ---- ML-KEM-768 + X25519 hybrid wrap (identical bytes to Node server) ----
+// Ruling 18A per-artist envelope rotation: SERVER_KEY_JSON is either a
+// legacy v2 single master key or a v3 keyring
+//   { version:3, algorithm, activeKeyId,
+//     keys:{ <keyId>: <v2 key object>, ... } }
+// Each artist gets a deterministic envelope keypair derived from one
+// master secret + keyId + artist address (HKDF-SHA256 below), so wraps
+// bind to one artist under one key generation. Rotation = add a new
+// master, point activeKeyId at it, keep the old master in the ring:
+// unwrap tries v3 for the record artist across every keyId, then the
+// legacy v2 master label, so old wraps still open; rewrapTrackKey
+// migrates a stored wrap onto the active keyId. Honestly: whoever
+// holds a master secret can re-derive that generation's artist keys —
+// per-artist derivation bounds a leaked derived key to one artist, it
+// does not make the master itself less sensitive. A legacy v2 secret
+// migrated into a v3 ring must keep keyId "legacy-v2" to preserve the
+// artist keys derived from it before migration.
+export const LEGACY_KEY_ID = "legacy-v2";
+export const MAX_KEYRING_KEYS = 32;
 export const keyWrapLabel = (contentHash, sample) =>
   enc.encode(`BAV-KEY-WRAP-v2|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`);
 
+export function normalizeArtist(artist) {
+  const a = String(artist ?? "").trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(a))
+    throw new Error("bad artist address (fail-closed)");
+  return a;
+}
+function validateKeyId(keyId) {
+  const id = String(keyId ?? "");
+  // No "|" or whitespace: the keyId is embedded in the v3 wrap label.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id))
+    throw new Error("bad server keyId (fail-closed)");
+  return id;
+}
+function normalizeContentHash(contentHash) {
+  const h = String(contentHash ?? "").trim().toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(h))
+    throw new Error("bad contentHash (fail-closed)");
+  return h;
+}
+export const keyWrapLabelV3 = (keyId, artist, contentHash, sample) =>
+  enc.encode(`BAV-KEY-WRAP-v3|${validateKeyId(keyId)}|${normalizeArtist(artist)}|` +
+    `${normalizeContentHash(contentHash)}|${sample ? "sample" : "master"}`);
+
 function deriveKek(mlkemSS, x25519SS, serverPublicKey, label) {
   if (x25519SS.every((x) => x === 0)) throw new Error("bad wrap");
-  return hkdf(sha256, concat(mlkemSS, x25519SS), sha256(serverPublicKey), label, 32);
+  const kek = hkdf(sha256, concat(mlkemSS, x25519SS), sha256(serverPublicKey), label, 32);
+  mlkemSS.fill(0); x25519SS.fill(0);
+  return kek;
 }
 
 async function aesGcmEncrypt(key, iv, aad, plain) {
@@ -168,11 +319,16 @@ async function aesGcmDecrypt(key, iv, aad, bodyWithTag) {
 }
 
 export function parseServerKeypair(json) {
-  const o = typeof json === "string" ? JSON.parse(json) : json;
+  let o;
+  try { o = typeof json === "string" ? JSON.parse(json) : json; }
+  catch { throw new Error("server key is not valid JSON (fail-closed)"); }
   if (!o || o.version !== 2 || o.algorithm !== WRAP_ALGORITHM)
     throw new Error("server key is not a v2 ML-KEM-768+X25519 key");
-  const mlkemSecretKey = fromB64(o.mlkemSecretKey);
-  const x25519SecretKey = fromB64(o.x25519SecretKey);
+  let mlkemSecretKey, x25519SecretKey;
+  try {
+    mlkemSecretKey = fromB64(o.mlkemSecretKey);
+    x25519SecretKey = fromB64(o.x25519SecretKey);
+  } catch { throw new Error("server key material is not valid base64 (fail-closed)"); }
   if (mlkemSecretKey.length !== 2400 || x25519SecretKey.length !== 32)
     throw new Error("server key material has wrong length");
   const publicKey = concat(
@@ -180,34 +336,190 @@ export function parseServerKeypair(json) {
   return { mlkemSecretKey, x25519SecretKey, publicKey };
 }
 
-export async function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+// Parse SERVER_KEY_JSON: legacy v2 single key OR v3 keyring (above).
+// Returns { version:3, algorithm, activeKeyId, keys:{keyId:keypair},
+// legacy } either way; anything malformed fails closed.
+export function parseServerKeyring(json) {
+  let o;
+  try { o = typeof json === "string" ? JSON.parse(json) : json; }
+  catch { throw new Error("SERVER_KEY_JSON is not valid JSON (fail-closed)"); }
+  if (o && o.version === 2) {
+    const keys = Object.create(null);
+    keys[LEGACY_KEY_ID] = parseServerKeypair(o);
+    return { version: 3, algorithm: WRAP_ALGORITHM,
+      activeKeyId: LEGACY_KEY_ID, keys, legacy: true };
+  }
+  if (!o || o.version !== 3 || o.algorithm !== WRAP_ALGORITHM ||
+      !o.keys || typeof o.keys !== "object" || Array.isArray(o.keys))
+    throw new Error("server keyring is not a v3 ML-KEM-768+X25519 keyring (fail-closed)");
+  const activeKeyId = validateKeyId(o.activeKeyId);
+  const entries = Object.entries(o.keys);
+  if (entries.length < 1 || entries.length > MAX_KEYRING_KEYS)
+    throw new Error("server keyring must hold 1..32 keys (fail-closed)");
+  const keys = Object.create(null);
+  for (const [keyId, value] of entries) {
+    validateKeyId(keyId);
+    try { keys[keyId] = parseServerKeypair(value); }
+    catch (e) { throw new Error(`server keyring key "${keyId}": ${e.message} (fail-closed)`); }
+  }
+  if (!keys[activeKeyId])
+    throw new Error("server keyring activeKeyId is not in keys (fail-closed)");
+  return { version: 3, algorithm: WRAP_ALGORITHM, activeKeyId, keys, legacy: false };
+}
+
+// Accept a parsed keyring, raw v2/v3 JSON/object, or one master
+// keypair; always return the validated parsed-keyring shape.
+function normalizeKeyring(input) {
+  if (typeof input === "string" || input?.version === 2) return parseServerKeyring(input);
+  if (input?.mlkemSecretKey) {
+    const keys = Object.create(null);
+    keys[LEGACY_KEY_ID] = checkKeypair(input);
+    return { version: 3, algorithm: WRAP_ALGORITHM,
+      activeKeyId: LEGACY_KEY_ID, keys, legacy: true };
+  }
+  if (input?.keys && typeof input.keys === "object" && !Array.isArray(input.keys)) {
+    if ((input.version !== undefined && input.version !== 3) ||
+        (input.algorithm !== undefined && input.algorithm !== WRAP_ALGORITHM))
+      throw new Error("bad server keyring (fail-closed)");
+    const activeKeyId = validateKeyId(input.activeKeyId);
+    const entries = Object.entries(input.keys);
+    if (entries.length < 1 || entries.length > MAX_KEYRING_KEYS)
+      throw new Error("server keyring must hold 1..32 keys (fail-closed)");
+    const keys = Object.create(null);
+    for (const [keyId, value] of entries) {
+      validateKeyId(keyId);
+      keys[keyId] = value?.version === 2 ? parseServerKeypair(value) : checkKeypair(value);
+    }
+    if (!keys[activeKeyId])
+      throw new Error("server keyring activeKeyId is not in keys (fail-closed)");
+    return { version: 3, algorithm: WRAP_ALGORITHM, activeKeyId, keys,
+      legacy: !!input.legacy };
+  }
+  throw new Error("bad server keyring (fail-closed)");
+}
+function checkKeypair(kp) {
+  if (!kp || kp.mlkemSecretKey?.length !== 2400 || kp.x25519SecretKey?.length !== 32)
+    throw new Error("server key material has wrong length (fail-closed)");
+  const publicKey = kp.publicKey?.length === SERVER_PUBLIC_KEY_BYTES
+    ? kp.publicKey
+    : concat(ml_kem768.getPublicKey(kp.mlkemSecretKey),
+        x25519.getPublicKey(kp.x25519SecretKey));
+  return { mlkemSecretKey: kp.mlkemSecretKey,
+    x25519SecretKey: kp.x25519SecretKey, publicKey };
+}
+
+// Deterministic per-artist envelope keypair for one key generation:
+// HKDF-SHA256(ikm = master mlkemSecret||x25519Secret,
+//   salt = SHA-256("BAV-ARTIST-ENVELOPE-v3|<keyId>|<artist>"),
+//   info = domain string) -> 64B ML-KEM seed / 32B X25519 secret.
+// Distinct per artist and per keyId; identical in the Node server.
+export function deriveArtistKeypair(keyring, artist, keyId) {
+  const ring = normalizeKeyring(keyring);
+  const id = validateKeyId(keyId ?? ring.activeKeyId);
+  const master = ring.keys[id];
+  if (!master) throw new Error(`unknown server keyId "${id}" (fail-closed)`);
+  const a = normalizeArtist(artist);
+  const ikm = concat(master.mlkemSecretKey, master.x25519SecretKey);
+  const salt = sha256(enc.encode(`BAV-ARTIST-ENVELOPE-v3|${id}|${a}`));
+  const seed = hkdf(sha256, ikm, salt,
+    enc.encode("BAV-ARTIST-ENVELOPE-v3|ml-kem-768-seed"), 64);
+  const x25519SecretKey = hkdf(sha256, ikm, salt,
+    enc.encode("BAV-ARTIST-ENVELOPE-v3|x25519-secret"), 32);
+  let mlkem;
+  try { mlkem = ml_kem768.keygen(seed); }
+  finally { seed.fill(0); ikm.fill(0); }
+  const publicKey = concat(mlkem.publicKey, x25519.getPublicKey(x25519SecretKey));
+  return { keyId: id, artist: a, mlkemSecretKey: mlkem.secretKey,
+    x25519SecretKey, publicKey, fingerprint: sha256Hex(publicKey) };
+}
+
+async function wrapWithLabel(serverPublicKey, trackKey, label, versionByte) {
   if (serverPublicKey.length !== SERVER_PUBLIC_KEY_BYTES) throw new Error("bad server public key");
+  if (trackKey.length !== 32) throw new Error("bad track key");
   const { cipherText, sharedSecret } = ml_kem768.encapsulate(serverPublicKey.subarray(0, 1184));
   const ephSecret = x25519.utils.randomSecretKey();
   const ephPublic = x25519.getPublicKey(ephSecret);
   const xSS = x25519.getSharedSecret(ephSecret, serverPublicKey.subarray(1184));
-  const label = keyWrapLabel(contentHash, sample);
+  ephSecret.fill(0);
   const kek = deriveKek(sharedSecret, xSS, serverPublicKey, label);
   const iv = randomBytes(12);
-  const body = await aesGcmEncrypt(kek, iv, concat(label, cipherText, ephPublic), trackKey);
-  kek.fill(0);
-  return concat(new Uint8Array([2]), cipherText, ephPublic, iv, body);
+  try {
+    const body = await aesGcmEncrypt(kek, iv, concat(label, cipherText, ephPublic), trackKey);
+    return concat(new Uint8Array([versionByte]), cipherText, ephPublic, iv, body);
+  } finally { kek.fill(0); }
 }
 
-export async function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+async function unwrapWithLabel(serverKeypair, wrapped, label) {
   const w = wrapped;
-  if (w.length !== WRAPPED_KEY_BYTES || w[0] !== 2) throw new Error("bad wrap");
   const mlkemCt = w.subarray(1, 1 + 1088);
   const ephPublic = w.subarray(1 + 1088, 1 + 1088 + 32);
   const iv = w.subarray(1 + 1088 + 32, 1 + 1088 + 32 + 12);
   const body = w.subarray(1 + 1088 + 32 + 12);
   const mlkemSS = ml_kem768.decapsulate(mlkemCt, serverKeypair.mlkemSecretKey);
   const xSS = x25519.getSharedSecret(serverKeypair.x25519SecretKey, ephPublic);
-  const label = keyWrapLabel(contentHash, sample);
   const kek = deriveKek(mlkemSS, xSS, serverKeypair.publicKey, label);
   try {
     return await aesGcmDecrypt(kek, iv, concat(label, mlkemCt, ephPublic), body);
   } finally { kek.fill(0); }
+}
+
+export async function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+  return wrapWithLabel(serverPublicKey, trackKey, keyWrapLabel(contentHash, sample), 2);
+}
+
+// V3 wrap: to the per-artist public key from GET /server-key?artist=,
+// label BAV-KEY-WRAP-v3|<keyId>|<artist>|<contentHash>|<role>, byte 3.
+export async function wrapTrackKeyV3(serverPublicKey, trackKey, keyId, artist, contentHash, sample) {
+  return wrapWithLabel(serverPublicKey, trackKey,
+    keyWrapLabelV3(keyId, artist, contentHash, sample), 3);
+}
+
+export async function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+  if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2) throw new Error("bad wrap");
+  return unwrapWithLabel(serverKeypair, wrapped, keyWrapLabel(contentHash, sample));
+}
+
+// Rotation-aware unwrap: v3 for this artist across every keyId in the
+// ring (active first), then legacy v2 master label across every
+// master. One generic refusal — no oracle for which generation failed.
+export async function unwrapTrackKeyAny(keyring, wrapped, artist, contentHash, sample) {
+  const ring = normalizeKeyring(keyring);
+  const a = normalizeArtist(artist);
+  const h = normalizeContentHash(contentHash);
+  if (!wrapped || wrapped.length !== WRAPPED_KEY_BYTES ||
+      (wrapped[0] !== 2 && wrapped[0] !== 3))
+    throw new Error("bad wrap");
+  const ids = [ring.activeKeyId,
+    ...Object.keys(ring.keys).filter((id) => id !== ring.activeKeyId)];
+  for (const id of ids) {
+    const kp = deriveArtistKeypair(ring, a, id);
+    try {
+      return await unwrapWithLabel(kp, wrapped, keyWrapLabelV3(id, a, h, sample));
+    } catch { /* try next generation */ }
+    finally { kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0); }
+  }
+  for (const id of ids) {
+    try {
+      return await unwrapWithLabel(ring.keys[id], wrapped, keyWrapLabel(h, sample));
+    } catch { /* try next master */ }
+  }
+  throw new Error("bad wrap");
+}
+
+// Rotation migration: unwrap under whatever generation/label holds
+// the wrap today, re-wrap v3 under the active keyId for this artist.
+// Operator-side helper only — never exposed as an unauthenticated route.
+export async function rewrapTrackKey(keyring, wrapped, artist, contentHash, sample) {
+  const ring = normalizeKeyring(keyring);
+  const a = normalizeArtist(artist);
+  const key = await unwrapTrackKeyAny(ring, wrapped, a, contentHash, sample);
+  const kp = deriveArtistKeypair(ring, a, ring.activeKeyId);
+  try {
+    return await wrapTrackKeyV3(kp.publicKey, key, ring.activeKeyId, a,
+      contentHash, sample);
+  } finally {
+    key.fill(0); kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0);
+  }
 }
 
 // ---- WOTS verification (w=16, Keccak-256) ----
@@ -258,11 +570,111 @@ export function verifyWotsLine({ registry, wallet, tokenId, trackId, anchoredPkH
     fail("your key line did not verify for this NFT — Sync with library, then try again");
 }
 
-// ---- EIP-191 wallet signature recovery ----
-export function recoverSigner(message, signatureHex) {
-  const msg = enc.encode(message);
-  const prefix = enc.encode(`\x19Ethereum Signed Message:\n${msg.length}`);
-  const hash = keccak_256(concat(prefix, msg));
+// ---- EIP-712 wallet auth (ruling 26A) ----
+// The ONLY accepted wallet signature. Domain binds name/version/
+// chain/registry; the BAVAction struct binds wallet + action + id +
+// payloadHash + timestamp + nonce, where payloadHash =
+// canonicalPayloadHash(body minus top-level signature/typed) — so
+// every other body field (uploadSession token, part hash, manifest
+// hash, cover bytes, WOTS line, ...) is inside the signature.
+// Legacy plain "BAV|..." and "BAV2|..." EIP-191 messages are
+// rejected outright; there is no fallback path.
+//
+// Canonical payload: JSON with object keys sorted recursively,
+// arrays in order, top-level signature/typed/message removed
+// (nested keys are preserved and bound — e.g. wots.signature).
+// Exported so the app computes byte-identical hashes.
+export function canonicalPayload(body) {
+  const strip = (v, top) => {
+    if (Array.isArray(v)) return v.map((x) => strip(x, false));
+    if (v && typeof v === "object")
+      return Object.fromEntries(Object.keys(v).sort()
+        .filter((k) => !top ||
+          (k !== "signature" && k !== "typed" && k !== "message"))
+        .map((k) => [k, strip(v[k], false)]));
+    return v;
+  };
+  return JSON.stringify(strip(body ?? {}, true));
+}
+export const canonicalPayloadHash = (body) =>
+  sha256Hex(enc.encode(canonicalPayload(body)));
+
+export const EIP712_DOMAIN_NAME = "BoltedAudio";
+export const EIP712_DOMAIN_VERSION = "2";
+export const BAV_ACTION_TYPES = {
+  BAVAction: [
+    { name: "wallet", type: "address" },
+    { name: "action", type: "string" },
+    { name: "id", type: "string" },
+    { name: "payloadHash", type: "bytes32" },
+    { name: "timestamp", type: "uint64" },
+    { name: "nonce", type: "string" }
+  ]
+};
+export function eip712Domain(registry) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? "")))
+    throw new Error("bad message");
+  return { name: EIP712_DOMAIN_NAME, version: EIP712_DOMAIN_VERSION,
+    chainId: CHAIN_ID, verifyingContract: String(registry) };
+}
+// Normalized BAVAction message (id stringified, payloadHash lowered,
+// timestamp a uint64 integer of milliseconds since epoch).
+export function bavActionMessage({ wallet, action, id, payloadHash,
+    timestamp, nonce } = {}) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(wallet ?? "")) ||
+      typeof action !== "string" || !action ||
+      !/^0x[0-9a-fA-F]{64}$/.test(String(payloadHash ?? "")) ||
+      !Number.isSafeInteger(timestamp) || timestamp < 0 ||
+      typeof nonce !== "string" || !nonce)
+    throw new Error("bad message");
+  return { wallet: String(wallet), action, id: String(id),
+    payloadHash: String(payloadHash).toLowerCase(),
+    timestamp, nonce };
+}
+// Full typed-data object for eth_signTypedData_v4 / ethers
+// signTypedData(domain, BAV_ACTION_TYPES, message).
+export function bavActionTypedData({ registry, ...fields }) {
+  return { domain: eip712Domain(registry), types: BAV_ACTION_TYPES,
+    primaryType: "BAVAction", message: bavActionMessage(fields) };
+}
+const abiWord = (bytes) => { // left-pad to one 32-byte ABI word
+  const out = new Uint8Array(32);
+  out.set(bytes, 32 - bytes.length);
+  return out;
+};
+const uintWord = (v) => abiWord(fromHex(
+  "0x" + BigInt(v).toString(16).padStart(64, "0").slice(-64)));
+export function eip712DomainSeparator(registry) {
+  const d = eip712Domain(registry);
+  return toHex(keccak_256(concat(
+    keccak_256(enc.encode(
+      "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")),
+    keccak_256(enc.encode(d.name)),
+    keccak_256(enc.encode(d.version)),
+    uintWord(d.chainId),
+    abiWord(fromHex(d.verifyingContract)))));
+}
+export function eip712StructHash(fields) {
+  const m = bavActionMessage(fields);
+  return toHex(keccak_256(concat(
+    keccak_256(enc.encode(
+      "BAVAction(address wallet,string action,string id,bytes32 payloadHash,uint64 timestamp,string nonce)")),
+    abiWord(fromHex(m.wallet)),
+    keccak_256(enc.encode(m.action)),
+    keccak_256(enc.encode(m.id)),
+    fromHex(m.payloadHash),
+    uintWord(m.timestamp),
+    keccak_256(enc.encode(m.nonce)))));
+}
+// The exact digest the wallet signs: keccak256(0x1901 || domain
+// separator || struct hash). Matches ethers TypedDataEncoder.hash.
+export function eip712Digest({ registry, ...fields }) {
+  return toHex(keccak_256(concat(
+    new Uint8Array([0x19, 0x01]),
+    fromHex(eip712DomainSeparator(registry)),
+    fromHex(eip712StructHash(fields)))));
+}
+function recoverFromDigest(hash, signatureHex) {
   const sig = fromHex(signatureHex);
   if (sig.length !== 65) throw new Error("bad signature");
   const v = sig[64];
@@ -274,6 +686,41 @@ export function recoverSigner(message, signatureHex) {
     { prehash: false, format: "recovered" });
   const pub = secp256k1.Point.fromBytes(pubCompressed).toBytes(false);
   return toHex(keccak_256(pub.subarray(1)).subarray(12));
+}
+export function recoverEip712Signer({ registry, ...fields }, signatureHex) {
+  return recoverFromDigest(fromHex(eip712Digest({ registry, ...fields })),
+    signatureHex);
+}
+
+// Ruling 28A commit binding, exactly as the app computes it:
+// body.manifestHash = canonicalPayloadHash(whole commit body)
+// BEFORE manifestHash/signature/typed are added, so the typed
+// payloadHash then binds the body including this manifestHash.
+// Recompute = canonicalPayloadHash(body minus top-level
+// manifestHash/signature/typed/message). Returns null only when
+// the body carries no manifestHash and is not a chunked commit
+// (master or sample chunked) — a chunked commit must present it.
+// This is NOT the sponsor-gas manifestHash (sponsorBinding hashes
+// the stored manifest record; a different field in sponsor routes).
+export function uploadCommitManifestHash(body) {
+  const chunked = !!(body?.chunked || body?.sample?.chunked);
+  if (!chunked && body?.manifestHash === undefined) return null;
+  const { manifestHash, signature, typed, message, ...rest } = body ?? {};
+  return canonicalPayloadHash(rest);
+}
+
+// Ruling 31A: a coverURI/imageURI presented at commit must be this
+// Worker's own content-addressed cover path — relative
+// /cover/<sha256>.<jpg|png|webp>, or that exact path on the
+// publicBaseUrl origin. External hosts, ipfs://, query strings and
+// non-hash names are refused; cover bytes themselves are only ever
+// stored content-addressed by validateCover/storeCover.
+export function isContentAddressedCoverUri(uri, publicBaseUrl = "") {
+  const path = /^\/cover\/[0-9a-f]{64}\.(jpg|png|webp)$/;
+  const s = String(uri ?? "");
+  if (path.test(s)) return true;
+  const base = String(publicBaseUrl ?? "").replace(/\/$/, "");
+  return !!base && s.startsWith(base) && path.test(s.slice(base.length));
 }
 
 // ---- URI binding (identical semantics to Node server) ----
@@ -305,7 +752,12 @@ for (const sig of [
   "ownerOf(uint256)", "canPlay(uint256,address)", "tokenWotsPkHash(uint256)",
   "hasHeardSample(uint256,address)", "getPlaybackData(uint256,address)",
   "getSamplePlayback(uint256,address)", "balanceOf(address)",
-  "tokenOfOwnerByIndex(address,uint256)"
+  "tokenOfOwnerByIndex(address,uint256)",
+  // Ruling 50A V2 shapes (REGISTRY_V2="1" at flip, same commit as
+  // BAV_ADDRESS change; V1 shapes retire then).
+  "getTrack(uint256)", "tokenTrack(uint256)",
+  "hasHeardSample(address,uint256)", "sampleStatus(address,uint256)",
+  "collectionPage(address,uint256,uint256)"
 ]) SELECTORS[sig] = toHex(keccak_256(enc.encode(sig)).subarray(0, 4));
 
 const encUint = (v) => BigInt(v).toString(16).padStart(64, "0");
@@ -332,71 +784,147 @@ export const DEFAULT_RPC_URLS = [
   "https://polygon-rpc.com",
   "https://polygon.llamarpc.com"
 ];
+// ChainId verdicts cached per endpoint across requests in an isolate.
+const rpcChainOk = new Map(); // url -> { ok, at }
 export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
-  rpcRetryDelaysMs = [300, 900] }) {
-  // One throttled/down public RPC must not block an upload session
-  // ("rpc failed" killed a retry 2026-12-22): try every configured
-  // endpoint, then retry the list with backoff. Still fail-closed —
-  // a result is only accepted from a real eth_call response.
+  rpcRetryDelaysMs = [300, 900], rpcQuorum = 2, chainId = CHAIN_ID,
+  registryV2 = false }) {
+  // Chain truth is never one public RPC's word (loophole scan High):
+  // every endpoint must prove eth_chainId == 137, calls are pinned to
+  // one block number, and a result is accepted only when a quorum
+  // (default 2) of endpoints return byte-identical results at that
+  // block. One throttled/down endpoint still cannot block a session
+  // (the 2026-12-22 lesson) as long as a quorum answers; fewer than
+  // quorum answering, or persistent disagreement, fails closed.
+  // rpcQuorum: 1 restores single-endpoint reads (operator's risk).
   const urls = [...new Set([rpcUrl, ...(rpcUrls ?? []),
     ...DEFAULT_RPC_URLS].filter(Boolean))];
+  const quorum = Math.max(1, Math.min(Number(rpcQuorum) || 2, urls.length));
+  async function rpc(url, method, params) {
+    const r = await fetchFn(url, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
+    });
+    if (!r.ok) throw new Error("rpc failed");
+    const out = await r.json();
+    if (out.error) throw new Error("rpc revert");
+    if (out.result === undefined || out.result === null)
+      throw new Error("rpc failed");
+    return out.result;
+  }
+  async function chainOk(url) {
+    const hit = rpcChainOk.get(url);
+    if (hit && Date.now() - hit.at < 600_000) return hit.ok;
+    let ok = false;
+    try { ok = Number(BigInt(await rpc(url, "eth_chainId", []))) === chainId; }
+    catch { ok = false; }
+    rpcChainOk.set(url, { ok, at: Date.now() });
+    return ok;
+  }
   async function call(sig, argsHex) {
     let lastErr = new Error("rpc failed");
     for (let round = 0; round <= rpcRetryDelaysMs.length; round++) {
-      for (const url of urls) {
-        try {
-          const r = await fetchFn(url, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              jsonrpc: "2.0", id: 1, method: "eth_call",
-              params: [{ to: registry, data: SELECTORS[sig] + argsHex }, "latest"]
-            })
-          });
-          if (!r.ok) throw new Error("rpc failed");
-          const out = await r.json();
-          if (!out.result || out.result === "0x") throw new Error("rpc revert");
-          return decodeWords(out.result);
-        } catch (e) { lastErr = e; }
+      try {
+        const good = [];
+        for (const url of urls) if (await chainOk(url)) good.push(url);
+        if (good.length < quorum) throw new Error("rpc failed");
+        // Pin one block: the highest head a quorum can see. Lagging
+        // endpoints error on the pinned call and simply do not vote.
+        const heads = await Promise.all(good.map(async (url) => {
+          try { return { url, head: BigInt(await rpc(url, "eth_blockNumber", [])) }; }
+          catch { return null; }
+        }));
+        const live = heads.filter(Boolean).sort((a, b) =>
+          a.head > b.head ? -1 : a.head < b.head ? 1 : 0);
+        if (live.length < quorum) throw new Error("rpc failed");
+        const block = "0x" + live[quorum - 1].head.toString(16);
+        const votes = new Map(); // resultHex -> count
+        let reverts = 0;
+        await Promise.all(live.map(async ({ url }) => {
+          try {
+            const result = await rpc(url, "eth_call",
+              [{ to: registry, data: SELECTORS[sig] + argsHex }, block]);
+            if (!result || result === "0x") { reverts++; return; }
+            votes.set(result, (votes.get(result) ?? 0) + 1);
+          } catch (e) { if (e.message === "rpc revert") reverts++; }
+        }));
+        for (const [result, n] of votes)
+          if (n >= quorum) return decodeWords(result);
+        // A quorum agreeing the call reverts is also chain truth.
+        if (reverts >= quorum && votes.size === 0)
+          throw new Error("rpc revert");
+        throw new Error("rpc failed");
+      } catch (e) {
+        lastErr = e;
+        if (e.message === "rpc revert") throw e;
       }
       if (round < rpcRetryDelaysMs.length && rpcRetryDelaysMs[round] > 0)
         await new Promise((res) => setTimeout(res, rpcRetryDelaysMs[round]));
     }
     throw lastErr;
   }
+  // Ruling 50A: normalized reads — callers never see generation
+  // shapes. V2 mediaType enum is 1-based; normalized to 0/1/2.
+  // V2 has no description/profile name: "" (wallet identity, 48C).
+  async function tracks(id) {
+    if (registryV2) {
+      const { b, words: w } = await call("getTrack(uint256)", encUint(id));
+      return { artist: asAddr(w[0]), price: asUint(w[1]),
+        contentHash: asHash(w[2]),
+        mediaType: Math.max(0, Number(asUint(w[3])) - 1),
+        description: "", mediaURI: asString(b, w[4]),
+        sampleURI: asString(b, w[5]), imageURI: asString(b, w[6]),
+        frozen: asBool(w[9]), delisted: asBool(w[10]), exists: asBool(w[11]) };
+    }
+    const { b, words: w } = await call("tracks(uint256)", encUint(id));
+    return { artist: asAddr(w[0]), mediaType: Number(asUint(w[1])),
+      contentHash: asHash(w[2]), description: asString(b, w[3]),
+      imageURI: asString(b, w[4]), sampleURI: asString(b, w[5]),
+      mediaURI: asString(b, w[6]), price: asUint(w[7]), exists: asBool(w[8]) };
+  }
+  async function fileTrack(id) {
+    const { words: w } = await call(
+      registryV2 ? "tokenTrack(uint256)" : "fileTrack(uint256)", encUint(id));
+    return asUint(w[0]);
+  }
+  async function canPlay(id, addr) {
+    const { words: w } = await call("canPlay(uint256,address)", encUint(id) + encAddr(addr));
+    return asBool(w[0]);
+  }
   return {
-    async tracks(id) {
-      const { b, words: w } = await call("tracks(uint256)", encUint(id));
-      return { artist: asAddr(w[0]), mediaType: Number(asUint(w[1])),
-        contentHash: asHash(w[2]), description: asString(b, w[3]),
-        imageURI: asString(b, w[4]), sampleURI: asString(b, w[5]),
-        mediaURI: asString(b, w[6]), price: asUint(w[7]), exists: asBool(w[8]) };
-    },
+    tracks, fileTrack, canPlay,
     async profiles(addr) {
+      if (registryV2) {
+        const { words: w } = await call("profiles(address)", encAddr(addr));
+        return { name: "", metadataURI: "", createdAt: 0n, exists: asBool(w[0]) };
+      }
       const { b, words: w } = await call("profiles(address)", encAddr(addr));
       return { name: asString(b, w[0]), metadataURI: asString(b, w[1]),
         createdAt: asUint(w[2]), exists: asBool(w[3]) };
     },
-    async fileTrack(id) {
-      const { words: w } = await call("fileTrack(uint256)", encUint(id));
-      return asUint(w[0]);
-    },
     async ownerOf(id) {
       const { words: w } = await call("ownerOf(uint256)", encUint(id));
       return asAddr(w[0]);
-    },
-    async canPlay(id, addr) {
-      const { words: w } = await call("canPlay(uint256,address)", encUint(id) + encAddr(addr));
-      return asBool(w[0]);
     },
     async tokenWotsPkHash(id) {
       const { words: w } = await call("tokenWotsPkHash(uint256)", encUint(id));
       return asHash(w[0]);
     },
     async hasHeardSample(id, addr) {
-      const { words: w } = await call("hasHeardSample(uint256,address)", encUint(id) + encAddr(addr));
+      // V2 arg order is (address,uint256); V1 is (uint256,address).
+      const { words: w } = registryV2
+        ? await call("hasHeardSample(address,uint256)", encAddr(addr) + encUint(id))
+        : await call("hasHeardSample(uint256,address)", encUint(id) + encAddr(addr));
       return asBool(w[0]);
     },
     async getPlaybackData(id, addr) {
+      if (registryV2) {
+        const trackId = await fileTrack(id);
+        const [t, allowed] = await Promise.all([tracks(trackId), canPlay(id, addr)]);
+        return { allowed, trackId, mediaType: t.mediaType,
+          contentHash: t.contentHash, imageURI: t.imageURI,
+          mediaURI: t.mediaURI, description: t.description };
+      }
       const { b, words: w } = await call("getPlaybackData(uint256,address)", encUint(id) + encAddr(addr));
       return { allowed: asBool(w[0]), trackId: asUint(w[1]),
         mediaType: Number(asUint(w[2])), contentHash: asHash(w[3]),
@@ -408,11 +936,28 @@ export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
       return asUint(w[0]);
     },
     async tokenOfOwnerByIndex(addr, index) {
+      if (registryV2) {
+        // collectionPage(addr,cursor,1): ids is first dynamic array.
+        const { b, words: w } = await call("collectionPage(address,uint256,uint256)",
+          encAddr(addr) + encUint(index) + encUint(1));
+        const off = Number(asUint(w[0]));
+        const len = Number(BigInt(toHex(b.subarray(off, off + 32))));
+        if (!len) throw new Error("rpc revert");
+        return BigInt(toHex(b.subarray(off + 32, off + 64)));
+      }
       const { words: w } = await call("tokenOfOwnerByIndex(address,uint256)",
         encAddr(addr) + encUint(index));
       return asUint(w[0]);
     },
     async getSamplePlayback(id, addr) {
+      if (registryV2) {
+        const [{ words: w }, t] = await Promise.all([
+          call("sampleStatus(address,uint256)", encAddr(addr) + encUint(id)),
+          tracks(id)]);
+        return { unlocked: asUint(w[0]) !== 0n, mediaType: t.mediaType,
+          contentHash: t.contentHash, imageURI: t.imageURI,
+          sampleURI: t.sampleURI };
+      }
       const { b, words: w } = await call("getSamplePlayback(uint256,address)", encUint(id) + encAddr(addr));
       return { unlocked: asBool(w[0]), mediaType: Number(asUint(w[1])),
         contentHash: asHash(w[2]), imageURI: asString(b, w[3]),
@@ -431,7 +976,14 @@ export function r2AsKv(bucket){return{
  async delete(key){await bucket.delete(key);}
 };}
 export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
+export const STORAGE_FREE_BYTES = 1_000_000_000; // first GB free
 export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;} // 100GB=$4.95
+// One month's charge in micro-USDC (credit_usdc unit, 6dp):
+// $0.05 per billable GB = 50_000. Integer math, no float drift.
+export function storageChargeMicroUsdc(bytes) {
+  const billableGb = Math.max(0, Math.ceil(bytes / 1e9) - 1);
+  return billableGb * 50_000;
+}
 // ---- KV ciphertext store (chunked; manifest written last) ----
 export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
 const manifestKey = (name) => `${name}#manifest`;
@@ -564,13 +1116,35 @@ export function createRoutes({
   sessionSecret, sessionTtlSeconds = 600, maxUploadBytes = 100e6,
   serverKeyJson, pinataGateway = "https://gateway.pinata.cloud",
   mediaChunkBytes = KV_CHUNK_BYTES,
-  entryTrackId = 0, entryCreatorWallet = "", keyReleaseIncidentPaused = false
+  entryTrackId = 0, entryCreatorWallet = "", entryRequired = false,
+  sponsorGasEnabled = false, sponsorMaxGasWei = "0",
+  registryV2 = false, limits = {}
 }) {
   media = media ?? bucket; // `bucket` accepted as legacy alias for MEDIA
   if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
   if (!sessionSecret) throw new Error("SESSION_SECRET secret not set (fail-closed)");
   if (!db) throw new Error("DB (D1) binding not set (fail-closed)");
+  // 59: NaN/negative config must never widen a cap or make a session
+  // immortal (exp=NaN compares false against expiry checks).
+  sessionTtlSeconds = envInt(sessionTtlSeconds, 600, 1, 86400);
+  maxUploadBytes = envInt(maxUploadBytes, 100e6, 1, 2e9);
+  publicBaseUrl = envHttpsUrl(publicBaseUrl);
+  pinataGateway = envHttpsUrl(pinataGateway, "https://gateway.pinata.cloud");
+  for (const [k, v] of Object.entries(limits))
+    limits[k] = envInt(v, DEFAULT_LIMITS[k] ?? 600, 1, 100000);
   if (!media) throw new Error("MEDIA_R2/MEDIA binding not set (fail-closed)");
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? "")))
+    throw new Error("BAV_ADDRESS must be the registry address (fail-closed)");
+  if (!Number.isFinite(maxUploadBytes) || maxUploadBytes < 1 ||
+      !Number.isFinite(sessionTtlSeconds) || sessionTtlSeconds < 1)
+    throw new Error("MAX_UPLOAD_BYTES/SESSION_TTL_SECONDS invalid (fail-closed)");
+  const lim = { ...DEFAULT_LIMITS };
+  for (const k of Object.keys(lim)) {
+    const v = Number(limits?.[k]);
+    if (limits?.[k] !== undefined && (!Number.isFinite(v) || v < 1))
+      throw new Error(`limit ${k} invalid (fail-closed)`);
+    if (limits?.[k] !== undefined) lim[k] = v;
+  }
   // Entry-gate config: designated track + sole creator bypass. Invalid
   // config fails closed at construction, never silently opens the gate.
   const entryTrack = Number(entryTrackId ?? 0);
@@ -579,13 +1153,225 @@ export function createRoutes({
   const entryCreator = String(entryCreatorWallet ?? "").trim().toLowerCase();
   if (entryCreator && !/^0x[0-9a-f]{40}$/.test(entryCreator))
     throw new Error("ENTRY_CREATOR_WALLET must be one wallet address (fail-closed)");
-  const gateConfigured = entryTrack > 0;
-  const serverKeypair = parseServerKeypair(serverKeyJson);
+  const gateRequired = entryRequired === true ||
+    String(entryRequired) === "1";
+  // Entry = at least one anchored BAV NFT of ANY work. ENTRY_TRACK_ID
+  // only names invite work/creator; ENTRY_REQUIRED alone configures gate.
+  const gateConfigured = entryTrack > 0 || gateRequired;
+  // Ruling 11A sponsor config fails closed: enabled sponsorship needs a
+  // positive wei cap and the registry it is bound to, or no route opens.
+  const sponsorCapWei = (() => {
+    try { return BigInt(String(sponsorMaxGasWei ?? "0")); } catch { return -1n; }
+  })();
+  if (sponsorGasEnabled &&
+      (sponsorCapWei <= 0n || !/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? ""))))
+    throw new Error("SPONSOR_GAS requires SPONSOR_MAX_GAS_WEI > 0 and BAV_ADDRESS (fail-closed)");
+  const serverKeyring = parseServerKeyring(serverKeyJson);
+  const serverKeypair = serverKeyring.keys[serverKeyring.activeKeyId];
   const serverPublicKey = serverKeypair.publicKey;
   const mediaName = (h, sample) => sample ? `${h}.sample.boltenc` : `${h}.boltenc`;
   const storeGet = async (key, type) =>
     await media.get(key, type).catch(() => null) ??
     (legacyMedia ? await legacyMedia.get(key, type).catch(() => null) : null);
+
+  // ---- D1 abuse-control state (rate events, reservations, ledger) ----
+  // Created IF NOT EXISTS so a deploy needs no separate migration;
+  // records/nonces/storage_* mirror cloudflare/schema.sql. Any D1
+  // failure here fails the request closed, never skips a cap.
+  let schemaReady = null;
+  function ensureSchema() {
+    schemaReady ??= (async () => {
+      for (const sql of [
+        `CREATE TABLE IF NOT EXISTS records (content_hash TEXT PRIMARY KEY,
+          artist TEXT NOT NULL, media_uri TEXT NOT NULL,
+          ciphertext_hash TEXT NOT NULL, key_hash TEXT NOT NULL,
+          wrapped_key TEXT NOT NULL, sample_uri TEXT, sample_hash TEXT,
+          sample_ciphertext_hash TEXT, sample_key_hash TEXT,
+          sample_wrapped_key TEXT, created_at TEXT NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY,
+          expires_at INTEGER NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS storage_ledger (wallet TEXT PRIMARY KEY,
+          bytes_stored INTEGER NOT NULL DEFAULT 0,
+          credit_usdc INTEGER NOT NULL DEFAULT 0,
+          last_charged INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS storage_events (id INTEGER PRIMARY KEY
+          AUTOINCREMENT, wallet TEXT NOT NULL, kind TEXT NOT NULL,
+          bytes INTEGER NOT NULL DEFAULT 0, usdc INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS bav_rate_events (token TEXT PRIMARY KEY,
+          wallet TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_bav_rate ON bav_rate_events
+          (wallet, kind, created_at)`,
+        // 54: pre-registration sample fixes keep immutable history;
+        // once registered the sample hash locks (no bait-and-switch).
+        `CREATE TABLE IF NOT EXISTS bav_sample_history (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
+          old_sample_hash TEXT, new_sample_hash TEXT NOT NULL,
+          artist TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+        // 70: watermark trace only (no listening history): one row per
+        // consumed stream session, 1-year retention, operator-query
+        // only (no endpoint), expired rows pruned on stream.
+        `CREATE TABLE IF NOT EXISTS bav_watermark_traces (
+          watermark_id TEXT PRIMARY KEY, wallet TEXT NOT NULL,
+          content_hash TEXT NOT NULL, sample INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`,
+        `CREATE INDEX IF NOT EXISTS idx_bav_wm_expires
+          ON bav_watermark_traces (expires_at)`,
+        // First-writer contentHash reservation, bound to one wallet.
+        // state: reserved -> committing (one commit claim) -> row
+        // deleted on commit; expiry lets a dead reservation be taken.
+        `CREATE TABLE IF NOT EXISTS bav_reservations (
+          content_hash TEXT NOT NULL, role TEXT NOT NULL,
+          wallet TEXT NOT NULL, plain_bytes INTEGER NOT NULL DEFAULT 0,
+          sample_hash TEXT, state TEXT NOT NULL DEFAULT 'reserved',
+          commit_token TEXT, expires_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (content_hash, role))`
+      ]) await db.prepare(sql).bind().run();
+    })();
+    return schemaReady;
+  }
+  const changes = (res) => res?.meta?.changes;
+  // Insert-then-count: the caller's own event is in the count, so
+  // concurrent callers cannot all slip under the cap; over-cap
+  // callers remove their event and are refused.
+  async function rateLimit(wallet, kind, cap, windowMs = 3600_000) {
+    await ensureSchema();
+    const w = String(wallet).toLowerCase(), now = Date.now();
+    const token = `${kind}:${w}:${now}:${toHex(randomBytes(8)).slice(2)}`;
+    await db.prepare(
+      "INSERT INTO bav_rate_events (token, wallet, kind, created_at) VALUES (?, ?, ?, ?)")
+      .bind(token, w, kind, now).run();
+    const row = await db.prepare(
+      "SELECT COUNT(*) AS n FROM bav_rate_events WHERE wallet = ? AND kind = ? AND created_at > ?")
+      .bind(w, kind, now - windowMs).first();
+    if (Number(row?.n ?? 0) > cap) {
+      await db.prepare("DELETE FROM bav_rate_events WHERE token = ?")
+        .bind(token).run().catch(() => {});
+      throw new Error(`rate limit: too many ${kind} requests this hour — wait and retry`);
+    }
+    // Opportunistic prune so the table cannot grow without bound.
+    if (randomBytes(1)[0] < 4)
+      await db.prepare("DELETE FROM bav_rate_events WHERE created_at <= ?")
+        .bind(now - windowMs).run().catch(() => {});
+    if (randomBytes(1)[0] < 4)
+      await db.prepare("DELETE FROM nonces WHERE expires_at <= ?")
+        .bind(now).run().catch(() => {}); // 70: expired nonces pruned
+  }
+  async function readReservation(contentHash, role) {
+    await ensureSchema();
+    return await db.prepare(
+      "SELECT * FROM bav_reservations WHERE content_hash = ? AND role = ?")
+      .bind(contentHash, role).first();
+  }
+  // Atomic first-writer reservation: insert, or take over only an
+  // expired row / refresh our own. Returns the row; caller checks
+  // the holder is itself. A live reservation by another wallet is
+  // never overwritten — that is the anti-squatting binding.
+  async function reserve(contentHash, role, wallet, plainBytes, sampleHash = null,
+      ttlMs = 6 * 3600_000) {
+    await ensureSchema();
+    const w = String(wallet).toLowerCase(), now = Date.now();
+    await db.prepare(
+      `INSERT INTO bav_reservations (content_hash, role, wallet, plain_bytes,
+         sample_hash, state, commit_token, expires_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'reserved', NULL, ?, ?)
+       ON CONFLICT(content_hash, role) DO UPDATE SET
+         wallet = excluded.wallet, plain_bytes = excluded.plain_bytes,
+         sample_hash = excluded.sample_hash, state = 'reserved',
+         commit_token = NULL, expires_at = excluded.expires_at,
+         updated_at = excluded.updated_at
+       WHERE bav_reservations.expires_at <= ?
+          OR (bav_reservations.wallet = excluded.wallet
+              AND bav_reservations.state = 'reserved')`)
+      .bind(contentHash, role, w, Math.max(0, Math.floor(plainBytes) || 0),
+        sampleHash, now + ttlMs, now, now).run();
+    const row = await readReservation(contentHash, role);
+    if (!row || !eq(row.wallet, w) || Number(row.expires_at) <= now)
+      throw new Error("upload rejected: this contentHash is reserved by another wallet");
+    if (row.state === "committing")
+      throw new Error("commit already in progress for this contentHash — retry in a minute");
+    return row;
+  }
+  // One commit claim per (contentHash, role): the UPDATE only lands
+  // from 'reserved', so a concurrent commit — same wallet included —
+  // cannot overwrite the winner's manifest/media mid-commit.
+  async function claimCommit(contentHash, role, wallet) {
+    await ensureSchema();
+    const token = toHex(randomBytes(16)).slice(2), now = Date.now();
+    const res = await db.prepare(
+      `UPDATE bav_reservations SET state = 'committing', commit_token = ?,
+         expires_at = ?, updated_at = ?
+       WHERE content_hash = ? AND role = ? AND wallet = ? AND state = 'reserved'`)
+      .bind(token, now + 900_000, now, contentHash, role,
+        String(wallet).toLowerCase()).run();
+    if (changes(res) !== 1) {
+      const row = await readReservation(contentHash, role);
+      if (!row || row.commit_token !== token)
+        throw new Error("commit already in progress for this contentHash — retry in a minute");
+    }
+    return token;
+  }
+  async function releaseReservation(contentHash, role, wallet, token = null) {
+    await ensureSchema();
+    if (token) // failed commit: back to reserved so the artist can retry
+      await db.prepare(
+        `UPDATE bav_reservations SET state = 'reserved', commit_token = NULL,
+           expires_at = ?, updated_at = ?
+         WHERE content_hash = ? AND role = ? AND wallet = ? AND commit_token = ?`)
+        .bind(Date.now() + 6 * 3600_000, Date.now(), contentHash, role,
+          String(wallet).toLowerCase(), token).run().catch(() => {});
+    else
+      await db.prepare(
+        "DELETE FROM bav_reservations WHERE content_hash = ? AND role = ? AND wallet = ?")
+        .bind(contentHash, role, String(wallet).toLowerCase()).run().catch(() => {});
+  }
+  async function storedBytes(wallet) {
+    await ensureSchema();
+    const row = await db.prepare(
+      "SELECT bytes_stored FROM storage_ledger WHERE wallet = ?")
+      .bind(String(wallet).toLowerCase()).first();
+    return Number(row?.bytes_stored ?? 0);
+  }
+  async function reservedBytes(wallet, exceptHash = null) {
+    await ensureSchema();
+    const row = await db.prepare(
+      `SELECT COALESCE(SUM(plain_bytes), 0) AS n FROM bav_reservations
+       WHERE wallet = ? AND expires_at > ? AND content_hash <> ?`)
+      .bind(String(wallet).toLowerCase(), Date.now(), exceptHash ?? "").first();
+    return Number(row?.n ?? 0);
+  }
+  async function checkStorageQuota(wallet, addBytes, exceptHash = null) {
+    // 39B: no storage limit — accounting read only, never refuses.
+    return await storedBytes(wallet) + await reservedBytes(wallet, exceptHash);
+  }
+  async function storageCreditMicroUsdc(wallet) {
+    await ensureSchema();
+    const row = await db.prepare(
+      "SELECT credit_usdc FROM storage_ledger WHERE wallet = ?")
+      .bind(String(wallet).toLowerCase()).first();
+    return Number(row?.credit_usdc ?? 0);
+  }
+  // 27-revised/39B: no storage-payment gate. Kept as a no-op seam so
+  // commit paths stay unchanged; storage credit is never required.
+  async function checkStoragePayment(wallet, projectedBytes, addedBytes) { return; }
+  // Ledger accounting, called once per newly stored object (record
+  // insert / sample change / new cover), never on idempotent retries.
+  async function accountStorage(wallet, kind, deltaBytes) {
+    if (!deltaBytes) return;
+    await ensureSchema();
+    const w = String(wallet).toLowerCase(), now = new Date().toISOString();
+    await db.prepare(
+      `INSERT INTO storage_ledger (wallet, bytes_stored, credit_usdc,
+         last_charged, updated_at) VALUES (?, ?, 0, 0, ?)
+       ON CONFLICT(wallet) DO UPDATE SET
+         bytes_stored = MAX(0, storage_ledger.bytes_stored + excluded.bytes_stored),
+         updated_at = excluded.updated_at`)
+      .bind(w, Math.floor(deltaBytes), now).run();
+    await db.prepare(
+      "INSERT INTO storage_events (wallet, kind, bytes, usdc, created_at) VALUES (?, ?, ?, 0, ?)")
+      .bind(w, kind, Math.floor(deltaBytes), now).run();
+  }
 
   async function readRecord(h) {
     const row = await db.prepare("SELECT * FROM records WHERE content_hash = ?")
@@ -602,30 +1388,70 @@ export function createRoutes({
     };
   }
 
-  async function verify(b, action, id) {
-    const [tag, act, mid, ts, nonce] = String(b?.message ?? "").split("|");
-    if (tag !== "BAV" || act !== action || mid !== String(id) || !nonce || !b.wallet || !b.signature)
+  // Ruling 26A: EIP-712 ONLY. Body: { wallet, ...payload,
+  // signature, typed: { action, id, payloadHash, timestamp,
+  // nonce } }; payloadHash must equal canonicalPayloadHash(body
+  // minus signature/typed), timestamp is ms since epoch within
+  // 5 minutes, nonce single-use. Any legacy `message` field
+  // (BAV|... / BAV2|... plain signing) is refused outright.
+  // opts.rateKind/rateCap let chunk signatures count against the
+  // chunk cap instead of the generic signed cap (a 320-piece
+  // master + sample is 640 fresh signatures by design, 28A).
+  async function verify(b, action, id, opts = {}) {
+    if (!b?.wallet || !b.signature ||
+        !/^0x[0-9a-fA-F]{40}$/.test(b.wallet) ||
+        b.message !== undefined ||
+        !b.typed || typeof b.typed !== "object" || Array.isArray(b.typed))
       throw new Error("bad message");
-    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 300_000)
+    const t = b.typed;
+    const keys = Object.keys(t).sort().join(",");
+    if (keys !== "action,id,nonce,payloadHash,timestamp" ||
+        t.action !== action || typeof t.id !== "string" ||
+        t.id !== String(id) ||
+        !/^0x[0-9a-fA-F]{64}$/.test(String(t.payloadHash ?? "")) ||
+        !eq(t.payloadHash, canonicalPayloadHash(b)))
+      throw new Error("bad message");
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(t.nonce ?? ""))
+      throw new Error("bad message");
+    if (!Number.isSafeInteger(t.timestamp) ||
+        Math.abs(Date.now() - t.timestamp) > 300_000)
       throw new Error("stale request");
     let signer;
-    try { signer = recoverSigner(b.message, b.signature); }
-    catch { throw new Error("bad signature"); }
+    try {
+      signer = recoverEip712Signer({ registry, wallet: b.wallet,
+        action: t.action, id: t.id, payloadHash: t.payloadHash,
+        timestamp: t.timestamp, nonce: t.nonce }, b.signature);
+    } catch { throw new Error("bad signature"); }
     if (!eq(signer, b.wallet)) throw new Error("bad signature");
-    // Single-use nonce in D1: primary-key insert fails on replay, across
-    // every Worker instance (stronger than the Node server's memory set).
+    await ensureSchema();
+    // Rate cap counted only after the signature proves the wallet,
+    // so nobody can exhaust another wallet's quota by naming it.
+    await rateLimit(b.wallet, opts.rateKind ?? "signed",
+      opts.rateCap ?? lim.signedPerHour);
+    // Single-use nonce in D1, namespaced by wallet+action: primary-key
+    // insert fails on replay, across every Worker instance.
     try {
       await db.prepare("INSERT INTO nonces (nonce, expires_at) VALUES (?, ?)")
-        .bind(nonce, Date.now() + 600_000).run();
+        .bind(`${String(b.wallet).toLowerCase()}:${action}:${t.nonce}`,
+          Date.now() + 600_000).run();
     } catch { throw new Error("replayed request"); }
   }
 
   function makeSession(scope, wallet, id, extra = {}, ttl = sessionTtlSeconds) {
     const exp = Math.floor(Date.now() / 1000) + ttl;
-    const payload = b64url(enc.encode(JSON.stringify({
-      scope, wallet: String(wallet).toLowerCase(), id: String(id),
-      exp, jti: toHex(randomBytes(8)).slice(2), ...extra
-    })));
+    const jti = toHex(randomBytes(8)).slice(2);
+    // Ruling 13: a stream session carries a per-session watermark id
+    // derived from the session secret + binding + jti. It is never
+    // returned to the client; it is embedded server-side in the
+    // decrypted stream so a leaked copy traces to this session.
+    const claims = { scope, wallet: String(wallet).toLowerCase(),
+      id: String(id), exp, jti, ...extra };
+    if (extra.stream === true)
+      claims.watermarkId = toHex(hmac(sha256, enc.encode(sessionSecret),
+        enc.encode(`BAV-WM-v1|${scope}|${claims.wallet}|${claims.id}|` +
+          `${extra.contentHash}|${extra.sample ? "sample" : "master"}|${jti}`))
+        .subarray(0, 16)).slice(2);
+    const payload = b64url(enc.encode(JSON.stringify(claims)));
     const sig = b64url(hmac(sha256, enc.encode(sessionSecret), enc.encode(payload)));
     return { sessionToken: `${payload}.${sig}`,
       expiresAt: new Date(exp * 1000).toISOString(),
@@ -646,16 +1472,16 @@ export function createRoutes({
     return claims;
   }
 
-  // Named incident lever (Exodus re-review item 1): a key-server/contract
-  // exploit pause is this explicit operator switch, never track freeze.
-  // Freeze/pause/delist stop new commerce and never revoke paid playback;
-  // this switch stops ALL key release until the operator clears it.
-  async function releaseKey(contentHash, record, sample) {
-    if (keyReleaseIncidentPaused)
-      throw new Error("key release paused for a security incident — owned copies are not revoked; try again after the incident clears");
-    // Existence + manifest binding only: ciphertext may be 1.55 GB and is
-    // never assembled here. Integrity is enforced by the player's
-    // per-piece GCM tags and plaintext-hash check before playback.
+  // Ruling 10A: owned playback is never revoked and there is NO
+  // key-release incident lever (Mr. Redd: "a bug waiting to happen").
+  // Pause/freeze/delist stop new commerce only.
+  // Ruling 13 (D+watermark): the raw track key NEVER leaves this
+  // Worker. /play and /sample issue a bound stream session only;
+  // POST /stream unwraps + decrypts server-side, piece by piece,
+  // embeds the per-session watermark, and streams plaintext segments
+  // to the player. One owner can still record what they hear, but
+  // cannot extract a universal key that unlocks every copy forever.
+  async function unwrapStoredKey(contentHash, record, sample) {
     const found = await readManifest(media, legacyMedia, mediaName(contentHash, sample));
     if (!found) throw new Error("ciphertext unavailable");
     const want = sample ? record.sampleCiphertextHash : record.ciphertextHash;
@@ -676,14 +1502,152 @@ export function createRoutes({
     }
     const wrappedB64 = sample ? record.sampleWrappedKey : record.wrappedKey;
     if (!wrappedB64) throw new Error("no stored key");
-    const key = await unwrapTrackKey(serverKeypair, fromB64(wrappedB64), contentHash, sample);
-    if (key.length !== 32) throw new Error("bad stored key");
+    const key = await unwrapTrackKeyAny(serverKeyring, fromB64(wrappedB64),
+      record.artist, contentHash, sample);
+    if (key.length !== 32) { key.fill(0); throw new Error("bad stored key"); }
     const wantKeyHash = sample ? record.sampleKeyHash : record.keyHash;
-    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) throw new Error("key mismatch");
-    return { key: b64(key), format: found.manifest.v === 2 ? "boltenc-v2" : "boltenc-v1" };
+    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) {
+      key.fill(0); throw new Error("key mismatch");
+    }
+    return { key, manifest: found.manifest,
+      format: found.manifest.v === 2 ? "boltenc-v2" : "boltenc-v1" };
   }
 
-  async function validateCipherPart(part, plainHash, label, labelHash = plainHash) {
+  // Exact-read helper over a ciphertext ReadableStream.
+  function streamReader(stream) {
+    const reader = stream.getReader();
+    const queue = []; let queued = 0, ended = false;
+    async function fill(min) {
+      while (queued < min && !ended) {
+        const { done, value } = await reader.read();
+        if (done) { ended = true; break; }
+        queue.push(value); queued += value.length;
+      }
+    }
+    return async function take(n) {
+      await fill(n);
+      if (queued < n) return null;
+      const out = new Uint8Array(n); let off = 0;
+      while (off < n) {
+        const head = queue[0], takeN = Math.min(head.length, n - off);
+        out.set(head.subarray(0, takeN), off);
+        off += takeN; queued -= takeN;
+        if (takeN === head.length) queue.shift();
+        else queue[0] = head.subarray(takeN);
+      }
+      return out;
+    };
+  }
+
+  // Decrypt one stored container piece by piece, calling emit(plain,
+  // index) per piece (or discarding when emit is null, the verify
+  // pass). Returns SHA-256(plaintext). Plaintext pieces are zeroed
+  // after emit copies/queues them; the caller must not retain the
+  // passed buffer beyond the call (enqueue copies via the stream).
+  async function decryptContainer(contentHash, sample, key, emit) {
+    const out = await streamCipher(media, legacyMedia, r2,
+      mediaName(contentHash, sample));
+    if (!out) throw new Error("ciphertext unavailable");
+    const take = streamReader(out.stream);
+    const hasher = sha256.create();
+    const magic = await take(8);
+    if (!magic || dec.decode(magic.subarray(0, 4)) !== "BOLT")
+      throw new Error("not a .boltenc container");
+    const headerLen = (magic[6] << 8) | magic[7];
+    const rest = await take(headerLen - 8);
+    if (!rest) throw new Error("truncated .boltenc container");
+    const header = concat(magic, rest);
+    if (magic[4] === 2 && headerLen === BOLTENC_V2_HEADER_LEN) {
+      const parsed = parseBoltencV2Header(header);
+      if (!parsed) throw new Error("unsupported .boltenc v2 header");
+      for (let i = 0; i < parsed.totalPieces; i++) {
+        const plainLen = parsed.sizing === 1
+          ? streamPiecePlainBytes(parsed.plainBytes, i)
+          : Math.min(parsed.piecePlainBytes,
+              parsed.plainBytes - i * parsed.piecePlainBytes);
+        const cipher = await take(plainLen + 16);
+        if (!cipher) throw new Error("truncated .boltenc stream");
+        const nonce = new Uint8Array(header.subarray(8, 20));
+        const tail = ((nonce[8] << 24) | (nonce[9] << 16) |
+          (nonce[10] << 8) | nonce[11]) >>> 0;
+        const x = (tail ^ i) >>> 0;
+        nonce[8] = x >>> 24; nonce[9] = (x >>> 16) & 0xff;
+        nonce[10] = (x >>> 8) & 0xff; nonce[11] = x & 0xff;
+        const aad = new Uint8Array(BOLTENC_V2_HEADER_LEN + 9);
+        aad.set(header, 0);
+        const dv = new DataView(aad.buffer);
+        dv.setUint32(BOLTENC_V2_HEADER_LEN, i);
+        dv.setUint32(BOLTENC_V2_HEADER_LEN + 4, parsed.totalPieces);
+        aad[BOLTENC_V2_HEADER_LEN + 8] = i === parsed.totalPieces - 1 ? 1 : 0;
+        const plain = await aesGcmDecrypt(key, nonce, aad, cipher);
+        hasher.update(plain);
+        if (emit) await emit(plain, i);
+        plain.fill(0);
+      }
+    } else if (magic[4] === 1 && headerLen === BOLTENC_HEADER_LEN) {
+      // Legacy v1: whole-file GCM, beta-sized cap as before.
+      const bodyLen = out.bytes - BOLTENC_HEADER_LEN;
+      if (bodyLen < 17 || bodyLen > 256 * 1024 * 1024 + 16)
+        throw new Error("legacy .boltenc v1 too large — re-upload as v2");
+      const body = await take(bodyLen);
+      if (!body) throw new Error("truncated .boltenc container");
+      const plain = await aesGcmDecrypt(key, header.subarray(8, 20), header, body);
+      hasher.update(plain);
+      if (emit) await emit(plain, 0);
+      plain.fill(0);
+    } else throw new Error("unsupported .boltenc container version/header");
+    return toHex(hasher.digest());
+  }
+
+  // Per-session watermark (ruling 13). Honest scope: a forensic trace
+  // for leaked copies, not copy prevention. Container trailer every
+  // player ignores (MP4 free box / WAV LIST INFO / MP3 ID3v1-style
+  // tag) + WAV PCM LSB embedding when the data chunk is in piece 0.
+  // Stripping metadata or re-encoding defeats the trailer; recording
+  // playback is always possible. What ruling 13 removes is the
+  // universal-key extraction, permanently unlocking every copy.
+  function watermarkTrailer(mediaType, watermarkId) {
+    const payload = enc.encode(`BAVWM1:${watermarkId}`);
+    if (Number(mediaType) === 1) { // MP4 free box
+      const out = new Uint8Array(8 + payload.length);
+      new DataView(out.buffer).setUint32(0, out.length);
+      out.set(enc.encode("free"), 4); out.set(payload, 8);
+      return out;
+    }
+    if (Number(mediaType) === 2) { // WAV LIST/INFO chunk
+      const body = concat(enc.encode("INFO"), payload);
+      const out = new Uint8Array(8 + body.length + (body.length % 2));
+      out.set(enc.encode("LIST"), 0);
+      new DataView(out.buffer).setUint32(4, body.length, true);
+      out.set(body, 8);
+      return out;
+    }
+    const out = new Uint8Array(128).fill(0x20); // MP3 ID3v1-style
+    out.set(enc.encode("TAG"), 0); out.set(payload, 3);
+    return out;
+  }
+  function embedWavLsb(plain, watermarkId) {
+    if (plain.length < 4096 ||
+        dec.decode(plain.subarray(0, 4)) !== "RIFF" ||
+        dec.decode(plain.subarray(8, 12)) !== "WAVE") return plain;
+    let dataAt = -1;
+    for (let i = 12; i + 8 <= Math.min(plain.length, 4096); i++)
+      if (dec.decode(plain.subarray(i, i + 4)) === "data") { dataAt = i + 8; break; }
+    if (dataAt < 0) return plain;
+    const id = fromHex(watermarkId);
+    const out = new Uint8Array(plain);
+    // 128 bits, 3 repeats, LSB of each 16-bit sample's low byte.
+    for (let r = 0; r < 3; r++)
+      for (let bit = 0; bit < 128; bit++) {
+        const at = dataAt + (r * 128 + bit) * 2;
+        if (at >= out.length) return out;
+        out[at] = (out[at] & 0xfe) |
+          ((id[bit >> 3] >> (7 - (bit & 7))) & 1);
+      }
+    return out;
+  }
+
+  async function validateCipherPart(part, plainHash, label, labelHash = plainHash, artist) {
     if (!part || typeof part !== "object") throw new Error(`${label} ciphertext required`);
     if (part.plaintext !== undefined)
       throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
@@ -700,20 +1664,38 @@ export function createRoutes({
       throw new Error(`${label} ciphertextHash does not match the uploaded ciphertext`);
     let wrapped;
     try { wrapped = fromB64(part.wrappedKey); } catch { wrapped = new Uint8Array(0); }
-    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+    if (wrapped.length !== WRAPPED_KEY_BYTES || (wrapped[0] !== 2 && wrapped[0] !== 3))
       throw new Error(`${label} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM}); RSA wraps are rejected`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(part.keyHash ?? ""))
       throw new Error(`${label} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
     let unwrapped;
     try {
-      unwrapped = await unwrapTrackKey(serverKeypair, wrapped, labelHash, label === "sample");
+      unwrapped = await unwrapTrackKeyAny(serverKeyring, wrapped, artist,
+        labelHash, label === "sample");
     } catch {
-      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`);
+      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v3/v2 label for this artist and contentHash`);
     }
     const wrapOk = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
-    unwrapped.fill(0);
-    if (!wrapOk) throw new Error(`${label} wrappedKey does not match keyHash`);
-    return { cipher, ciphertextHash, wrapped, keyHash: String(part.keyHash).toLowerCase() };
+    if (!wrapOk) { unwrapped.fill(0); throw new Error(`${label} wrappedKey does not match keyHash`); }
+    // Server-side content proof (anti-squatting): decrypt the v1
+    // container and require SHA-256(plaintext) == the claimed hash.
+    // Garbage ciphertext can no longer claim a contentHash. The
+    // plaintext exists only inside this check and is zeroed after.
+    let plain;
+    try {
+      plain = await aesGcmDecrypt(unwrapped, cipher.subarray(8, 20),
+        cipher.subarray(0, BOLTENC_HEADER_LEN), cipher.subarray(BOLTENC_HEADER_LEN));
+    } catch {
+      unwrapped.fill(0);
+      throw new Error(`${label} ciphertext does not decrypt under its track key — re-encrypt and retry`);
+    }
+    const plainOk = eq(sha256Hex(plain), plainHash);
+    plain.fill(0); unwrapped.fill(0);
+    if (!plainOk)
+      throw new Error(`${label} plaintext hash does not match the claimed ${label === "sample" ? "sampleHash" : "contentHash"} — upload rejected`);
+    return { cipher, ciphertextHash, wrapped,
+      keyHash: String(part.keyHash).toLowerCase(),
+      plainBytes: cipher.length - BOLTENC_HEADER_LEN - 16 };
   }
 
   // Entry check, fresh from chain every call: creator bypass, else the
@@ -726,28 +1708,44 @@ export function createRoutes({
       return { allowed: true, configured: false, via: "disabled" };
     if (entryCreator && eq(wallet, entryCreator))
       return { allowed: true, configured: true, via: "creator" };
-    let balance;
-    try { balance = Number(await bav.balanceOf(wallet)); }
-    catch { return { allowed: false, configured: true,
-      reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
-    const scan = Math.min(balance, 1000); // app SCAN_LIMIT parity
+    // Fast path: a presented key line names its token, so check that
+    // one token directly instead of scanning the wallet (the scan
+    // was an RPC-amplification lever: balance + 2 reads x 1000).
+    // The full scan remains only to give the right refusal reason
+    // when no line was presented.
     const ownedEntry = [];
-    try {
-      for (let i = 0; i < scan; i++) {
-        const tokenId = await bav.tokenOfOwnerByIndex(wallet, i);
-        if (Number(await bav.fileTrack(tokenId)) === entryTrack)
-          ownedEntry.push(tokenId);
-      }
-    } catch { return { allowed: false, configured: true,
-      reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+    if (wotsLine && typeof wotsLine === "object" &&
+        /^\d+$/.test(String(wotsLine.tokenId ?? ""))) {
+      try {
+        const tid = Number(await bav.fileTrack(wotsLine.tokenId));
+        if (tid > 0) ownedEntry.push({ tokenId: BigInt(wotsLine.tokenId), trackId: tid });
+      } catch { return { allowed: false, configured: true,
+        reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+    } else {
+      let balance;
+      try { balance = Number(await bav.balanceOf(wallet)); }
+      catch { return { allowed: false, configured: true,
+        reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+      const scan = Math.min(balance, 1000); // app SCAN_LIMIT parity
+      try {
+        for (let i = 0; i < scan; i++) {
+          const tokenId = await bav.tokenOfOwnerByIndex(wallet, i);
+          const tid = Number(await bav.fileTrack(tokenId));
+          if (tid > 0) ownedEntry.push({ tokenId, trackId: tid });
+        }
+      } catch { return { allowed: false, configured: true,
+        reason: "the chain read failed or is still syncing — wait a minute and try again" }; }
+    }
     if (!ownedEntry.length)
       return { allowed: false, configured: true,
-        reason: "no entry key in this wallet — Bolted is invite-only and entry is a key copy a member gifts you (it carries the 45-minute work with it); samples and the storefront stay open" };
+        reason: wotsLine && typeof wotsLine === "object"
+          ? "the key line presented is not for your entry key — Sync with library to reprint your key file"
+          : "no entry key in this wallet — Bolted is invite-only and entry is a key copy a member gifts you (it carries the 45-minute work with it); samples and the storefront stay open" };
     if (!wotsLine || typeof wotsLine !== "object")
       return { allowed: false, configured: true,
         reason: "your entry key is in this wallet, but no key line was presented — load your .bolt key file and Sync with library (you sync it yourself; nothing auto-syncs)" };
     let lastWhy = "your entry key line did not verify — Sync with library, then try again";
-    for (const tokenId of ownedEntry) {
+    for (const { tokenId, trackId: entryTid } of ownedEntry) {
       if (String(wotsLine.tokenId) !== String(tokenId)) continue;
       try {
         const [owner, playable, anchoredPkHash] = await Promise.all([
@@ -757,14 +1755,14 @@ export function createRoutes({
         if (!eq(owner, wallet)) { lastWhy = "the entry key is not in this wallet anymore — a member can gift you back in"; continue; }
         if (!playable) { lastWhy = "entry playback is not open for this wallet yet (profile, anchor, or ownership check; pause/freeze/delist never revoke a paid key)"; continue; }
         verifyWotsLine({ registry, wallet, tokenId,
-          trackId: entryTrack, anchoredPkHash, line: wotsLine });
+          trackId: entryTid, anchoredPkHash, line: wotsLine });
         return { allowed: true, configured: true, via: "key",
           tokenId: Number(tokenId) };
       } catch (e) {
         lastWhy = String(e.message || e).replace(/^unlock alignment failed: /, "");
       }
     }
-    if (!ownedEntry.some((t) => String(t) === String(wotsLine.tokenId)))
+    if (!ownedEntry.some((t) => String(t.tokenId) === String(wotsLine.tokenId)))
       lastWhy = "the key line presented is not for your entry key — Sync with library to reprint your key file";
     return { allowed: false, configured: true, reason: lastWhy };
   }
@@ -775,7 +1773,8 @@ export function createRoutes({
     return gate;
   }
 
-  // ---- Streaming v2 upload (one wallet signature per upload session) ----
+  // ---- Streaming v2 upload (signed session open, then a FRESH
+  // EIP-712 signature per chunk and at commit — ruling 28A) ----
   const UPLOAD_SESSION_TTL = 6 * 3600; // a 1.55 GB upload may take a while
   function checkStreamDescriptor(d, role) {
     const plainBytes = Number(d?.plainBytes), totalPieces = Number(d?.totalPieces);
@@ -930,29 +1929,61 @@ export function createRoutes({
       throw new Error("stale multipart session — reopen the upload session to resume");
     return state;
   }
-  async function validateWrapped(part, contentHash, role) {
+  async function validateWrapped(part, contentHash, role, artist) {
     let wrapped;
     try { wrapped = fromB64(part?.wrappedKey); } catch { wrapped = new Uint8Array(0); }
-    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+    if (wrapped.length !== WRAPPED_KEY_BYTES || (wrapped[0] !== 2 && wrapped[0] !== 3))
       throw new Error(`${role} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM})`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(part?.keyHash ?? ""))
       throw new Error(`${role} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(part?.ciphertextHash ?? ""))
       throw new Error(`${role} ciphertextHash (SHA-256 of the container, 0x + 64 hex) required`);
     let unwrapped;
-    try { unwrapped = await unwrapTrackKey(serverKeypair, wrapped, contentHash, role === "sample"); }
-    catch { throw new Error(`${role} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`); }
+    try {
+      unwrapped = await unwrapTrackKeyAny(serverKeyring, wrapped, artist,
+        contentHash, role === "sample");
+    }
+    catch { throw new Error(`${role} wrappedKey does not unwrap under the BAV-KEY-WRAP-v3/v2 label for this artist and contentHash`); }
     const ok = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
-    unwrapped.fill(0);
-    if (!ok) throw new Error(`${role} wrappedKey does not match keyHash`);
+    if (!ok) { unwrapped.fill(0); throw new Error(`${role} wrappedKey does not match keyHash`); }
+    // trackKey is handed to completeStream for the decrypt-verify
+    // pass; the caller zeroes it in a finally block.
     return { wrapped, keyHash: String(part.keyHash).toLowerCase(),
-      ciphertextHash: String(part.ciphertextHash).toLowerCase() };
+      ciphertextHash: String(part.ciphertextHash).toLowerCase(),
+      trackKey: unwrapped };
   }
-  // Complete a v2 stream: R2 multipart primary + .bak, head-size check,
-  // header range check, manifests last. KV fallback: pieces already put.
-  async function completeStream(claims, part, contentHash, role) {
+  // Complete a v2 stream: R2 multipart primary + .bak, head-size
+  // check, then a full server-side decrypt-verify pass, manifests
+  // last. KV fallback: pieces already put. Verification is the
+  // anti-squatting core: every piece's GCM tag must verify under
+  // the unwrapped track key and SHA-256(plaintext) must equal the
+  // claimed contentHash/sampleHash, so garbage ciphertext can never
+  // claim a hash. The manifest sha256 is recomputed here, never
+  // caller-supplied: whole-container SHA-256 up to 128 MB (caller
+  // hash must match), above that a piece-chain digest
+  // sha256(concat(sha256(wirePiece))) via native digests, marked
+  // sha256Kind "piece-chain-v1" — hashing 2 GB twice in JS would
+  // blow the commit window; plaintext hashing is the one JS pass.
+  async function completeStream(claims, part, contentHash, role, trackKey, plainHash) {
     const name = mediaName(contentHash, role === "sample");
     const bytes = BOLTENC_V2_HEADER_LEN + claims.plainBytes + 16 * claims.totalPieces;
+    // Idempotent retry after a verified commit whose response was
+    // lost: the verified manifest is the receipt; do not re-read
+    // gigabytes to prove the same thing twice.
+    const prior = await readManifest(media, legacyMedia, name);
+    if (prior?.manifest?.verifiedPlainHash &&
+        eq(prior.manifest.verifiedPlainHash, plainHash) &&
+        prior.manifest.keyHash && eq(prior.manifest.keyHash, part.keyHash ?? "") &&
+        prior.manifest.bytes === bytes && prior.manifest.sha256) {
+      if (r2) {
+        const head = await r2.head(name).catch(() => null);
+        if (!head || head.size !== bytes)
+          throw new Error("stored ciphertext size mismatch — resume upload");
+      }
+      await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
+      await deleteUploadParts(contentHash, role, claims.sessionId, claims.totalPieces);
+      return prior.manifest;
+    }
     if (r2) {
       const norm = (parts) => {
         if (!Array.isArray(parts) || parts.length !== claims.totalPieces)
@@ -1002,14 +2033,6 @@ export function createRoutes({
         if (!head || head.size !== bytes)
           throw new Error("stored ciphertext size mismatch — resume upload");
       }
-      const first = await r2.get(name, { range: { offset: 0, length: BOLTENC_V2_HEADER_LEN } })
-        .catch(() => null);
-      const headBytes = first ? new Uint8Array(await first.arrayBuffer()) : null;
-      const parsed = headBytes && parseBoltencV2Header(headBytes);
-      if (!parsed || parsed.sizing !== 1 ||
-          parsed.plainBytes !== claims.plainBytes ||
-          parsed.totalPieces !== claims.totalPieces)
-        throw new Error("master is not a .boltenc v2 container");
     } else {
       let seen = 0;
       for (let i = 0; i < claims.totalPieces; i++) {
@@ -1021,9 +2044,110 @@ export function createRoutes({
       }
       if (seen !== bytes) throw new Error("chunk bytes mismatch — resume upload");
     }
+    // Proven garbage under this hash: clear objects/state so a
+    // clean re-upload is possible and nothing squats the name.
+    const cleanupGarbage = async () => {
+      if (r2) {
+        await r2.delete?.(name).catch?.(() => {});
+        await r2.delete?.(`${name}.bak`).catch?.(() => {});
+      } else if (media.delete) {
+        for (let i = 0; i < claims.totalPieces; i++) {
+          await media.delete(chunkKey(name, i)).catch(() => {});
+          await media.delete(`${name}.bak#${i}`).catch(() => {});
+        }
+      }
+      await media.delete?.(manifestKey(name)).catch?.(() => {});
+      await media.delete?.(`${name}.bak#manifest`).catch?.(() => {});
+      await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
+      await deleteUploadParts(contentHash, role, claims.sessionId, claims.totalPieces);
+    };
+    // Decrypt-verify pass, piece by piece (never whole-object).
+    const wholeHash = bytes <= 128 * 1024 * 1024;
+    const plainHasher = sha256.create();
+    const cipherHasher = wholeHash ? sha256.create() : null;
+    const pieceDigests = [];
+    let header = null, offset = 0;
+    try {
+      for (let i = 0; i < claims.totalPieces; i++) {
+        const wireLen = streamPieceWireBytes(claims.plainBytes, claims.totalPieces, i);
+        let wire;
+        if (r2) {
+          const obj = await r2.get(name, { range: { offset, length: wireLen } })
+            .catch(() => null);
+          if (!obj) throw new Error("stored ciphertext unreadable — resume upload");
+          wire = new Uint8Array(await obj.arrayBuffer());
+        } else {
+          const buf = await media.get(chunkKey(name, i), "arrayBuffer").catch(() => null);
+          if (!buf) throw new Error(`missing chunk ${i} — resume upload`);
+          wire = new Uint8Array(buf);
+        }
+        if (wire.length !== wireLen)
+          throw new Error("stored ciphertext size mismatch — resume upload");
+        offset += wireLen;
+        if (wholeHash) cipherHasher.update(wire);
+        else pieceDigests.push(new Uint8Array(
+          await crypto.subtle.digest("SHA-256", wire)));
+        let body = wire;
+        if (i === 0) {
+          header = wire.subarray(0, BOLTENC_V2_HEADER_LEN);
+          const parsed = parseBoltencV2Header(header);
+          if (!parsed || parsed.sizing !== 1 ||
+              parsed.plainBytes !== claims.plainBytes ||
+              parsed.totalPieces !== claims.totalPieces)
+            throw new Error(`${role} is not a .boltenc v2 container`);
+          body = wire.subarray(BOLTENC_V2_HEADER_LEN);
+        }
+        const nonce = new Uint8Array(header.subarray(8, 20));
+        const tail = ((nonce[8] << 24) | (nonce[9] << 16) |
+          (nonce[10] << 8) | nonce[11]) >>> 0;
+        const x = (tail ^ i) >>> 0;
+        nonce[8] = x >>> 24; nonce[9] = (x >>> 16) & 0xff;
+        nonce[10] = (x >>> 8) & 0xff; nonce[11] = x & 0xff;
+        const aad = new Uint8Array(BOLTENC_V2_HEADER_LEN + 9);
+        aad.set(header, 0);
+        const dv = new DataView(aad.buffer);
+        dv.setUint32(BOLTENC_V2_HEADER_LEN, i);
+        dv.setUint32(BOLTENC_V2_HEADER_LEN + 4, claims.totalPieces);
+        aad[BOLTENC_V2_HEADER_LEN + 8] = i === claims.totalPieces - 1 ? 1 : 0;
+        let plain;
+        try {
+          plain = await aesGcmDecrypt(trackKey, nonce, aad, body);
+        } catch {
+          const e = new Error(
+            `${role} ciphertext does not decrypt under its track key — re-encrypt and re-upload`);
+          e.verifyMismatch = true; throw e;
+        }
+        if (plain.length !== streamPiecePlainBytes(claims.plainBytes, i)) {
+          plain.fill(0);
+          const e = new Error(`${role} piece size mismatch — re-upload`);
+          e.verifyMismatch = true; throw e;
+        }
+        plainHasher.update(plain);
+        plain.fill(0);
+      }
+    } catch (e) {
+      if (e.verifyMismatch) await cleanupGarbage();
+      throw e;
+    }
+    if (!eq(toHex(plainHasher.digest()), plainHash)) {
+      await cleanupGarbage();
+      throw new Error(
+        `${role} plaintext hash does not match the claimed ` +
+        `${role === "sample" ? "sampleHash" : "contentHash"} — upload rejected`);
+    }
+    const serverCipherHash = wholeHash
+      ? toHex(cipherHasher.digest())
+      : sha256Hex(concat(...pieceDigests));
+    if (wholeHash && part.ciphertextHash &&
+        !eq(part.ciphertextHash, serverCipherHash))
+      throw new Error(`${role} ciphertextHash does not match the stored ciphertext`);
     const manifest = { v: 2, chunks: claims.totalPieces, bytes,
       plainBytes: claims.plainBytes, piecePlainBytes: STREAM_PIECE_PLAIN_BYTES,
-      sha256: part.ciphertextHash.toLowerCase(), storage: r2 ? "r2-object" : "kv-pieces" };
+      sha256: serverCipherHash,
+      sha256Kind: wholeHash ? "container" : "piece-chain-v1",
+      verifiedPlainHash: String(plainHash).toLowerCase(),
+      keyHash: String(part.keyHash).toLowerCase(),
+      storage: r2 ? "r2-object" : "kv-pieces" };
     await media.put(manifestKey(name), JSON.stringify(manifest));
     await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
     await media.delete?.(uploadStateKey(contentHash, role)).catch?.(() => {});
@@ -1031,16 +2155,84 @@ export function createRoutes({
     return manifest;
   }
 
+  // ---- Ruling 11A sponsor-gas policy gate ----
+  // Manifest-last, hash-bound, fail-closed: no authorization exists
+  // until the upload commit point (manifest, written last) is stored
+  // and its sha256 equals the recorded ciphertextHash for this exact
+  // contentHash/artist. Any missing/mismatched hash = no sponsorship.
+  // The token binds wallet+chain+registry+action+all three hashes+cap
+  // and states usdcCovered "0": a paymaster consuming it may pay gas
+  // only, never price/fees/storage. Disabled by default.
+  async function sponsorBinding(wallet, contentHash, ciphertextHash) {
+    if (!sponsorGasEnabled) throw new Error("gas sponsorship is not enabled");
+    const h = String(contentHash ?? "").toLowerCase();
+    const wantCipher = String(ciphertextHash ?? "").toLowerCase();
+    if (!/^0x[0-9a-f]{64}$/.test(h) || !/^0x[0-9a-f]{64}$/.test(wantCipher))
+      throw new Error("gas sponsorship unavailable (hash binding required)");
+    const record = await readRecord(h);
+    if (!record || !eq(record.artist, wallet) ||
+        !eq(record.ciphertextHash ?? "", wantCipher))
+      throw new Error("gas sponsorship unavailable (hash binding required)");
+    const found = await readManifest(media, legacyMedia, mediaName(h, false));
+    if (!found || !found.manifest.sha256 ||
+        !eq(found.manifest.sha256, wantCipher) ||
+        !Number.isInteger(found.manifest.bytes) || found.manifest.bytes < 1 ||
+        !Number.isInteger(found.manifest.chunks) || found.manifest.chunks < 1)
+      throw new Error("gas sponsorship unavailable (manifest not committed)");
+    const manifestHash = sha256Hex(enc.encode(JSON.stringify({
+      v: found.manifest.v, chunks: found.manifest.chunks,
+      bytes: found.manifest.bytes, sha256: String(found.manifest.sha256).toLowerCase(),
+      ...(found.manifest.plainBytes ? { plainBytes: found.manifest.plainBytes } : {})
+    })));
+    return { contentHash: h, ciphertextHash: wantCipher, manifestHash };
+  }
+  function sponsorClaims(wallet, binding) {
+    return { action: SPONSOR_GAS_ACTION, chainId: CHAIN_ID,
+      registry: String(registry).toLowerCase(),
+      wallet: String(wallet).toLowerCase(), ...binding,
+      covers: "gas-only", usdcCovered: "0",
+      maxGasWei: sponsorCapWei.toString() };
+  }
+  // Calldata binding: sponsorship covers exactly one call shape —
+  // V1 createTrack(uint8,bytes32,string,string,string,string,uint256)
+  // or, after the 50A flip, V2
+  // createTrack(uint256,bytes32,uint8,string,string,string) — to the
+  // registry, value 0, contentHash argument == bound contentHash.
+  const CREATE_TRACK_SELECTOR = toHex(keccak_256(enc.encode(registryV2
+    ? "createTrack(uint256,bytes32,uint8,string,string,string)"
+    : "createTrack(uint8,bytes32,string,string,string,string,uint256)"))
+    .subarray(0, 4));
+  function checkSponsorCalldata(b, contentHash) {
+    const fail = () => {
+      throw new Error("gas sponsorship unavailable (calldata binding mismatch)");
+    };
+    if (b.to !== undefined && !eq(b.to, registry)) fail();
+    const value = b.valueWei ?? b.value ?? "0";
+    let valueOk = false;
+    try { valueOk = BigInt(String(value)) === 0n; } catch { valueOk = false; }
+    if (!valueOk) fail();
+    if (typeof b.calldata !== "string" ||
+        !/^0x[0-9a-fA-F]+$/.test(b.calldata) || b.calldata.length % 2)
+      fail();
+    const data = fromHex(b.calldata);
+    if (data.length < 4 + (registryV2 ? 6 : 7) * 32) fail();
+    if (!eq(toHex(data.subarray(0, 4)), CREATE_TRACK_SELECTOR)) fail();
+    // word 1 = contentHash (bytes32) in both generations
+    if (!eq(toHex(data.subarray(4 + 32, 4 + 64)), contentHash)) fail();
+    return sha256Hex(data);
+  }
 
   return {
     entryConfig() {
       return { json: {
         configured: gateConfigured,
-        entryTrackId: gateConfigured ? entryTrack : null,
+        required: gateRequired,
+        entryTrackId: entryTrack > 0 ? entryTrack : null,
+        anyBavNft: true,
         minutes: ENTRY_MINUTES,
         priceUsdc: ENTRY_PRICE_USDC,
         creatorWallet: entryCreator || null,
-        inviteOnly: gateConfigured,
+        inviteOnly: gateConfigured || gateRequired,
         previewOpen: true
       } };
     },
@@ -1051,34 +2243,83 @@ export function createRoutes({
       const gate = await checkEntry(b.wallet, b.entryWots ?? b.wots);
       return { json: {
         ...gate,
-        entryTrackId: gateConfigured ? entryTrack : null,
+        entryTrackId: entryTrack > 0 ? entryTrack : null,
+        anyBavNft: true,
         minutes: ENTRY_MINUTES,
         priceUsdc: ENTRY_PRICE_USDC,
         ...(gate.allowed ? makeSession("entry", b.wallet, entryTrack) : {})
       } };
     },
 
-    serverKey() {
-      return { json: {
+    // GET /server-key[?artist=0x..] — ruling 18A: with an artist, the
+    // active generation's per-artist envelope public key (wrap v3);
+    // without, the active master public key, labelled legacy v2 for
+    // back-compat. A malformed artist fails closed, never falls back.
+    serverKey(artist) {
+      if (artist === undefined || artist === null) {
+        return { json: {
+          algorithm: WRAP_ALGORITHM,
+          publicKey: b64(serverPublicKey),
+          fingerprint: sha256Hex(serverPublicKey),
+          keyId: serverKeyring.activeKeyId,
+          wrapLabelVersion: 2,
+          perArtist: false,
+          wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
+        } };
+      }
+      const kp = deriveArtistKeypair(serverKeyring, artist);
+      const json = {
         algorithm: WRAP_ALGORITHM,
-        publicKey: b64(serverPublicKey),
-        fingerprint: sha256Hex(serverPublicKey),
-        wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
-      } };
+        publicKey: b64(kp.publicKey),
+        fingerprint: kp.fingerprint,
+        keyId: kp.keyId,
+        artist: kp.artist,
+        wrapLabelVersion: 3,
+        perArtist: true,
+        wrapLabel: `BAV-KEY-WRAP-v3|${kp.keyId}|${kp.artist}|<contentHash>|master (sample: |sample)`
+      };
+      kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0);
+      return { json };
     },
 
-    // One signed request opens the whole streaming upload (master and
-    // optional sample); pieces then carry the HMAC session token only —
-    // no per-piece MetaMask signatures.
+    // One signed request opens the streaming upload (master and
+    // optional sample). Ruling 28A: pieces then each carry the HMAC
+    // session token AND a fresh EIP-712 signature (uploadChunk), and
+    // the commit carries another fresh signature (uploadCommit).
+    // Session itself is signed upload/0, exactly as the app sends it.
     async uploadSession(b) {
-      await verify(b, "upload", b.trackId ?? 0);
+      await verify(b, "upload", 0);
       await requireEntry(b);
       const contentHash = String(b.contentHash ?? "").toLowerCase();
       if (!/^0x[0-9a-f]{64}$/.test(contentHash)) throw new Error("bad contentHash");
+      await rateLimit(b.wallet, "upload-session", lim.uploadSessionPerHour);
       const profile = await bav.profiles(b.wallet);
       if (!profile.exists) throw new Error("no on-chain profile for this wallet");
       const record = await readRecord(contentHash);
       if (record && !eq(record.artist, b.wallet)) throw new Error("upload rejected");
+      // Validate descriptors before reserving, reserve first-writer
+      // bound to this wallet, and charge the declared bytes against
+      // the storage quota while the reservation is live — parallel
+      // 2 GB sessions can no longer stack past the cap.
+      const masterDesc = checkStreamDescriptor(b.master, "master");
+      const sampleDesc = b.sample ? checkStreamDescriptor(b.sample, "sample") : null;
+      if (b.sample && !/^0x[0-9a-fA-F]{64}$/.test(b.sample.sampleHash ?? ""))
+        throw new Error("sample sampleHash (0x + 64 hex) required");
+      if (b.sample && eq(b.sample.sampleHash, contentHash))
+        throw new Error("sampleHash must differ from contentHash — a sample cannot be the master");
+      if (!record) {
+        await checkStorageQuota(b.wallet,
+          masterDesc.plainBytes + (sampleDesc?.plainBytes ?? 0), contentHash);
+        await reserve(contentHash, "master", b.wallet, masterDesc.plainBytes);
+        if (b.sample)
+          await reserve(contentHash, "sample", b.wallet,
+            sampleDesc.plainBytes, String(b.sample.sampleHash).toLowerCase());
+      } else if (b.sample &&
+          !eq(record.sampleHash ?? "", b.sample.sampleHash)) {
+        await checkStorageQuota(b.wallet, sampleDesc.plainBytes, contentHash);
+        await reserve(contentHash, "sample", b.wallet,
+          sampleDesc.plainBytes, String(b.sample.sampleHash).toLowerCase());
+      }
       const master = await openStreamSession(b.wallet, contentHash, "master", b.master, record);
       const sample = b.sample
         ? await openStreamSession(b.wallet, contentHash, "sample", b.sample, record)
@@ -1087,12 +2328,26 @@ export function createRoutes({
         piecePlainBytes: STREAM_PIECE_PLAIN_BYTES } };
     },
 
+    // Ruling 28A: every chunk needs a FRESH EIP-712 signature in
+    // addition to the bearer upload-session token. Signed
+    // descriptor, exactly as the app signs it: { wallet, trackId: 0,
+    // contentHash, role, index, total, sessionId, uploadSession,
+    // partSha256 } with typed.action="uploadChunk",
+    // typed.id=String(index), and payloadHash over that descriptor
+    // — binding sessionId + index +
+    // partSha256. sessionId must equal the session token's claim
+    // and partSha256 must equal the server-recomputed SHA-256 of
+    // the exact part bytes, else the chunk is refused unstaged.
     async uploadChunk(b, raw) {
       if (b.uploadSession) {
         const h = String(b.contentHash ?? "").toLowerCase();
         const role = b.role === "sample" ? "sample" : "master";
         const claims = uploadClaims(b.uploadSession, b.wallet, h, role);
         if (claims.alreadyStored) throw new Error("already stored — no pieces needed");
+        const reservation = await readReservation(h, role);
+        if (reservation && Number(reservation.expires_at) > Date.now() &&
+            !eq(reservation.wallet, b.wallet))
+          throw new Error("upload rejected: this contentHash is reserved by another wallet");
         const i = Number(b.index), total = Number(b.total);
         if (!Number.isInteger(i) || i < 0 || i >= claims.totalPieces ||
             total !== claims.totalPieces)
@@ -1109,6 +2364,15 @@ export function createRoutes({
               parsed.totalPieces !== claims.totalPieces)
             throw new Error("not a .boltenc v2 container");
         }
+        // Part-hash + session binding, recomputed server-side from
+        // the received bytes — a signature over some other part or
+        // session cannot stage these bytes.
+        const partSha256 = sha256Hex(bytes);
+        if (!eq(b.sessionId ?? "", claims.sessionId ?? "") ||
+            !eq(b.partSha256 ?? "", partSha256))
+          throw new Error("chunk part hash mismatch — sign sessionId + index + partSha256 for the exact part bytes and retry");
+        await verify(b, "uploadChunk", i,
+          { rateKind: "chunk", rateCap: lim.chunkPerHour });
         const name = mediaName(h, role === "sample");
         if (r2) {
           // Serialized per session in-isolate; per-part record key makes
@@ -1121,48 +2385,82 @@ export function createRoutes({
               .uploadPart(i + 1, bytes);
             await media.put(uploadPartKey(h, role, claims.sessionId, i + 1),
               JSON.stringify({ partNumber: i + 1, etag: part.etag,
-                bakEtag: bakPart.etag, updatedAt: Date.now() }));
+                bakEtag: bakPart.etag, updatedAt: Date.now(),
+                partSha256 }));
             return { json: { ok: true, index: i, total, backup: true,
               partNumber: i + 1, etag: part.etag, bakEtag: bakPart.etag,
-              sha256: sha256Hex(bytes) } };
+              sha256: partSha256 } };
           });
         }
+        await requireBoundState(claims, h, role);
         await media.put(chunkKey(name, i), bytes);
         await media.put(`${name}.bak#${i}`, bytes);
         return { json: { ok: true, index: i, total, backup: true,
-          partNumber: i + 1, etag: sha256Hex(bytes), bakEtag: sha256Hex(bytes),
-          sha256: sha256Hex(bytes) } };
+          partNumber: i + 1, etag: partSha256, bakEtag: partSha256,
+          sha256: partSha256 } };
       }
-      await verify(b, "upload", b.trackId ?? 0);
-      const h=String(b.contentHash??"").toLowerCase();
-      if(!/^0x[0-9a-f]{64}$/.test(h)) throw new Error("bad contentHash");
-      const i=Number(b.index), total=Number(b.total);
-      if(!Number.isInteger(i)||!Number.isInteger(total)||i<0||i>=total||total>Math.ceil(maxUploadBytes/(5*1024*1024))+1) throw new Error("bad chunk");
-      let bytes; try{bytes=raw?new Uint8Array(raw):fromB64(b.data);}catch{bytes=new Uint8Array(0);}
-      if(!bytes.length||bytes.length>20*1024*1024) throw new Error("chunk size");
-      await media.put(`${mediaName(h,false)}#${i}`, bytes); await media.put(`${mediaName(h,false)}.bak#${i}`, bytes);
-      return {json:{ok:true,index:i,total,backup:true}};
+      // Legacy no-session chunk path KILLED (loophole scan Critical
+      // 1): a bare signature let anyone overwrite anyone's stored
+      // ciphertext pieces. Pieces are accepted only under an upload
+      // session bound to the reserving wallet. Old app versions
+      // without sessions must update; the current app already
+      // uploads exclusively through sessions.
+      throw new Error("legacy uploadChunk without an upload session is disabled — reopen the upload session and retry");
     },
+    // Commit (also direct + cover-only upload). Ruling 28A: a
+    // FRESH EIP-712 signature is required on EVERY commit — the
+    // bearer upload-session token never substitutes for it.
+    // Signed exactly as the app signs it: cover-only =
+    // upload/<trackId>, every other commit = uploadCommit/0. When
+    // manifestHash is present, or the commit is chunked, it is
+    // recomputed here as canonicalPayloadHash(body minus
+    // manifestHash/signature/typed/message); a chunked v2 commit
+    // must present it — mismatch or absence is refused.
     async upload(b) {
       const trackId = b.trackId ?? 0;
       const contentHash = String(b.contentHash ?? "").toLowerCase();
-      let masterClaims = null;
-      if (b.uploadSession) {
-        masterClaims = uploadClaims(b.uploadSession, b.wallet, contentHash, "master");
-      } else {
-        await verify(b, "upload", trackId);
+      if (b.coverOnly) await verify(b, "upload", trackId);
+      else await verify(b, "uploadCommit", 0);
+      const manifestHash = uploadCommitManifestHash(b);
+      if (manifestHash !== null || b.manifestHash !== undefined) {
+        if (!manifestHash || !eq(b.manifestHash ?? "", manifestHash))
+          throw new Error("manifest hash mismatch — set manifestHash to canonicalPayloadHash(commit body before manifestHash/signature/typed) and re-sign the commit");
       }
+      let masterClaims = null;
+      if (b.uploadSession)
+        masterClaims = uploadClaims(b.uploadSession, b.wallet, contentHash, "master");
       await requireEntry(b); // member action; creator bypass inside
       if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
           (b.sample && typeof b.sample === "string"))
         throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
+      if (!b.coverOnly && !/^0x[0-9a-f]{64}$/.test(contentHash))
+        throw new Error("bad contentHash");
+      if (b.cover) await rateLimit(b.wallet, "cover", lim.coverPerHour);
       const base = publicBaseUrl.replace(/\/$/, "");
       const cover = b.cover ? validateCover(b.cover) : null;
+      // Ruling 31A: any coverURI/imageURI presented at commit must
+      // be this Worker's content-addressed cover path (and, when
+      // cover bytes ride along, that exact cover) — external URIs
+      // are refused before anything is stored.
+      for (const field of ["coverURI", "imageURI"]) {
+        const uri = b[field];
+        if (uri === undefined || uri === null || uri === "") continue;
+        if (!isContentAddressedCoverUri(uri, base) ||
+            (cover && !String(uri).endsWith(`/cover/${cover.name}`)))
+          throw new Error(`${field} must be this server's content-addressed /cover/<sha256>.<jpg|png|webp> URI — external cover URIs are rejected`);
+      }
       const storeCover = async () => {
         if (!cover) return null;
         const key = `cover/${cover.name}`;
         const existing = await storeGet(key, "arrayBuffer");
-        if (!existing) await media.put(key, cover.bytes); // dedupe: content-addressed
+        if (!existing) {
+          await checkStorageQuota(b.wallet, cover.bytes.length);
+          await checkStoragePayment(b.wallet,
+            await storedBytes(b.wallet) + cover.bytes.length,
+            cover.bytes.length);
+          await media.put(key, cover.bytes); // dedupe: content-addressed
+          await accountStorage(b.wallet, "cover", cover.bytes.length);
+        }
         return `${base}/cover/${cover.name}`;
       };
       // Cover-only upload (replace-cover path): signed + profile + artist
@@ -1177,124 +2475,301 @@ export function createRoutes({
         }
         return { json: { imageURI: await storeCover() } };
       }
-      let chunkedMaster = null;
-      const priorRecord = await readRecord(contentHash);
-      if (priorRecord && !eq(priorRecord.artist, b.wallet))
-        throw new Error("upload rejected");
-      if (b.chunked?.version === 2) {
-        if (!masterClaims) throw new Error("bad upload session");
-        if (masterClaims.alreadyStored || priorRecord) {
-          chunkedMaster = { cipher: new Uint8Array(0), alreadyStored: true,
-            ciphertextHash: priorRecord?.ciphertextHash,
-            wrapped: null, keyHash: priorRecord?.keyHash };
-        } else {
-          const wrappedInfo = await validateWrapped(b, contentHash, "master");
-          await completeStream(masterClaims, b, contentHash, "master");
-          chunkedMaster = { cipher: new Uint8Array(0), ...wrappedInfo };
-        }
-      } else if (b.chunked) {
-        // Legacy v1 chunked commit (pre-streaming app): pieces in KV/R2.
-        const total = Number(b.chunked.total);
-        if (!Number.isInteger(total) || total < 1 ||
-            total > Math.ceil(maxUploadBytes / (5 * 1024 * 1024)) + 1 ||
-            Number(b.chunked.bytes) > maxUploadBytes + 36)
-          throw new Error("chunked upload over limit");
-        let seen = 0, first = null;
-        for (let i = 0; i < total; i++) {
-          const buf = await storeGet(`${mediaName(contentHash, false)}#${i}`, "arrayBuffer");
-          if (!buf) throw new Error(`missing chunk ${i} — resume upload`);
-          if (i === 0) first = buf;
-          seen += buf.byteLength;
-        }
-        if (seen !== Number(b.chunked.bytes)) throw new Error("chunk bytes mismatch — resume upload");
-        if (!isBoltencContainer(new Uint8Array(first).subarray(0, 64)))
-          throw new Error("master is not a .boltenc container");
-        const wrappedInfo = await validateWrapped(b, contentHash, "master");
-        const manifest = { v: 1, chunks: total, bytes: seen,
-          sha256: wrappedInfo.ciphertextHash };
-        await media.put(`${mediaName(contentHash, false)}#manifest`, JSON.stringify(manifest));
-        await media.put(`${mediaName(contentHash, false)}.bak#manifest`, JSON.stringify(manifest));
-        chunkedMaster = { cipher: new Uint8Array(0), ...wrappedInfo };
-      }
-      const master = chunkedMaster ?? await validateCipherPart(b, contentHash, "master");
-      let sample = null;
-      if (b.sample?.chunked?.version === 2) {
-        const claims = uploadClaims(b.sample.uploadSession, b.wallet, contentHash, "sample");
-        const sampleHash = String(b.sample.sampleHash ?? "").toLowerCase();
-        if (!eq(claims.sampleHash ?? "", sampleHash)) throw new Error("bad upload session");
-        if (claims.alreadyStored ||
-            (priorRecord && eq(priorRecord.sampleHash ?? "", sampleHash))) {
-          sample = null; // identical sample already stored; keep its key
-        } else {
-          const wrappedInfo = await validateWrapped(b.sample, contentHash, "sample");
-          await completeStream(claims, b.sample, contentHash, "sample");
-          sample = { cipher: new Uint8Array(0), ...wrappedInfo, sampleHash,
-            streamed: true };
-        }
-      } else if (b.sample) {
-        sample = { ...await validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
-          sampleHash: String(b.sample.sampleHash).toLowerCase() };
-      }
-
+      await rateLimit(b.wallet, "upload-commit", lim.uploadCommitPerHour);
+      // Cover quota precheck before any commit writes, so a cover
+      // refusal cannot strand a committed master without its URI.
+      const coverIsNew = !!cover &&
+        !(await storeGet(`cover/${cover.name}`, "arrayBuffer"));
+      if (coverIsNew)
+        await checkStorageQuota(b.wallet, cover.bytes.length, contentHash);
       const profile = await bav.profiles(b.wallet);
       if (!profile.exists) throw new Error("no on-chain profile for this wallet");
-
       if (Number(trackId) !== 0) {
         const t = await bav.tracks(trackId);
         if (!t.exists || !eq(t.artist, b.wallet)) throw new Error("not this track's artist");
         if (!eq(t.contentHash, contentHash))
           throw new Error("contentHash does not match on-chain contentHash");
       }
-
-      let record = await readRecord(contentHash);
-      if (record && !eq(record.artist, b.wallet))
+      const priorRecord = await readRecord(contentHash);
+      if (priorRecord && !eq(priorRecord.artist, b.wallet))
         throw new Error("upload rejected");
-      const alreadyStored = !!record;
 
-      if (!record) {
-        // Ciphertext to KV first (manifest last); D1 record insert is the
-        // commit point. If the insert races a duplicate, the existing
-        // record wins (key never rotates — copies already sold must stay
-        // decryptable).
-        if(!chunkedMaster) await kvPutCipher(media, mediaName(contentHash, false), master.cipher, master.ciphertextHash, mediaChunkBytes);
-        const mediaURI = `${base}/media/${mediaName(contentHash, false)}`;
-        await db.prepare(
-          `INSERT OR IGNORE INTO records
-           (content_hash, artist, media_uri, ciphertext_hash, key_hash,
-            wrapped_key, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .bind(contentHash, String(b.wallet).toLowerCase(), mediaURI,
-            master.ciphertextHash, master.keyHash, b64(master.wrapped),
-            new Date().toISOString()).run();
-        record = await readRecord(contentHash);
-        if (!record || !eq(record.artist, b.wallet)) throw new Error("upload rejected");
+      // Validate master + sample keys/content BEFORE writing anything,
+      // so key-separation and garbage checks fail with zero writes.
+      const trackKeys = [];
+      const claimsHeld = []; // [role, token]
+      try {
+        let master = null, masterWrites = false;
+        if (b.chunked?.version === 2) {
+          if (!masterClaims) throw new Error("bad upload session");
+          if (masterClaims.alreadyStored || priorRecord) {
+            master = { cipher: new Uint8Array(0), alreadyStored: true,
+              ciphertextHash: priorRecord?.ciphertextHash,
+              wrapped: null, keyHash: priorRecord?.keyHash,
+              plainBytes: masterClaims.plainBytes, bytes: 0 };
+          } else {
+            const wrappedInfo = await validateWrapped(b, contentHash, "master", b.wallet);
+            trackKeys.push(wrappedInfo.trackKey);
+            master = { cipher: new Uint8Array(0), ...wrappedInfo,
+              plainBytes: masterClaims.plainBytes, streamed: true, bytes: 0 };
+            masterWrites = true;
+          }
+        } else if (b.chunked) {
+          // Legacy v1 chunked commit (pre-streaming app): pieces in
+          // KV/R2. Now reservation-bound and decrypt-verified like
+          // every other path; assembly is capped, larger legacy
+          // uploads must re-upload through a v2 session.
+          if (priorRecord) throw new Error("upload rejected: already stored");
+          const total = Number(b.chunked.total);
+          if (!Number.isInteger(total) || total < 1 ||
+              total > Math.ceil(maxUploadBytes / (5 * 1024 * 1024)) + 1 ||
+              Number(b.chunked.bytes) > Math.min(maxUploadBytes + 36, 128 * 1024 * 1024))
+            throw new Error("legacy chunked upload over the verified-commit limit — re-upload through an upload session");
+          const parts = [];
+          let seen = 0;
+          for (let i = 0; i < total; i++) {
+            const buf = await storeGet(`${mediaName(contentHash, false)}#${i}`, "arrayBuffer");
+            if (!buf) throw new Error(`missing chunk ${i} — resume upload`);
+            parts.push(new Uint8Array(buf)); seen += buf.byteLength;
+          }
+          if (seen !== Number(b.chunked.bytes))
+            throw new Error("chunk bytes mismatch — resume upload");
+          const cipher = concat(...parts);
+          if (!isBoltencContainer(cipher) || cipher[4] !== 1)
+            throw new Error("master is not a .boltenc v1 container");
+          const wrappedInfo = await validateWrapped(b, contentHash, "master", b.wallet);
+          trackKeys.push(wrappedInfo.trackKey);
+          if (!eq(sha256Hex(cipher), wrappedInfo.ciphertextHash))
+            throw new Error("master ciphertextHash does not match the stored ciphertext");
+          let plain;
+          try {
+            plain = await aesGcmDecrypt(wrappedInfo.trackKey,
+              cipher.subarray(8, 20), cipher.subarray(0, BOLTENC_HEADER_LEN),
+              cipher.subarray(BOLTENC_HEADER_LEN));
+          } catch {
+            throw new Error("master ciphertext does not decrypt under its track key — re-encrypt and re-upload");
+          }
+          const plainOk = eq(sha256Hex(plain), contentHash);
+          const plainBytes = plain.length;
+          plain.fill(0);
+          if (!plainOk)
+            throw new Error("master plaintext hash does not match the claimed contentHash — upload rejected");
+          master = { cipher: new Uint8Array(0), ...wrappedInfo, plainBytes,
+            bytes: seen, legacyChunks: total };
+          masterWrites = true;
+        } else {
+          master = await validateCipherPart(b, contentHash, "master", contentHash, b.wallet);
+          master.bytes = master.cipher.length;
+          masterWrites = !priorRecord;
+        }
+
+        let sample = null, sampleClaims = null;
+        if (b.sample?.chunked?.version === 2) {
+          sampleClaims = uploadClaims(b.sample.uploadSession, b.wallet, contentHash, "sample");
+          const sampleHash = String(b.sample.sampleHash ?? "").toLowerCase();
+          if (!/^0x[0-9a-f]{64}$/.test(sampleHash))
+            throw new Error("sample sampleHash (0x + 64 hex) required");
+          if (eq(sampleHash, contentHash))
+            throw new Error("sampleHash must differ from contentHash — a sample cannot be the master");
+          if (!eq(sampleClaims.sampleHash ?? "", sampleHash))
+            throw new Error("bad upload session");
+          if (sampleClaims.alreadyStored ||
+              (priorRecord && eq(priorRecord.sampleHash ?? "", sampleHash))) {
+            sample = null; // identical sample already stored; keep its key
+          } else {
+            const wrappedInfo = await validateWrapped(b.sample, contentHash, "sample", b.wallet);
+            trackKeys.push(wrappedInfo.trackKey);
+            sample = { cipher: new Uint8Array(0), ...wrappedInfo, sampleHash,
+              streamed: true, plainBytes: sampleClaims.plainBytes, bytes: 0 };
+          }
+        } else if (b.sample) {
+          const sampleHash = String(b.sample.sampleHash ?? "").toLowerCase();
+          if (eq(sampleHash, contentHash))
+            throw new Error("sampleHash must differ from contentHash — a sample cannot be the master");
+          if (priorRecord && eq(priorRecord.sampleHash ?? "", sampleHash)) {
+            sample = null;
+          } else {
+            sample = { ...await validateCipherPart(b.sample, sampleHash, "sample", contentHash, b.wallet),
+              sampleHash };
+            sample.bytes = sample.cipher.length;
+          }
+        }
+
+        // Sample key must never be the master key (a sample buyer
+        // would hold the master key), and no track key may be reused
+        // across records (a buyer of one work could decrypt another
+        // whose ciphertext is public).
+        const masterKeyHash = master.keyHash ?? priorRecord?.keyHash;
+        if (sample && masterKeyHash && eq(sample.keyHash, masterKeyHash))
+          throw new Error("sample key must differ from the master key — encrypt the sample under its own key");
+        for (const [role, keyHash] of [["master", masterWrites ? master.keyHash : null],
+            ["sample", sample?.keyHash]]) {
+          if (!keyHash) continue;
+          const clash = await db.prepare(
+            `SELECT content_hash FROM records
+             WHERE (key_hash = ? OR sample_key_hash = ?) AND content_hash <> ?`)
+            .bind(keyHash, keyHash, contentHash).first();
+          if (clash)
+            throw new Error(`${role} key is already used by another track — encrypt under a fresh key`);
+        }
+        if (sample && priorRecord?.sampleKeyHash &&
+            eq(sample.keyHash, priorRecord.sampleKeyHash))
+          throw new Error("sample key must differ from the previous sample key — encrypt under a fresh key");
+        // 54: sample locks at registration. Before registration the
+        // artist may fix the sample (history recorded below); after
+        // registration a different sampleHash is refused, so paid
+        // sample buyers and copy buyers keep the preview they heard.
+        if (sample && priorRecord?.sampleHash &&
+            !eq(priorRecord.sampleHash, sample.sampleHash) &&
+            Number(trackId) !== 0)
+          throw new Error("sample is locked at registration — a registered track's sample cannot be replaced");
+
+        // Ruling 27A storage payment gate, before any commit
+        // write: projected total = stored + newly stored master /
+        // sample delta / new cover. Past the free first GB the
+        // wallet's credit_usdc must cover one month's charge.
+        const priorSampleBytes = priorRecord?.sampleHash
+          ? (await readManifest(media, legacyMedia, mediaName(contentHash, true)))
+              ?.manifest?.bytes ?? 0
+          : 0;
+        const storedWireBytes = (part, claims) => part.streamed
+          ? BOLTENC_V2_HEADER_LEN + part.plainBytes + 16 * claims.totalPieces
+          : part.bytes;
+        const addedBytes =
+          (masterWrites ? storedWireBytes(master, masterClaims) : 0) +
+          (sample ? storedWireBytes(sample, sampleClaims) - priorSampleBytes : 0) +
+          (coverIsNew ? cover.bytes.length : 0);
+        // Other live reservations count toward the projection so
+        // parallel commits cannot each pass against the same credit.
+        await checkStoragePayment(b.wallet,
+          await storedBytes(b.wallet) +
+            await reservedBytes(b.wallet, contentHash) + addedBytes,
+          addedBytes);
+
+        // Reserve + claim the commit. Only the claim holder writes
+        // manifests/media/record, so concurrent commits cannot
+        // corrupt the winner (loophole scan High: commit race).
+        if (masterWrites) {
+          await checkStorageQuota(b.wallet,
+            master.plainBytes + (sample?.plainBytes ?? 0), contentHash);
+          await reserve(contentHash, "master", b.wallet, master.plainBytes);
+          claimsHeld.push(["master", await claimCommit(contentHash, "master", b.wallet)]);
+        }
+        if (sample) {
+          if (!masterWrites)
+            await checkStorageQuota(b.wallet, sample.plainBytes, contentHash);
+          await reserve(contentHash, "sample", b.wallet,
+            sample.plainBytes, sample.sampleHash);
+          claimsHeld.push(["sample", await claimCommit(contentHash, "sample", b.wallet)]);
+        }
+        // Re-read under the claim: a commit that started before a
+        // duplicate finished must not overwrite the winner's
+        // manifest/record with its stale priorRecord view.
+        const freshRecord = await readRecord(contentHash);
+        if (masterWrites && freshRecord && !priorRecord)
+          throw new Error("already stored by a concurrent commit — retry to confirm");
+        if (sample && freshRecord &&
+            eq(freshRecord.sampleHash ?? "", sample.sampleHash) &&
+            !eq(priorRecord?.sampleHash ?? "", sample.sampleHash))
+          throw new Error("sample already stored by a concurrent commit — retry to confirm");
+
+        if (master.streamed) {
+          const manifest = await completeStream(masterClaims, b, contentHash,
+            "master", master.trackKey, contentHash);
+          master.ciphertextHash = manifest.sha256;
+          master.bytes = manifest.bytes;
+        } else if (master.legacyChunks) {
+          const manifest = { v: 1, chunks: master.legacyChunks,
+            bytes: master.bytes, sha256: master.ciphertextHash,
+            sha256Kind: "container", verifiedPlainHash: contentHash };
+          await media.put(`${mediaName(contentHash, false)}#manifest`, JSON.stringify(manifest));
+          await media.put(`${mediaName(contentHash, false)}.bak#manifest`, JSON.stringify(manifest));
+        }
+        if (sample?.streamed) {
+          const manifest = await completeStream(sampleClaims, b.sample,
+            contentHash, "sample", sample.trackKey, sample.sampleHash);
+          sample.ciphertextHash = manifest.sha256;
+          sample.bytes = manifest.bytes;
+        }
+
+        let record = priorRecord;
+        const alreadyStored = !!record;
+        if (!record) {
+          if (!master.streamed && !master.legacyChunks)
+            await kvPutCipher(media, mediaName(contentHash, false),
+              master.cipher, master.ciphertextHash, mediaChunkBytes);
+          const mediaURI = `${base}/media/${mediaName(contentHash, false)}`;
+          const inserted = await db.prepare(
+            `INSERT OR IGNORE INTO records
+             (content_hash, artist, media_uri, ciphertext_hash, key_hash,
+              wrapped_key, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .bind(contentHash, String(b.wallet).toLowerCase(), mediaURI,
+              master.ciphertextHash, master.keyHash, b64(master.wrapped),
+              new Date().toISOString()).run();
+          record = await readRecord(contentHash);
+          if (!record || !eq(record.artist, b.wallet))
+            throw new Error("upload rejected");
+          if (changes(inserted) === 1)
+            await accountStorage(b.wallet, "master", master.bytes);
+        }
+        if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
+          if (!sample.streamed)
+            await kvPutCipher(media, mediaName(contentHash, true),
+              sample.cipher, sample.ciphertextHash, mediaChunkBytes);
+          const sampleURI = `${base}/media/${mediaName(contentHash, true)}`;
+          const updated = await db.prepare(
+            `UPDATE records SET sample_uri = ?, sample_hash = ?,
+               sample_ciphertext_hash = ?, sample_key_hash = ?,
+               sample_wrapped_key = ? WHERE content_hash = ?
+               AND (sample_hash IS NULL OR sample_hash <> ?)`)
+            .bind(sampleURI, sample.sampleHash, sample.ciphertextHash,
+              sample.keyHash, b64(sample.wrapped), contentHash,
+              sample.sampleHash).run();
+          if (changes(updated) === 1) {
+            await accountStorage(b.wallet, "sample",
+              sample.bytes - priorSampleBytes);
+            await db.prepare(
+              `INSERT INTO bav_sample_history
+               (content_hash, old_sample_hash, new_sample_hash, artist, created_at)
+               VALUES (?, ?, ?, ?, ?)`)
+              .bind(contentHash, record.sampleHash ?? null, sample.sampleHash,
+                String(b.wallet).toLowerCase(), Date.now()).run();
+          }
+          record = await readRecord(contentHash);
+        }
+        const imageURI = await storeCover();
+        for (const [role] of claimsHeld)
+          await releaseReservation(contentHash, role, b.wallet);
+        claimsHeld.length = 0;
+        const totalStored = await storedBytes(b.wallet);
+        return { json: {
+          contentHash,
+          imageURI,
+          mediaURI: record.mediaURI,
+          sampleURI: record.sampleURI,
+          sampleHash: record.sampleHash,
+          ciphertextHash: record.ciphertextHash,
+          sampleCiphertextHash: record.sampleCiphertextHash,
+          alreadyStored,
+          storageBytes: totalStored,
+          storageChargeUsdPerMonth: storageChargeUsd(totalStored),
+          storageChargeMicroUsdcPerMonth: storageChargeMicroUsdc(totalStored),
+          storageCreditMicroUsdc: await storageCreditMicroUsdc(b.wallet),
+          nextStep: Number(trackId) === 0
+            ? (registryV2
+              ? "register with createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI)"
+              : "register with createTrack(mediaType, contentHash, description, imageURI, sampleURI, mediaURI, price)")
+            : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)"
+        } };
+      } catch (e) {
+        for (const [role, token] of claimsHeld)
+          await releaseReservation(contentHash, role, b.wallet, token);
+        throw e;
+      } finally {
+        for (const k of trackKeys) k.fill(0);
       }
-      if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
-        if (!sample.streamed)
-          await kvPutCipher(media, mediaName(contentHash, true),
-            sample.cipher, sample.ciphertextHash, mediaChunkBytes);
-        const sampleURI = `${base}/media/${mediaName(contentHash, true)}`;
-        await db.prepare(
-          `UPDATE records SET sample_uri = ?, sample_hash = ?,
-             sample_ciphertext_hash = ?, sample_key_hash = ?,
-             sample_wrapped_key = ? WHERE content_hash = ?`)
-          .bind(sampleURI, sample.sampleHash, sample.ciphertextHash,
-            sample.keyHash, b64(sample.wrapped), contentHash).run();
-        record = await readRecord(contentHash);
-      }
-      return { json: {
-        contentHash,
-        imageURI: await storeCover(),
-        mediaURI: record.mediaURI,
-        sampleURI: record.sampleURI,
-        sampleHash: record.sampleHash,
-        alreadyStored,
-        nextStep: Number(trackId) === 0
-          ? "register with createTrack(mediaType, contentHash, description, imageURI, sampleURI, mediaURI, price)"
-          : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)"
-      } };
     },
-
     async play(b) {
       await verify(b, "play", b.tokenId);
       await requireEntry(b); // every entry/session renewal, fresh
@@ -1334,19 +2809,23 @@ export function createRoutes({
           !eq(track.contentHash, contentHash) ||
           !uriMatchesIssued(data.mediaURI, record.mediaURI))
         fail("the track's registered media does not match the key server record");
-      let released;
-      try { released = await releaseKey(contentHash, record, false); }
+      // Ruling 13: prove the stored key/manifest align now, then
+      // issue ONLY a bound stream session — never the raw key.
+      let prepared;
+      try { prepared = await unwrapStoredKey(contentHash, record, false); }
       catch { fail("the locked media is still syncing to the key server — wait a minute and try again"); }
+      prepared.key.fill(0);
       return { json: {
-        key: released.key,
-        url: resolveUri(data.mediaURI, pinataGateway),
+        stream: true, watermark: true,
         mediaURI: data.mediaURI,
         contentHash,
         trackId: Number(trackId),
         tokenId: Number(b.tokenId),
         mediaType: Number(data.mediaType),
-        format: released.format,
-        ...makeSession("play", b.wallet, b.tokenId)
+        format: prepared.format,
+        ...makeSession("play", b.wallet, b.tokenId, {
+          stream: true, sample: false, contentHash,
+          trackId: Number(trackId), mediaType: Number(data.mediaType) })
       } };
     },
 
@@ -1373,28 +2852,173 @@ export function createRoutes({
 
       const contentHash = String(t.contentHash).toLowerCase();
       const record = await readRecord(contentHash);
-      let key = null, sampleFormat = "boltenc-v1";
+      let locked = false, sampleFormat = "plain";
       if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI)
         fail("the sample is still syncing to the key server — wait a minute and try again");
       if (record?.sampleURI && /\.boltenc($|\?)/i.test(playback.sampleURI)) {
         if (!eq(t.artist, record.artist) ||
             !uriMatchesIssued(playback.sampleURI, record.sampleURI))
           fail("the track's registered sample does not match the key server record");
-        try { const rel = await releaseKey(contentHash, record, true);
-          key = rel.key; sampleFormat = rel.format; }
+        // Ruling 13: bound stream session only, never the sample key.
+        try { const prep = await unwrapStoredKey(contentHash, record, true);
+          prep.key.fill(0); locked = true; sampleFormat = prep.format; }
         catch { fail("the sample is still syncing to the key server — wait a minute and try again"); }
       }
       return { json: {
-        key,
-        url: resolveUri(playback.sampleURI, pinataGateway),
+        stream: locked, watermark: locked,
+        url: locked ? null : resolveUri(playback.sampleURI, pinataGateway),
         sampleURI: playback.sampleURI,
         trackId: Number(b.trackId),
         mediaType: Number(playback.mediaType),
         contentHash,
         sampleHash: record?.sampleHash ?? null,
-        format: key ? sampleFormat : "plain",
-        ...makeSession("sample", b.wallet, b.trackId)
+        format: sampleFormat,
+        ...makeSession("sample", b.wallet, b.trackId, locked ? {
+          stream: true, sample: true, contentHash,
+          trackId: Number(b.trackId),
+          mediaType: Number(playback.mediaType) } : {})
       } };
+    },
+
+
+    // POST /stream { sessionToken } — ruling 13 D+watermark.
+    // The session was issued by /play or /sample only after the full
+    // alignment gate; it binds wallet/token-or-track/contentHash/
+    // sample/mediaType + watermarkId, short-lived. Here the Worker
+    // unwraps the track key internally, decrypts piece by piece,
+    // verifies SHA-256(plaintext) against the bound hash BEFORE the
+    // first byte is emitted (verify pass, then emit pass; skipped
+    // only when the commit manifest already recorded that exact
+    // verified hash), embeds the watermark, and streams plaintext
+    // segments. The raw key never appears in any response.
+    async stream(b) {
+      const claims = verifySession(b.sessionToken);
+      if (claims.stream !== true ||
+          (claims.scope !== "play" && claims.scope !== "sample") ||
+          !/^0x[0-9a-f]{64}$/.test(String(claims.contentHash ?? "")) ||
+          !/^[0-9a-f]{32}$/.test(String(claims.watermarkId ?? "")))
+        throw new Error("bad stream session");
+      // 56: a stream session is single-use — its jti is consumed
+      // before any plaintext is emitted, so a leaked token cannot be
+      // replayed for repeat downloads inside its TTL. Pressing play
+      // again re-runs the full alignment gate for a fresh session.
+      await ensureSchema();
+      try {
+        await db.prepare("INSERT INTO nonces (nonce, expires_at) VALUES (?, ?)")
+          .bind(`stream:${claims.jti}`, claims.exp * 1000).run();
+      } catch { throw new Error("bad stream session"); }
+      // 70: record the watermark trace (1-year retention, operator
+      // query only, no listening-history endpoint) + prune expired.
+      const wmNow = Date.now();
+      await db.prepare(
+        `INSERT OR IGNORE INTO bav_watermark_traces
+         (watermark_id, wallet, content_hash, sample, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(claims.watermarkId, claims.wallet, claims.contentHash,
+          claims.sample ? 1 : 0, wmNow, wmNow + 365 * 24 * 3600_000).run();
+      await db.prepare("DELETE FROM bav_watermark_traces WHERE expires_at <= ?")
+        .bind(wmNow).run().catch(() => {});
+      const sample = claims.sample === true;
+      const contentHash = String(claims.contentHash).toLowerCase();
+      const record = await readRecord(contentHash);
+      if (!record || !eq(record.contentHash, contentHash))
+        throw new Error("locked media unavailable");
+      const expectedHash = sample ? record.sampleHash : contentHash;
+      if (!expectedHash) throw new Error("locked media unavailable");
+      const { key, manifest } = await unwrapStoredKey(contentHash, record, sample);
+      try {
+        if (!eq(manifest.verifiedPlainHash ?? "", expectedHash)) {
+          const got = await decryptContainer(contentHash, sample, key, null);
+          if (!eq(got, expectedHash))
+            throw new Error("decrypted media does not match its bound hash");
+        }
+      } catch (e) { key.fill(0); throw e; }
+      const mediaType = Number(claims.mediaType ?? 0);
+      const watermarkId = claims.watermarkId;
+      let started = false;
+      const body = new ReadableStream({
+        async start(controller) {
+          try {
+            await decryptContainer(contentHash, sample, key,
+              async (plain, i) => {
+                started = true;
+                const out = i === 0 && mediaType === 2
+                  ? embedWavLsb(plain, watermarkId)
+                  : new Uint8Array(plain);
+                controller.enqueue(out);
+              });
+            controller.enqueue(watermarkTrailer(mediaType, watermarkId));
+            controller.close();
+          } catch (e) { controller.error(e); }
+          finally { key.fill(0); }
+        }
+      });
+      void started;
+      return { stream: body,
+        type: ["audio/mpeg", "video/mp4", "audio/wav"][mediaType] ??
+          "application/octet-stream",
+        headers: { "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-BAV-Watermark": "session",
+          "Content-Disposition": "inline" } };
+    },
+
+    // Issue a short-lived sponsor-gas authorization (ruling 11A).
+    // If the exact calldata is known at issue time it is hash-bound
+    // into the token; either way the check re-derives the binding
+    // from the calldata presented at spend time.
+    async sponsorGas(b) {
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      await verify(b, "sponsor-gas", contentHash);
+      await requireEntry(b);
+      await rateLimit(b.wallet, "sponsor", lim.sponsorPerHour);
+      const binding = await sponsorBinding(b.wallet, contentHash, b.ciphertextHash);
+      const claims = sponsorClaims(b.wallet, binding);
+      if (b.calldata !== undefined)
+        claims.calldataHash = checkSponsorCalldata(b, contentHash);
+      claims.to = String(registry).toLowerCase();
+      claims.valueWei = "0";
+      claims.selector = CREATE_TRACK_SELECTOR;
+      return { json: { ...claims,
+        ...makeSession("sponsor-gas", b.wallet, contentHash, claims, 600) } };
+    },
+
+    // Paymaster-side check: token must be ours, unexpired, exact-bound
+    // to the presented calldata, the manifest/record binding must
+    // STILL hold at spend time, and the token's jti is consumed
+    // atomically — one token sponsors one call, ever. Binding is
+    // fully validated before consumption so a bad presentation
+    // cannot burn someone else's token.
+    async sponsorGasCheck(b) {
+      const claims = verifySession(b.sessionToken);
+      const want = sponsorClaims(b.wallet, {
+        contentHash: String(b.contentHash ?? "").toLowerCase(),
+        ciphertextHash: String(b.ciphertextHash ?? "").toLowerCase(),
+        manifestHash: String(b.manifestHash ?? "").toLowerCase() });
+      for (const k of ["scope", "action", "chainId", "registry", "wallet",
+          "contentHash", "ciphertextHash", "manifestHash", "covers",
+          "usdcCovered", "maxGasWei"])
+        if (String(k === "scope" ? claims.scope : claims[k]) !==
+            String(k === "scope" ? "sponsor-gas" : want[k]))
+          throw new Error("gas sponsorship unavailable (binding mismatch)");
+      if (!eq(claims.to ?? "", registry) || String(claims.valueWei) !== "0" ||
+          !eq(claims.selector ?? "", CREATE_TRACK_SELECTOR))
+        throw new Error("gas sponsorship unavailable (binding mismatch)");
+      const calldataHash = checkSponsorCalldata(b, want.contentHash);
+      if (claims.calldataHash && !eq(claims.calldataHash, calldataHash))
+        throw new Error("gas sponsorship unavailable (calldata binding mismatch)");
+      const binding = await sponsorBinding(b.wallet, b.contentHash, b.ciphertextHash);
+      if (!eq(binding.manifestHash, b.manifestHash))
+        throw new Error("gas sponsorship unavailable (binding mismatch)");
+      await ensureSchema();
+      try {
+        await db.prepare("INSERT INTO nonces (nonce, expires_at) VALUES (?, ?)")
+          .bind(`sponsor:${claims.jti}`, claims.exp * 1000).run();
+      } catch {
+        throw new Error("gas sponsorship unavailable (token already consumed)");
+      }
+      return { json: { valid: true, ...want, calldataHash,
+        to: claims.to, valueWei: "0", selector: CREATE_TRACK_SELECTOR } };
     },
 
     async session(b) {
@@ -1420,15 +3044,23 @@ export function createRoutes({
       } };
     },
 
-    async media(name) {
+    async media(name, ip = "unknown") {
       const m = String(name).match(/^(0x[0-9a-fA-F]{64})(\.sample)?\.boltenc$/);
       if (!m) throw new Error("not found");
+      // 52: ciphertext stays public (content-addressed, useless
+      // without the server-held key, URI permanence/export), but
+      // egress is rate-capped per IP so one script cannot drain
+      // bandwidth; immutable cache headers absorb repeat reads.
+      await rateLimit(`ip:${String(ip).slice(0, 64)}`, "media", lim.mediaPerHour);
       const out = await streamCipher(media, legacyMedia, r2,
         mediaName(m[1].toLowerCase(), !!m[2]));
       if (!out) throw new Error("not found");
       return { stream: out.stream, bytes: out.bytes,
         type: "application/octet-stream",
         headers: { "Content-Length": String(out.bytes),
+          // 52: ciphertext is content-addressed + immutable; let
+          // caches absorb repeat egress instead of the origin.
+          "Cache-Control": "public, max-age=31536000, immutable",
           "X-Content-Type-Options": "nosniff" } };
     }
   };
@@ -1439,12 +3071,14 @@ export default {
   async fetch(request, env) {
     const cors = {
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "Content-Type, X-BAV-Wallet, X-BAV-Track-Id, X-BAV-Content-Hash, X-BAV-Index, X-BAV-Total, X-BAV-Message, X-BAV-Signature, X-BAV-Upload-Session, X-BAV-Role",
+      "Access-Control-Allow-Headers": "Content-Type, X-BAV-Wallet, X-BAV-Track-Id, X-BAV-Content-Hash, X-BAV-Index, X-BAV-Total, X-BAV-Signature, X-BAV-Typed, X-BAV-Upload-Session, X-BAV-Session-Id, X-BAV-Part-Sha256, X-BAV-Role",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS"
     };
     const end = (code, body, type = "text/plain", extraHeaders = {}) =>
       new Response(body, { status: code,
-        headers: { ...cors, "Content-Type": type, ...extraHeaders } });
+        headers: { ...cors, ...SECURITY_HEADERS,
+          "Cache-Control": "no-store",
+          "Content-Type": type, ...extraHeaders } });
     try {
       if (request.method === "OPTIONS")
         return new Response(null, { status: 204, headers: cors });
@@ -1453,28 +3087,49 @@ export default {
         bav: createChain({ rpcUrl: env.RPC_URL,
           rpcUrls: String(env.RPC_URLS ?? "").split(",").map((u) => u.trim())
             .filter(Boolean),
-          registry: env.BAV_ADDRESS }),
+          registry: env.BAV_ADDRESS,
+          registryV2: String(env.REGISTRY_V2 || "") === "1",
+          rpcQuorum: envInt(env.RPC_QUORUM, 2, 1, 5) }),
         registry: env.BAV_ADDRESS,
         db: env.DB,
         media: env.MEDIA_R2 ? r2AsKv(env.MEDIA_R2) : env.MEDIA,
         legacyMedia: env.MEDIA_R2 ? env.MEDIA : null,
         r2: env.MEDIA_R2 || null,
-        publicBaseUrl: env.PUBLIC_BASE_URL || url.origin,
+        publicBaseUrl: envHttpsUrl(env.PUBLIC_BASE_URL, url.origin),
         sessionSecret: env.SESSION_SECRET,
-        sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS || 600),
-        maxUploadBytes: Number(env.MAX_UPLOAD_BYTES || 2e9),
+        sessionTtlSeconds: envInt(env.SESSION_TTL_SECONDS, 600, 30, 3600),
+        maxUploadBytes: envInt(env.MAX_UPLOAD_BYTES, 2e9, 1, 2e9),
         serverKeyJson: env.SERVER_KEY_JSON,
-        pinataGateway: env.PINATA_GATEWAY || "https://gateway.pinata.cloud",
-        entryTrackId: env.ENTRY_TRACK_ID || 0,
+        pinataGateway: envHttpsUrl(env.PINATA_GATEWAY, "https://gateway.pinata.cloud"),
+        entryTrackId: envInt(env.ENTRY_TRACK_ID, 0, 0, Number.MAX_SAFE_INTEGER),
         entryCreatorWallet: env.ENTRY_CREATOR_WALLET || "",
-        keyReleaseIncidentPaused: String(env.KEY_RELEASE_INCIDENT_PAUSED || "") === "1"
+        entryRequired: String(env.ENTRY_REQUIRED || "") === "1",
+        registryV2: String(env.REGISTRY_V2 || "") === "1",
+        sponsorGasEnabled: String(env.SPONSOR_GAS_ENABLED || "") === "1",
+        sponsorMaxGasWei: env.SPONSOR_MAX_GAS_WEI || "0",
+        limits: {
+          ...(env.RATE_SIGNED_PER_HOUR ? { signedPerHour: envInt(env.RATE_SIGNED_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_UPLOAD_SESSION_PER_HOUR ? { uploadSessionPerHour: envInt(env.RATE_UPLOAD_SESSION_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_UPLOAD_COMMIT_PER_HOUR ? { uploadCommitPerHour: envInt(env.RATE_UPLOAD_COMMIT_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_COVER_PER_HOUR ? { coverPerHour: envInt(env.RATE_COVER_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_CHUNK_PER_HOUR ? { chunkPerHour: envInt(env.RATE_CHUNK_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_SPONSOR_PER_HOUR ? { sponsorPerHour: envInt(env.RATE_SPONSOR_PER_HOUR, 1, 1, 100000) } : {}),
+          ...(env.RATE_MEDIA_PER_HOUR ? { mediaPerHour: envInt(env.RATE_MEDIA_PER_HOUR, 1, 1, 100000) } : {})
+        }
       });
       if (request.method === "GET" && url.pathname === "/entry")
         return end(200, JSON.stringify(routes.entryConfig().json), "application/json");
-      if (request.method === "GET" && url.pathname === "/server-key")
-        return end(200, JSON.stringify(routes.serverKey().json), "application/json");
+      if (request.method === "GET" && url.pathname === "/server-key") {
+        const artist = url.searchParams.get("artist");
+        return end(200, JSON.stringify(
+          routes.serverKey(artist === null ? undefined : artist).json),
+          "application/json");
+      }
       if (request.method === "GET" && url.pathname.startsWith("/media/")) {
-        const out = await routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
+        const out = await routes.media(decodeURIComponent(url.pathname.slice("/media/".length)),
+          request.headers.get("cf-connecting-ip") ||
+          (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+          "unknown");
         return end(200, out.stream, out.type, out.headers);
       }
       if (request.method === "GET" && url.pathname.startsWith("/cover/")) {
@@ -1482,17 +3137,58 @@ export default {
         return end(200, out.raw, out.type, out.headers);
       }
       const name = url.pathname.slice(1);
-      if (request.method !== "POST" || !routes[name] ||
-          name === "media" || name === "cover" || name === "serverKey" ||
-          name === "entryConfig")
+      // 57: allowlist only — routes["toString"] / ["constructor"] are
+      // inherited Object properties, never dispatchable endpoints.
+      if (request.method !== "POST" || !POST_ROUTES.has(name))
         return end(404, "not found");
-      const isRawChunk = name === "uploadChunk" && (request.headers.get("content-type") || "").includes("application/octet-stream"); const hdr = (n) => request.headers.get(n) || ""; let rawMsg = hdr("x-bav-message"); try { rawMsg = decodeURIComponent(rawMsg); } catch {} const body = isRawChunk ? { wallet: hdr("x-bav-wallet"), trackId: hdr("x-bav-track-id"), contentHash: hdr("x-bav-content-hash"), index: hdr("x-bav-index"), total: hdr("x-bav-total"), message: rawMsg, signature: hdr("x-bav-signature"), uploadSession: hdr("x-bav-upload-session"), role: hdr("x-bav-role") } : await request.json(); const out = await routes[name](body, isRawChunk ? await request.arrayBuffer() : undefined);
+      const isRawChunk = name === "uploadChunk" && (request.headers.get("content-type") || "").includes("application/octet-stream");
+      // Body-size guards before buffering: one raw piece, or a JSON
+      // body (cover base64 + legacy direct ciphertext) — never an
+      // unbounded request.json()/arrayBuffer() in the isolate.
+      // 51: cap enforced while streaming the body in, so a missing
+      // or lying Content-Length (chunked encoding) cannot buffer an
+      // unbounded body in the isolate. JSON routes get a small cap;
+      // only upload commit (cover base64) gets the larger one.
+      const bodyCap = isRawChunk
+        ? STREAM_PIECE_PLAIN_BYTES + 16 + BOLTENC_V2_HEADER_LEN
+        : (JSON_BODY_CAPS[name] ?? DEFAULT_JSON_BODY_CAP);
+      const hdr = (n) => request.headers.get(n) || "";
+      // Raw chunk (ruling 28A): the signed descriptor is rebuilt
+      // exactly as the app signed it: { wallet, trackId, contentHash,
+      // role, index, total, sessionId, uploadSession, partSha256 }
+      // (trackId/index/total numbers — trackId from X-BAV-Track-Id,
+      // default 0; hashes as sent) — payloadHash is over that object
+      // minus signature/typed, typed.action="uploadChunk",
+      // typed.id=String(index). X-BAV-Typed carries the URI-encoded
+      // JSON typed object; X-BAV-Signature the EIP-712 signature.
+      let rawTyped = null;
+      try { rawTyped = JSON.parse(decodeURIComponent(hdr("x-bav-typed"))); }
+      catch { rawTyped = null; }
+      const rawBytes = await readCappedBody(request, bodyCap);
+      const body = isRawChunk
+        ? { wallet: hdr("x-bav-wallet"),
+            trackId: Number(hdr("x-bav-track-id") || 0),
+            contentHash: hdr("x-bav-content-hash"),
+            role: hdr("x-bav-role") || "master",
+            index: Number(hdr("x-bav-index")),
+            total: Number(hdr("x-bav-total")),
+            sessionId: hdr("x-bav-session-id"),
+            uploadSession: hdr("x-bav-upload-session"),
+            partSha256: hdr("x-bav-part-sha256"),
+            signature: hdr("x-bav-signature"), typed: rawTyped }
+        : JSON.parse(dec.decode(rawBytes));
+      const raw = isRawChunk ? rawBytes.buffer : undefined;
+      const out = await routes[name](body, raw);
       // raw octet-stream chunk dispatched above; JSON routes unchanged
       return out.json
         ? end(200, JSON.stringify(out.json), "application/json")
         : end(200, out.stream ?? out.raw, out.type, out.headers);
     } catch (e) {
-      return end(400, e.message || "error");
+      const msg = publicError(e); // 61: no internal error oracle
+      const code = e?.status === 413 ? 413
+        : msg === "not found" ? 404
+        : msg.startsWith("rate limit:") ? 429 : 400;
+      return end(code, msg);
     }
   }
 };

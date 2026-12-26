@@ -10,9 +10,12 @@ import { ethers } from "ethers";
 import * as nodeServer from "../../bav-key-server.mjs";
 import worker, {
   createRoutes, unlockChallenge, wrapTrackKey, unwrapTrackKey,
-  parseServerKeypair, sha256Hex, recoverSigner, WRAPPED_KEY_BYTES,
+  parseServerKeypair, sha256Hex, WRAPPED_KEY_BYTES,
   r2AsKv, STREAM_PIECE_PLAIN_BYTES, parseBoltencV2Header, createChain,
-  streamTotalPieces, streamPiecePlainBytes, streamPieceWireBytes
+  streamTotalPieces, streamPiecePlainBytes, streamPieceWireBytes,
+  canonicalPayloadHash, bavActionTypedData, eip712Digest,
+  recoverEip712Signer, uploadCommitManifestHash,
+  storageChargeMicroUsdc, isContentAddressedCoverUri
 } from "../worker.mjs";
 const readStream = async (stream) =>
   Buffer.from(await new Response(stream).arrayBuffer());
@@ -30,8 +33,13 @@ const rejects = async (name, fn, match) => {
 // --- in-memory D1 / R2 mocks (same surface the Worker uses) ---
 function mockDb() {
   const records = new Map(), nonces = new Set();
+  const rateEvents = new Map(), reservations = new Map();
+  const ledger = new Map(), storageEvents = [];
+  const sampleHistory = [], watermarkTraces = new Map();
+  const resKey = (h, role) => `${h}|${role}`;
   return {
-    records, nonces,
+    records, nonces, rateEvents, reservations, ledger, storageEvents,
+    sampleHistory, watermarkTraces,
     prepare(sql) {
       return {
         bind(...args) {
@@ -39,31 +47,164 @@ function mockDb() {
             async first() {
               if (sql.startsWith("SELECT * FROM records"))
                 return records.get(args[0]) ?? null;
+              if (sql.includes("SELECT content_hash FROM records")) {
+                for (const r of records.values())
+                  if ((r.key_hash === args[0] || r.sample_key_hash === args[1]) &&
+                      r.content_hash !== args[2])
+                    return { content_hash: r.content_hash };
+                return null;
+              }
+              if (sql.includes("COUNT(*) AS n FROM bav_rate_events")) {
+                let n = 0;
+                for (const e of rateEvents.values())
+                  if (e.wallet === args[0] && e.kind === args[1] &&
+                      e.created_at > args[2]) n++;
+                return { n };
+              }
+              if (sql.includes("SELECT * FROM bav_reservations"))
+                return reservations.get(resKey(args[0], args[1])) ?? null;
+              if (sql.includes("SELECT bytes_stored FROM storage_ledger"))
+                return ledger.has(args[0])
+                  ? { bytes_stored: ledger.get(args[0]).bytes_stored } : null;
+              if (sql.includes("SELECT credit_usdc FROM storage_ledger"))
+                return ledger.has(args[0])
+                  ? { credit_usdc: ledger.get(args[0]).credit_usdc } : null;
+              if (sql.includes("SUM(plain_bytes)")) {
+                let n = 0;
+                for (const r of reservations.values())
+                  if (r.wallet === args[0] && r.expires_at > args[1] &&
+                      r.content_hash !== args[2]) n += r.plain_bytes;
+                return { n };
+              }
               throw new Error("unmocked first: " + sql);
             },
             async run() {
+              const done = (changes = 1) =>
+                ({ success: true, meta: { changes } });
+              if (sql.startsWith("CREATE TABLE") || sql.startsWith("CREATE INDEX"))
+                return done(0);
               if (sql.includes("INSERT INTO nonces")) {
                 if (nonces.has(args[0])) throw new Error("UNIQUE constraint failed");
-                nonces.add(args[0]); return { success: true };
+                nonces.add(args[0]); return done();
+              }
+              if (sql.includes("INSERT INTO bav_rate_events")) {
+                rateEvents.set(args[0], { token: args[0], wallet: args[1],
+                  kind: args[2], created_at: args[3] });
+                return done();
+              }
+              if (sql.includes("DELETE FROM bav_rate_events WHERE token")) {
+                return done(rateEvents.delete(args[0]) ? 1 : 0);
+              }
+              if (sql.includes("DELETE FROM bav_rate_events WHERE created_at")) {
+                let n = 0;
+                for (const [k, e] of rateEvents)
+                  if (e.created_at <= args[0]) { rateEvents.delete(k); n++; }
+                return done(n);
+              }
+              if (sql.includes("INSERT INTO bav_reservations")) {
+                const [content_hash, role, wallet, plain_bytes, sample_hash,
+                  expires_at, updated_at, now] = args;
+                const key = resKey(content_hash, role);
+                const cur = reservations.get(key);
+                if (!cur) {
+                  reservations.set(key, { content_hash, role, wallet,
+                    plain_bytes, sample_hash, state: "reserved",
+                    commit_token: null, expires_at, updated_at });
+                  return done();
+                }
+                if (cur.expires_at <= now ||
+                    (cur.wallet === wallet && cur.state === "reserved")) {
+                  Object.assign(cur, { wallet, plain_bytes, sample_hash,
+                    state: "reserved", commit_token: null, expires_at,
+                    updated_at });
+                  return done();
+                }
+                return done(0);
+              }
+              if (sql.includes("UPDATE bav_reservations SET state = 'committing'")) {
+                const [token, expires_at, updated_at, h, role, wallet] = args;
+                const cur = reservations.get(resKey(h, role));
+                if (cur && cur.wallet === wallet && cur.state === "reserved") {
+                  Object.assign(cur, { state: "committing",
+                    commit_token: token, expires_at, updated_at });
+                  return done();
+                }
+                return done(0);
+              }
+              if (sql.includes("UPDATE bav_reservations SET state = 'reserved'")) {
+                const [expires_at, updated_at, h, role, wallet, token] = args;
+                const cur = reservations.get(resKey(h, role));
+                if (cur && cur.wallet === wallet && cur.commit_token === token) {
+                  Object.assign(cur, { state: "reserved", commit_token: null,
+                    expires_at, updated_at });
+                  return done();
+                }
+                return done(0);
+              }
+              if (sql.includes("DELETE FROM bav_reservations")) {
+                const cur = reservations.get(resKey(args[0], args[1]));
+                if (cur && cur.wallet === args[2]) {
+                  reservations.delete(resKey(args[0], args[1]));
+                  return done();
+                }
+                return done(0);
+              }
+              if (sql.includes("INSERT INTO storage_ledger")) {
+                const [wallet, delta, updated_at] = args;
+                const cur = ledger.get(wallet) ??
+                  { wallet, bytes_stored: 0, credit_usdc: 0, last_charged: 0 };
+                cur.bytes_stored = Math.max(0, cur.bytes_stored + delta);
+                cur.updated_at = updated_at;
+                ledger.set(wallet, cur);
+                return done();
+              }
+              if (sql.includes("INSERT INTO storage_events")) {
+                storageEvents.push({ wallet: args[0], kind: args[1],
+                  bytes: args[2], created_at: args[3] });
+                return done();
               }
               if (sql.includes("INSERT OR IGNORE INTO records")) {
                 const [content_hash, artist, media_uri, ciphertext_hash,
                   key_hash, wrapped_key, created_at] = args;
-                if (!records.has(content_hash)) records.set(content_hash, {
+                if (records.has(content_hash)) return done(0);
+                records.set(content_hash, {
                   content_hash, artist, media_uri, ciphertext_hash, key_hash,
                   wrapped_key, sample_uri: null, sample_hash: null,
                   sample_ciphertext_hash: null, sample_key_hash: null,
                   sample_wrapped_key: null, created_at });
-                return { success: true };
+                return done();
               }
               if (sql.includes("UPDATE records")) {
                 const [sample_uri, sample_hash, sample_ciphertext_hash,
-                  sample_key_hash, sample_wrapped_key, content_hash] = args;
-                Object.assign(records.get(content_hash), {
-                  sample_uri, sample_hash, sample_ciphertext_hash,
-                  sample_key_hash, sample_wrapped_key });
-                return { success: true };
+                  sample_key_hash, sample_wrapped_key, content_hash,
+                  notHash] = args;
+                const rec = records.get(content_hash);
+                if (!rec || (rec.sample_hash && rec.sample_hash === notHash))
+                  return done(0);
+                Object.assign(rec, { sample_uri, sample_hash,
+                  sample_ciphertext_hash, sample_key_hash, sample_wrapped_key });
+                return done();
               }
+              if (sql.includes("INSERT INTO bav_sample_history")) {
+                sampleHistory.push({ content_hash: args[0],
+                  old_sample_hash: args[1], new_sample_hash: args[2],
+                  artist: args[3], created_at: args[4] });
+                return done();
+              }
+              if (sql.includes("INSERT OR IGNORE INTO bav_watermark_traces")) {
+                if (!watermarkTraces.has(args[0]))
+                  watermarkTraces.set(args[0], { watermark_id: args[0],
+                    wallet: args[1], content_hash: args[2], sample: args[3],
+                    created_at: args[4], expires_at: args[5] });
+                return done();
+              }
+              if (sql.includes("DELETE FROM bav_watermark_traces")) {
+                let n = 0;
+                for (const [k, e] of watermarkTraces)
+                  if (e.expires_at <= args[0]) { watermarkTraces.delete(k); n++; }
+                return done(n);
+              }
+              if (sql.includes("DELETE FROM nonces")) return done(0);
               throw new Error("unmocked run: " + sql);
             }
           };
@@ -153,10 +294,21 @@ ok("unlockChallenge matches Node server",
     unwrapTrackKey(workerKp, new Uint8Array(nodeWrapped), sampleHash, false), /./);
 }
 {
-  const message = "BAV|play|42|" + Date.now() + "|abc";
-  const sig = await fan.signMessage(message);
-  ok("recoverSigner matches ethers", eq(recoverSigner(message, sig), fan.address));
-  function eq(a, b) { return a.toLowerCase() === b.toLowerCase(); }
+  // Ruling 26A cross-compat: Worker digest == Node/ethers digest,
+  // ethers signTypedData recovers in the Worker.
+  const fields = { registry, wallet: fan.address, action: "play",
+    id: "42", payloadHash: canonicalPayloadHash({ wallet: fan.address, tokenId: 42 }),
+    timestamp: Date.now(), nonce: "nonce-eip712-1" };
+  const td = bavActionTypedData(fields);
+  const sig = await fan.signTypedData(td.domain, td.types, td.message);
+  ok("EIP-712 digest matches Node server/ethers (26A)",
+    eip712Digest(fields) === nodeServer.eip712Digest(fields) &&
+    td.domain.name === "BoltedAudio" && td.domain.version === "2" &&
+    td.domain.chainId === 137 && td.domain.verifyingContract === registry &&
+    td.primaryType === "BAVAction");
+  ok("recoverEip712Signer matches ethers signTypedData (26A)",
+    recoverEip712Signer(fields, sig).toLowerCase() ===
+      fan.address.toLowerCase());
 }
 
 const chain = {
@@ -225,16 +377,45 @@ function clientEncrypt(plaintext, labelHash, role) {
   };
 }
 let nonce = 0;
+// Ruling 26A test signer: body + typed + EIP-712 signature, exactly
+// the shape the app must send. payloadHash over body minus
+// signature/typed; timestamp ms; id string.
+async function signBody(wallet, action, id, body, ts = Date.now()) {
+  const typed = { action, id: String(id),
+    payloadHash: canonicalPayloadHash(body), timestamp: ts,
+    nonce: `nonce-${String(++nonce).padStart(6, "0")}` };
+  const td = bavActionTypedData({ registry, wallet: wallet.address, ...typed });
+  return { ...body, typed,
+    signature: await wallet.signTypedData(td.domain, td.types, td.message) };
+}
 async function signed(wallet, action, id, extra = {}) {
-  const message = `BAV|${action}|${id}|${Date.now()}|nonce-${++nonce}`;
-  return { wallet: wallet.address, message,
-    signature: await wallet.signMessage(message), ...extra };
+  return signBody(wallet, action, id, { wallet: wallet.address, ...extra });
+}
+// Ruling 28A chunk signer, exactly as the app signs it:
+// signTypedRequest("uploadChunk", index, { wallet, trackId: 0,
+// contentHash, role, index, total, sessionId, uploadSession,
+// partSha256 }).
+async function signedChunk(wallet, session, contentHash, role, index, total, wire) {
+  return signBody(wallet, "uploadChunk", index, {
+    wallet: wallet.address, trackId: 0, contentHash, role, index, total,
+    sessionId: session.sessionId, uploadSession: session.sessionToken,
+    partSha256: sha256Hex(new Uint8Array(wire)) });
+}
+// Ruling 28A commit signer, exactly as the app signs it:
+// body.manifestHash = canonicalPayloadHash(body) over the whole
+// commit body BEFORE manifestHash/signature/typed are added, then
+// signTypedRequest("uploadCommit", 0, body).
+async function signedCommit(wallet, body) {
+  const withManifest = { ...body };
+  delete withManifest.manifestHash;
+  withManifest.manifestHash = canonicalPayloadHash(withManifest);
+  return signBody(wallet, "uploadCommit", 0, withManifest);
 }
 
 // Upload (master + sample), register URIs in mock chain.
 const mp = clientEncrypt(master, masterHash, "master");
 const sp = clientEncrypt(sampleClip, masterHash, "sample");
-const up = await routes.upload(await signed(artist, "upload", 0, {
+const up = await routes.upload(await signed(artist, "uploadCommit", 0, {
   trackId: 0, contentHash: masterHash,
   ciphertext: mp.ciphertext, wrappedKey: mp.wrappedKey,
   keyHash: mp.keyHash, ciphertextHash: mp.ciphertextHash,
@@ -257,7 +438,7 @@ chain.track = {
 
 // Re-upload same artist: alreadyStored, key does not rotate.
 const mp2 = clientEncrypt(master, masterHash, "master");
-const up2 = await routes.upload(await signed(artist, "upload", 0, {
+const up2 = await routes.upload(await signed(artist, "uploadCommit", 0, {
   trackId: 0, contentHash: masterHash, ciphertext: mp2.ciphertext,
   wrappedKey: mp2.wrappedKey, keyHash: mp2.keyHash,
   ciphertextHash: mp2.ciphertextHash
@@ -268,28 +449,59 @@ ok("re-upload alreadyStored, original key kept",
 
 // Plaintext + copycat refusals.
 await rejects("plaintext upload rejected", async () =>
-  routes.upload(await signed(artist, "upload", 0, {
+  routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, plaintext: "x",
     ciphertext: mp.ciphertext, wrappedKey: mp.wrappedKey,
     keyHash: mp.keyHash, ciphertextHash: mp.ciphertextHash
   })), /plaintext/);
 await rejects("copycat artist rejected", async () => {
   chain.profiles.add(stranger.address.toLowerCase());
-  return routes.upload(await signed(stranger, "upload", 0, {
+  return routes.upload(await signed(stranger, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ciphertext: mp.ciphertext,
     wrappedKey: mp.wrappedKey, keyHash: mp.keyHash,
     ciphertextHash: mp.ciphertextHash
   }));
 }, /upload rejected/);
 
-// Play: full alignment releases the original key.
+// Play (ruling 13): full alignment issues a bound stream session
+// only — the raw track key never appears in any response.
 const line = makeLine(fanSeed, registry, fan.address, 42, 7);
 const playBody = await signed(fan, "play", 42, { tokenId: 42, wots: line });
 const played = await routes.play(playBody);
-ok("play releases original track key + session",
-  Buffer.from(played.json.key, "base64").equals(mp._key) &&
-  played.json.url === up.json.mediaURI && !!played.json.sessionToken &&
-  played.json.format === "boltenc-v1");
+ok("play issues stream session, no raw key (ruling 13)",
+  played.json.key === undefined && played.json.stream === true &&
+  played.json.watermark === true && !!played.json.sessionToken &&
+  played.json.format === "boltenc-v1" &&
+  !JSON.stringify(played.json).includes(mp._key.toString("base64")));
+{
+  const streamed = await routes.stream(
+    { sessionToken: played.json.sessionToken });
+  const bytes = await readStream(streamed.stream);
+  ok("stream decrypts server-side: plaintext + watermark trailer",
+    bytes.subarray(0, master.length).equals(master) &&
+    bytes.length === master.length + 128 &&
+    bytes.includes(Buffer.from("BAVWM1:")) &&
+    streamed.headers["X-BAV-Watermark"] === "session" &&
+    streamed.headers["Cache-Control"] === "no-store");
+  const played2 = await routes.play(
+    await signed(fan, "play", 42, { tokenId: 42, wots: line }));
+  const bytes2 = await readStream((await routes.stream(
+    { sessionToken: played2.json.sessionToken })).stream);
+  ok("watermark is per-session (two plays differ, plaintext same)",
+    !bytes.equals(bytes2) &&
+    bytes2.subarray(0, master.length).equals(master));
+  ok("70 watermark traces recorded, 1-year expiry, operator-only",
+    db.watermarkTraces.size >= 2 &&
+    [...db.watermarkTraces.values()].every((e) =>
+      e.expires_at - e.created_at === 365 * 24 * 3600_000 &&
+      e.content_hash === masterHash));
+  ok("54 sample history recorded at first sample commit",
+    db.sampleHistory.length >= 1 &&
+    db.sampleHistory[0].new_sample_hash === sampleHash);
+  await rejects("stream rejects forged session", () =>
+    routes.stream({ sessionToken: played.json.sessionToken.slice(0, -2) + "xx" }),
+    /bad session/);
+}
 const sess = await routes.session({ sessionToken: played.json.sessionToken });
 ok("session verifies", sess.json.valid === true && sess.json.scope === "play");
 await rejects("replayed nonce refused", () => routes.play(playBody), /replayed/);
@@ -319,9 +531,17 @@ await rejects("unentitled sample refused", async () =>
   /sample is not unlocked for this wallet/);
 chain.heard.add(`7:${fan.address.toLowerCase()}`);
 const sampled = await routes.sample(await signed(fan, "sample", 7, { trackId: 7 }));
-ok("entitled sample releases sample key",
-  Buffer.from(sampled.json.key, "base64").equals(sp._key) &&
-  sampled.json.sampleHash === sampleHash);
+ok("entitled sample issues stream session, no raw key (ruling 13)",
+  sampled.json.key === undefined && sampled.json.stream === true &&
+  sampled.json.sampleHash === sampleHash &&
+  !JSON.stringify(sampled.json).includes(sp._key.toString("base64")));
+{
+  const bytes = await readStream((await routes.stream(
+    { sessionToken: sampled.json.sessionToken })).stream);
+  ok("sample stream decrypts server-side + watermark trailer",
+    bytes.subarray(0, sampleClip.length).equals(sampleClip) &&
+    bytes.includes(Buffer.from("BAVWM1:")));
+}
 
 // Media serving + hash-name guard.
 const media = await routes.media(`${masterHash}.boltenc`);
@@ -360,7 +580,7 @@ await rejects("media rejects non-hash name", () =>
   const png = Buffer.concat([
     Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]), Buffer.from("cover-bytes")]);
   const coverPart = { data: png.toString("base64"), type: "image/png" };
-  const upCover = await routes.upload(await signed(artist, "upload", 0, {
+  const upCover = await routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ciphertext: mp.ciphertext,
     wrappedKey: mp.wrappedKey, keyHash: mp.keyHash,
     ciphertextHash: mp.ciphertextHash, cover: coverPart
@@ -445,12 +665,13 @@ await rejects("media rejects non-hash name", () =>
     creatorIn.json.allowed === true && creatorIn.json.via === "creator");
   const gatedPlay = await gated.play(await signed(fan, "play", 42,
     { tokenId: 42, wots: line, entryWots: line }));
-  ok("gated play releases key for member", !!gatedPlay.json.key);
+  ok("gated play issues stream session for member, no key",
+    gatedPlay.json.stream === true && gatedPlay.json.key === undefined);
   await rejects("gated play without entry line refused", async () =>
     gated.play(await signed(fan, "play", 42, { tokenId: 42, wots: line })),
     /entry key required/);
   await rejects("gated upload by non-member refused", async () =>
-    gated.upload(await signed(stranger, "upload", 0, {
+    gated.upload(await signed(stranger, "uploadCommit", 0, {
       trackId: 0, contentHash: masterHash, ciphertext: mp.ciphertext,
       wrappedKey: mp.wrappedKey, keyHash: mp.keyHash,
       ciphertextHash: mp.ciphertextHash
@@ -464,8 +685,8 @@ await rejects("media rejects non-hash name", () =>
   ok("gated upload: creator bypass passes", !!creatorUp.json.imageURI);
   const openSample = await gated.sample(await signed(fan, "sample", 7,
     { trackId: 7 }));
-  ok("gated sample preview stays open (no entry line)",
-    !!openSample.json.key);
+  ok("gated sample preview stays open (no entry line), no key",
+    openSample.json.stream === true && openSample.json.key === undefined);
   assert.throws(() => createRoutes({ bav, registry, db, media: kv,
     sessionSecret: "x", serverKeyJson, entryTrackId: -1 }), /ENTRY_TRACK_ID/);
   passed++; console.log("ok - invalid ENTRY_TRACK_ID fails closed");
@@ -591,12 +812,9 @@ function mockR2() {
     !!sess.json.master.sessionToken && sess.json.piecePlainBytes === STREAM_PIECE_PLAIN_BYTES);
     // Stale-session regression: slow MetaMask approval (4 min) still opens;
     // 6 min is stale; fresh re-sign after stale succeeds (app retry path).
-    const signedAt = async (ts) => {
-      const message = `BAV|upload|0|${ts}|nonce-${++nonce}`;
-      return { wallet: artist.address, message,
-        signature: await artist.signMessage(message), trackId: 0,
-        contentHash: v2Hash, master: { plainBytes: plain.length, totalPieces } };
-    };
+    const signedAt = async (ts) => signBody(artist, "upload", 0, {
+      wallet: artist.address, trackId: 0, contentHash: v2Hash,
+      master: { plainBytes: plain.length, totalPieces } }, ts);
     const slow = await routes2.uploadSession(await signedAt(Date.now() - 240_000));
     ok("4-minute-old signature opens session (slow approval/clock skew)",
       !!slow.json.master.sessionToken);
@@ -620,7 +838,7 @@ function mockR2() {
   header.writeBigUInt64BE(BigInt(plain.length), 28);
   ok("v2 header parses", parseBoltencV2Header(new Uint8Array(header))?.plainBytes === plain.length);
   const cipherHash = crypto.createHash("sha256").update(header);
-  const parts = [], bakParts = [];
+  const parts = [], bakParts = [], wires = [];
   for (let i = 0; i < totalPieces; i++) {
     const start = i === 0 ? 0
       : (STREAM_PIECE_PLAIN_BYTES - 64) + (i - 1) * STREAM_PIECE_PLAIN_BYTES;
@@ -637,19 +855,95 @@ function mockR2() {
       cipher.getAuthTag()]);
     cipherHash.update(body);
     const wire = i === 0 ? Buffer.concat([header, body]) : body;
-    const out = await routes2.uploadChunk({
-      wallet: artist.address, contentHash: v2Hash, role: "master",
-      index: i, total: totalPieces,
-      uploadSession: sess.json.master.sessionToken
-    }, wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
+    wires.push(wire);
+    const out = await routes2.uploadChunk(
+      await signedChunk(artist, sess.json.master, v2Hash, "master",
+        i, totalPieces, wire),
+      wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
     parts.push({ partNumber: i + 1, etag: out.json.etag });
     bakParts.push({ partNumber: i + 1, etag: out.json.bakEtag });
   }
-  ok("v2 pieces accepted under session token, etags returned",
+  ok("v2 pieces accepted with fresh EIP-712 signature per chunk (28A)",
     parts.every(x => x.etag) && bakParts.every(x => x.etag));
-  await rejects("v2 piece with bad session refused", () =>
-    routes2.uploadChunk({ wallet: artist.address, contentHash: v2Hash,
+  // App-exact chunk: signTypedRequest("uploadChunk", i, descriptor)
+  // with signature+typed in X-BAV-* headers and the raw wire body,
+  // byte-for-byte the app's fetch (encryptAndUploadStreaming).
+  {
+    const i = 1, partSha256 = sha256Hex(new Uint8Array(wires[i]));
+    const signedChunk = await signBody(artist, "uploadChunk", i, {
+      wallet: artist.address, trackId: 0, contentHash: v2Hash,
+      role: "master", index: i, total: totalPieces,
+      sessionId: sess.json.master.sessionId,
+      uploadSession: sess.json.master.sessionToken, partSha256 });
+    const env2 = { RPC_URL: "https://rpc.example", BAV_ADDRESS: registry,
+      DB: db2, MEDIA: legacyKv, MEDIA_R2: r2,
+      SESSION_SECRET: "test-session-secret", SERVER_KEY_JSON: serverKeyJson,
+      PUBLIC_BASE_URL: "https://keys.example" };
+    const pre = await worker.fetch(new Request(
+      "https://keys.example/uploadChunk", { method: "OPTIONS" }), env2);
+    const cr = await worker.fetch(new Request(
+      "https://keys.example/uploadChunk", { method: "POST",
+        headers: { "Content-Type": "application/octet-stream",
+          "X-BAV-Wallet": artist.address, "X-BAV-Track-Id": "0",
+          "X-BAV-Content-Hash": v2Hash, "X-BAV-Index": String(i),
+          "X-BAV-Total": String(totalPieces), "X-BAV-Role": "master",
+          "X-BAV-Upload-Session": sess.json.master.sessionToken,
+          "X-BAV-Session-Id": sess.json.master.sessionId,
+          "X-BAV-Part-Sha256": partSha256,
+          "X-BAV-Signature": signedChunk.signature,
+          "X-BAV-Typed": encodeURIComponent(
+            JSON.stringify(signedChunk.typed)) },
+        body: new Uint8Array(wires[i]) }), env2);
+    const crJson = cr.status === 200 ? await cr.json() : null;
+    ok("app-exact uploadChunk descriptor+headers accepted via fetch (28A)",
+      signedChunk.typed.action === "uploadChunk" &&
+      signedChunk.typed.id === String(i) &&
+      (pre.headers.get("Access-Control-Allow-Headers") || "")
+        .includes("X-BAV-Track-Id") &&
+      cr.status === 200 && crJson.ok === true && crJson.index === i &&
+      crJson.etag === parts[i].etag && crJson.sha256 === partSha256);
+  }
+  // Ruling 28A: bearer session token alone stages nothing, and a
+  // signature over the wrong part hash / session is refused.
+  await rejects("chunk bearer-token-only refused (28A)", () =>
+    routes2.uploadChunk({ wallet: artist.address, trackId: 0,
+      contentHash: v2Hash, role: "master", index: 0, total: totalPieces,
+      uploadSession: sess.json.master.sessionToken,
+      sessionId: sess.json.master.sessionId,
+      partSha256: sha256Hex(new Uint8Array(wires[0])) },
+      wires[0].buffer.slice(wires[0].byteOffset,
+        wires[0].byteOffset + wires[0].length)), /bad message/);
+  await rejects("chunk signed over wrong partSha256 refused (28A)", async () =>
+    routes2.uploadChunk(await signBody(artist, "uploadChunk", 0, {
+      wallet: artist.address, trackId: 0, contentHash: v2Hash,
       role: "master", index: 0, total: totalPieces,
+      sessionId: sess.json.master.sessionId,
+      uploadSession: sess.json.master.sessionToken,
+      partSha256: "0x" + "00".repeat(32) }),
+      wires[0].buffer.slice(wires[0].byteOffset,
+        wires[0].byteOffset + wires[0].length)), /part hash mismatch/);
+  await rejects("chunk signed over wrong sessionId refused (28A)", async () =>
+    routes2.uploadChunk(await signBody(artist, "uploadChunk", 0, {
+      wallet: artist.address, trackId: 0, contentHash: v2Hash,
+      role: "master", index: 0, total: totalPieces,
+      sessionId: "not-the-session",
+      uploadSession: sess.json.master.sessionToken,
+      partSha256: sha256Hex(new Uint8Array(wires[0])) }),
+      wires[0].buffer.slice(wires[0].byteOffset,
+        wires[0].byteOffset + wires[0].length)), /part hash mismatch/);
+  await rejects("chunk signature replay refused (28A)", async () => {
+    const body = await signedChunk(artist, sess.json.master, v2Hash,
+      "master", 1, totalPieces, wires[1]);
+    await routes2.uploadChunk(body,
+      wires[1].buffer.slice(wires[1].byteOffset,
+        wires[1].byteOffset + wires[1].length));
+    return routes2.uploadChunk(body,
+      wires[1].buffer.slice(wires[1].byteOffset,
+        wires[1].byteOffset + wires[1].length));
+  }, /replayed/);
+  await rejects("v2 piece with bad session refused", () =>
+    routes2.uploadChunk({ wallet: artist.address, trackId: 0,
+      contentHash: v2Hash, role: "master", index: 0, total: totalPieces,
       uploadSession: "bad.token" }, new ArrayBuffer(10)), /bad session/);
   // Forced partial commit: a previous final call completed ONLY the
   // primary object, then the response was lost. The retry must complete
@@ -663,14 +957,32 @@ function mockR2() {
   }
   const wrapped = await wrapTrackKey(new Uint8Array(serverPublicKey),
     new Uint8Array(trackKey), v2Hash, false);
-  const fin = await routes2.upload({
+  const finBody = {
     wallet: artist.address, trackId: 0, contentHash: v2Hash,
     uploadSession: sess.json.master.sessionToken,
     chunked: { version: 2, total: totalPieces, parts, bakParts },
     wrappedKey: Buffer.from(wrapped).toString("base64"),
     keyHash: sha256Hex(new Uint8Array(trackKey)),
     ciphertextHash: "0x" + cipherHash.digest("hex")
-  });
+  };
+  await rejects("commit bearer-token-only refused (28A)", () =>
+    routes2.upload({ ...finBody,
+      manifestHash: uploadCommitManifestHash(finBody) }), /bad message/);
+  await rejects("commit signed over wrong manifestHash refused (28A)",
+    async () => routes2.upload(await signBody(artist, "uploadCommit", 0, {
+      ...finBody, manifestHash: "0x" + "00".repeat(32) })),
+    /manifest hash mismatch/);
+  ok("manifestHash = canonicalPayloadHash(whole commit body minus manifestHash/signature/typed/message) (28A)",
+    uploadCommitManifestHash({ ...finBody,
+      manifestHash: "0x" + "00".repeat(32), signature: "x",
+      typed: {}, message: "y" }) === canonicalPayloadHash(finBody) &&
+    uploadCommitManifestHash(finBody) === canonicalPayloadHash(finBody) &&
+    uploadCommitManifestHash({ wallet: artist.address, trackId: 0 }) === null);
+  await rejects("chunked v2 commit without manifestHash refused (28A)",
+    async () => routes2.upload(
+      await signBody(artist, "uploadCommit", 0, { ...finBody })),
+    /manifest hash mismatch/);
+  const fin = await routes2.upload(await signedCommit(artist, finBody));
   const objName = `${v2Hash}.boltenc`;
   ok("v2 final commits R2 object + .bak double-back + manifests",
     fin.json.mediaURI === `https://keys.example/media/${objName}` &&
@@ -706,6 +1018,30 @@ function mockR2() {
       Buffer.concat(out).equals(plain) &&
       sha256Hex(new Uint8Array(Buffer.concat(out))) === v2Hash);
   }
+  // Ruling 13 v2: play issues stream session only; /stream decrypts
+  // both pieces server-side + watermark trailer, no key anywhere.
+  {
+    const savedHash = chain.track.contentHash, savedUri = chain.track.mediaURI;
+    chain.track.contentHash = v2Hash;
+    chain.track.mediaURI = fin.json.mediaURI;
+    try {
+      const playedV2 = await routes2.play(await signed(fan, "play", 42,
+        { tokenId: 42, wots: line }));
+      const bytes = await readStream((await routes2.stream(
+        { sessionToken: playedV2.json.sessionToken })).stream);
+      ok("v2 stream: server decrypts pieces + watermark, no raw key",
+        playedV2.json.key === undefined &&
+        playedV2.json.format === "boltenc-v2" &&
+        bytes.subarray(0, plain.length).equals(plain) &&
+        bytes.length === plain.length + 128 &&
+        bytes.includes(Buffer.from("BAVWM1:")) &&
+        !JSON.stringify(playedV2.json).includes(
+          trackKey.toString("base64")));
+    } finally {
+      chain.track.contentHash = savedHash;
+      chain.track.mediaURI = savedUri;
+    }
+  }
   // Re-session same master: alreadyStored, no new multipart, key kept.
   const sess2 = await routes2.uploadSession(await signed(artist, "upload", 0, {
     trackId: 0, contentHash: v2Hash,
@@ -740,10 +1076,9 @@ function mockR2() {
   header.writeBigUInt64BE(BigInt(plain.length), 28);
   const wire0 = Buffer.concat([header,
     Buffer.alloc(STREAM_PIECE_PLAIN_BYTES - 64 + 16, 3)]);
-  const piece1 = await routes3.uploadChunk({
-    wallet: artist.address, contentHash: hash, role: "master",
-    index: 0, total: 2, uploadSession: s1.json.master.sessionToken
-  }, wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length));
+  const piece1 = await routes3.uploadChunk(
+    await signedChunk(artist, s1.json.master, hash, "master", 0, 2, wire0),
+    wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length));
   // Retry opens a new session: must reuse multipart uploads + etags.
   const s2 = await open();
   ok("resume session reuses same multipart uploads (no orphans)",
@@ -764,15 +1099,13 @@ function mockR2() {
     s3.json.master.sessionId !== s1.json.master.sessionId &&
     s2.json.master.uploadId === s1.json.master.uploadId);
   await rejects("old multipart token rejected after session replacement",
-    () => routes3.uploadChunk({ wallet: artist.address, contentHash: hash,
-      role: "master", index: 0, total: 2,
-      uploadSession: s1.json.master.sessionToken },
+    async () => routes3.uploadChunk(
+      await signedChunk(artist, s1.json.master, hash, "master", 0, 2, wire0),
       wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length)),
     /stale multipart session/);
   await rejects("resume token wrong wallet rejected",
-    () => routes3.uploadChunk({ wallet: fan.address, contentHash: hash,
-      role: "master", index: 0, total: 2,
-      uploadSession: s3.json.master.sessionToken },
+    async () => routes3.uploadChunk(
+      await signedChunk(fan, s3.json.master, hash, "master", 0, 2, wire0),
       wire0.buffer.slice(wire0.byteOffset, wire0.byteOffset + wire0.length)),
     /bad upload session/);
   // Duplicate-tab race: two tabs upload DIFFERENT pieces concurrently
@@ -794,10 +1127,10 @@ function mockR2() {
     const w0 = Buffer.concat([hdr2,
       Buffer.alloc(STREAM_PIECE_PLAIN_BYTES - 64 + 16, 3)]);
     const w1 = Buffer.alloc(streamPieceWireBytes(plain2.length, 2, 1), 4);
-    const chunk = (index, wire) => routes3.uploadChunk({
-      wallet: artist.address, contentHash: hash2, role: "master",
-      index, total: 2, uploadSession: c1.json.master.sessionToken
-    }, wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
+    const chunk = async (index, wire) => routes3.uploadChunk(
+      await signedChunk(artist, c1.json.master, hash2, "master",
+        index, 2, wire),
+      wire.buffer.slice(wire.byteOffset, wire.byteOffset + wire.length));
     const [a, b] = await Promise.all([chunk(0, w0), chunk(1, w1)]);
     ok("concurrent duplicate-tab pieces both accepted",
       !!a.json.etag && !!b.json.etag && a.json.partNumber === 1 && b.json.partNumber === 2);
@@ -813,28 +1146,78 @@ function mockR2() {
       c2.json.master.storedParts[0].bakEtag === a.json.bakEtag &&
       c2.json.master.storedParts[1].bakEtag === b.json.bakEtag);
   }
-  // RPC fallback: first endpoint down, second answers.
+  // RPC quorum: chainId proved per endpoint, calls pinned to one
+  // block, 2 agreeing endpoints required. First endpoint down,
+  // the rest answer identically.
   const profileResult = "0x" + "0".repeat(64 * 4 - 1) + "1";
+  const rpcAnswer = (resultFor) => async (url, opts) => {
+    const { method, params } = JSON.parse(opts.body);
+    if (method === "eth_chainId") return { ok: true,
+      json: async () => ({ result: "0x89" }) }; // 137
+    if (method === "eth_blockNumber") return { ok: true,
+      json: async () => ({ result: "0x1000" }) };
+    assert(params[1] === "0x1000", "eth_call pinned to one block");
+    return { ok: true, json: async () => ({ result: resultFor(url) }) };
+  };
   let rpcCalls = [];
   const chainRpc = createChain({
-    rpcUrl: "https://down.example", rpcUrls: ["https://up.example"],
+    rpcUrl: "https://down1.example", rpcUrls: ["https://up1.example"],
     registry, rpcRetryDelaysMs: [0],
-    fetchFn: async (url) => {
+    fetchFn: async (url, opts) => {
       rpcCalls.push(url);
-      if (url.includes("down")) throw new Error("fetch failed");
-      return { ok: true, json: async () => ({ result: profileResult }) };
+      if (url.includes("down1")) throw new Error("fetch failed");
+      return rpcAnswer(() => profileResult)(url, opts);
     }
   });
   const prof = await chainRpc.profiles(artist.address);
-  ok("RPC fallback answers after primary failure",
-    prof.exists === true && rpcCalls[0].includes("down") &&
-    rpcCalls.some((u) => u.includes("up")));
+  ok("RPC quorum answers after primary failure (chainId+block pinned)",
+    prof.exists === true && rpcCalls[0].includes("down1") &&
+    rpcCalls.some((u) => u.includes("up1")));
   const deadRpc = createChain({
-    rpcUrl: "https://down.example", registry, rpcRetryDelaysMs: [0],
+    rpcUrl: "https://down2.example", registry, rpcRetryDelaysMs: [0],
     fetchFn: async () => ({ ok: false, json: async () => ({}) })
   });
   await rejects("all RPCs down still fails closed",
     () => deadRpc.profiles(artist.address), /rpc failed/);
+  // Wrong-chain endpoints never vote, however they answer eth_call.
+  const wrongChain = createChain({
+    rpcUrl: "https://wrongchain.example", registry, rpcRetryDelaysMs: [0],
+    fetchFn: async (url, opts) => {
+      if (!url.includes("wrongchain")) throw new Error("down");
+      const { method } = JSON.parse(opts.body);
+      if (method === "eth_chainId")
+        return { ok: true, json: async () => ({ result: "0x1" }) };
+      return rpcAnswer(() => profileResult)(url, opts);
+    }
+  });
+  await rejects("wrong-chain RPCs fail closed (no quorum)",
+    () => wrongChain.profiles(artist.address), /rpc failed/);
+  // Disagreeing endpoints with no majority fail closed; a 2-of-3
+  // majority wins over one lying endpoint.
+  const liarResult = "0x" + "0".repeat(64 * 4);
+  const splitRpc = createChain({
+    rpcUrl: "https://split-a.example",
+    rpcUrls: ["https://split-b.example", "https://split-c.example"],
+    registry, rpcRetryDelaysMs: [0],
+    fetchFn: rpcAnswer((url) =>
+      url.includes("split-a") ? liarResult : profileResult)
+  });
+  const majority = await splitRpc.profiles(artist.address);
+  ok("RPC 2-of-3 majority outvotes one lying endpoint",
+    majority.exists === true);
+  const noMajority = createChain({
+    rpcUrl: "https://nm-a.example", rpcUrls: ["https://nm-b.example"],
+    registry, rpcRetryDelaysMs: [0], rpcQuorum: 2,
+    fetchFn: async (url, opts) => {
+      // Only the two named endpoints answer; defaults are down, and
+      // the two disagree -> no quorum.
+      if (!url.includes("nm-")) throw new Error("down");
+      return rpcAnswer((u) =>
+        u.includes("nm-a") ? liarResult : profileResult)(url, opts);
+    }
+  });
+  await rejects("RPC disagreement without quorum fails closed",
+    () => noMajority.profiles(artist.address), /rpc failed/);
 }
 
 // Fail-closed secrets.
@@ -858,13 +1241,446 @@ const r3 = await worker.fetch(new Request("https://keys.example/nope",
   { method: "POST", body: "{}" }), env);
 ok("fetch unknown route 404", r3.status === 404);
 
-// Incident lever is explicit and separate from freeze/pause/delist.
+// Ruling 10A: NO key-release incident lever; freeze never revokes paid copy.
 {
   const src = await import("node:fs").then((fs) =>
     fs.readFileSync(new URL("../worker.mjs", import.meta.url), "utf8"));
-  ok("incident key-release lever named, freeze never revokes paid copy",
-    src.includes("KEY_RELEASE_INCIDENT_PAUSED") &&
-    src.includes("pause/freeze/delist never revoke a paid copy") &&
-    !src.includes("frozen track, or ownership check"));
+  ok("no incident lever, freeze never revokes paid copy (10A)",
+    !src.includes("KEY_RELEASE_INCIDENT_PAUSED") &&
+    !src.includes("keyReleaseIncidentPaused") &&
+    src.includes("pause/freeze/delist never revoke a paid copy"));
+}
+// ---- Loophole-scan fixes: legacy kill, reservation, verify, keys,
+// rate/quota/accounting, commit race, payload-bound signatures ----
+{
+  // Legacy no-session chunk: killed, writes nothing.
+  const victimHash = "0x" + "ab".repeat(32);
+  await rejects("legacy uploadChunk without session is disabled", async () =>
+    routes.uploadChunk(await signed(stranger, "uploadChunk", 0, {
+      trackId: 0, contentHash: victimHash, index: 0, total: 1,
+      data: Buffer.alloc(1024, 9).toString("base64") })),
+    /legacy uploadChunk .* disabled/);
+  ok("legacy chunk wrote no ciphertext",
+    !kv.objs.has(`${victimHash}.boltenc#0`));
+
+  // Garbage direct upload cannot claim a contentHash.
+  const freshHash = sha256Hex(new Uint8Array(Buffer.from("fresh work")));
+  const garbage = clientEncrypt(Buffer.from("not the master"), freshHash, "master");
+  await rejects("direct garbage plaintext-hash mismatch rejected", async () =>
+    routes.upload(await signed(artist, "uploadCommit", 0, {
+      trackId: 0, contentHash: freshHash, ciphertext: garbage.ciphertext,
+      wrappedKey: garbage.wrappedKey, keyHash: garbage.keyHash,
+      ciphertextHash: garbage.ciphertextHash })),
+    /plaintext hash does not match/);
+  ok("garbage upload left no record", !db.records.has(freshHash));
+
+  // Sample key == master key, and sampleHash == contentHash, refused.
+  const sameKey = crypto.randomBytes(32);
+  const mPlain = Buffer.from("same-key master ".repeat(32));
+  const mHash2 = nodeServer.sha256Hex(mPlain);
+  const sPlain = Buffer.from("same-key sample ".repeat(8));
+  const sHash2 = nodeServer.sha256Hex(sPlain);
+  const encWith = (plain, label, role) => {
+    const cipher = nodeServer.encryptBoltenc(plain, sameKey);
+    return { ciphertext: cipher.toString("base64"),
+      wrappedKey: nodeServer.wrapTrackKey(serverPublicKey, sameKey, label,
+        role === "sample").toString("base64"),
+      keyHash: nodeServer.sha256Hex(sameKey),
+      ciphertextHash: nodeServer.sha256Hex(cipher) };
+  };
+  await rejects("sample key == master key refused", async () =>
+    routes.upload(await signed(artist, "uploadCommit", 0, {
+      trackId: 0, contentHash: mHash2, ...encWith(mPlain, mHash2, "master"),
+      sample: { sampleHash: sHash2, ...encWith(sPlain, mHash2, "sample") } })),
+    /sample key must differ from the master key/);
+  ok("same-key upload left no record", !db.records.has(mHash2));
+  const okMaster = clientEncrypt(mPlain, mHash2, "master");
+  await rejects("sampleHash == contentHash refused", async () =>
+    routes.upload(await signed(artist, "uploadCommit", 0, {
+      trackId: 0, contentHash: mHash2, ciphertext: okMaster.ciphertext,
+      wrappedKey: okMaster.wrappedKey, keyHash: okMaster.keyHash,
+      ciphertextHash: okMaster.ciphertextHash,
+      sample: { sampleHash: mHash2,
+        ...clientEncrypt(mPlain, mHash2, "sample") } })),
+    /sampleHash must differ/);
+
+  // Track-key reuse across different works refused.
+  const dbK = mockDb(), kvK = mockKv();
+  const routesK = createRoutes({ bav, registry, db: dbK, media: kvK,
+    mediaChunkBytes: 1024, publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson });
+  const workA = Buffer.from("work A ".repeat(64));
+  const workB = Buffer.from("work B ".repeat(64));
+  const hashA = nodeServer.sha256Hex(workA), hashB = nodeServer.sha256Hex(workB);
+  const sharedKey = crypto.randomBytes(32);
+  const encShared = (plain, label) => {
+    const cipher = nodeServer.encryptBoltenc(plain, sharedKey);
+    return { ciphertext: cipher.toString("base64"),
+      wrappedKey: nodeServer.wrapTrackKey(serverPublicKey, sharedKey, label,
+        false).toString("base64"),
+      keyHash: nodeServer.sha256Hex(sharedKey),
+      ciphertextHash: nodeServer.sha256Hex(cipher) };
+  };
+  const upA = await routesK.upload(await signed(artist, "uploadCommit", 0, {
+    trackId: 0, contentHash: hashA, ...encShared(workA, hashA) }));
+  ok("storage accounting: ledger + response bytes/charge",
+    upA.json.storageBytes > 0 &&
+    dbK.ledger.get(artist.address.toLowerCase()).bytes_stored ===
+      upA.json.storageBytes &&
+    upA.json.storageChargeUsdPerMonth === 0 &&
+    dbK.storageEvents.some((e) => e.kind === "master"));
+  await rejects("track key reused on another work refused", async () =>
+    routesK.upload(await signed(artist, "uploadCommit", 0, {
+      trackId: 0, contentHash: hashB, ...encShared(workB, hashB) })),
+    /already used by another track/);
+
+  // Concurrent commits for one contentHash: exactly one winner,
+  // manifest/record agree with the winner.
+  const racePlain = Buffer.from("race work ".repeat(64));
+  const raceHash = nodeServer.sha256Hex(racePlain);
+  const race1 = clientEncrypt(racePlain, raceHash, "master");
+  const race2 = clientEncrypt(racePlain, raceHash, "master");
+  const raceBody = async (part) => signed(artist, "uploadCommit", 0, {
+    trackId: 0, contentHash: raceHash, ciphertext: part.ciphertext,
+    wrappedKey: part.wrappedKey, keyHash: part.keyHash,
+    ciphertextHash: part.ciphertextHash });
+  const settled = await Promise.allSettled([
+    routesK.upload(await raceBody(race1)),
+    routesK.upload(await raceBody(race2))]);
+  const winners = settled.filter((x) => x.status === "fulfilled");
+  const raceManifest = JSON.parse(new TextDecoder().decode(
+    kvK.objs.get(`${raceHash}.boltenc#manifest`)));
+  ok("concurrent commit race: one winner, manifest == record",
+    winners.length === 1 &&
+    raceManifest.sha256 === dbK.records.get(raceHash).ciphertext_hash &&
+    winners[0].value.json.ciphertextHash === raceManifest.sha256);
+
+  // Reservation: first wallet's live session blocks another wallet
+  // from opening a session for the same contentHash.
+  const dbR = mockDb(), r2R = mockR2();
+  const routesR = createRoutes({ bav, registry, db: dbR,
+    media: r2AsKv(r2R), legacyMedia: mockKv(), r2: r2R,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    maxUploadBytes: 2_000_000_000 });
+  const squatHash = sha256Hex(new Uint8Array(Buffer.from("squat target")));
+  await routesR.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: squatHash,
+    master: { plainBytes: 12345, totalPieces: 1 } }));
+  chain.profiles.add(stranger.address.toLowerCase());
+  await rejects("contentHash reservation blocks another wallet", async () =>
+    routesR.uploadSession(await signed(stranger, "upload", 0, {
+      trackId: 0, contentHash: squatHash,
+      master: { plainBytes: 12345, totalPieces: 1 } })),
+    /reserved by another wallet/);
+
+  // Garbage v2 stream: valid header, undecryptable body. Commit
+  // must refuse, leave no record/manifest/object, and free the
+  // session state so a clean re-upload can start.
+  const gPlain = Buffer.alloc(5000, 5);
+  const gHash = sha256Hex(new Uint8Array(gPlain));
+  const gSess = await routesR.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: gHash,
+    master: { plainBytes: gPlain.length, totalPieces: 1 } }));
+  const gHeader = Buffer.alloc(64);
+  gHeader.set([0x42, 0x4f, 0x4c, 0x54, 2, 1, 0, 64], 0);
+  gHeader.writeUInt32BE(STREAM_PIECE_PLAIN_BYTES, 20);
+  gHeader.writeUInt32BE(1, 24);
+  gHeader.writeBigUInt64BE(BigInt(gPlain.length), 28);
+  const gWire = Buffer.concat([gHeader, Buffer.alloc(gPlain.length + 16, 9)]);
+  const gChunk = await routesR.uploadChunk(
+    await signedChunk(artist, gSess.json.master, gHash, "master", 0, 1, gWire),
+    gWire.buffer.slice(gWire.byteOffset, gWire.byteOffset + gWire.length));
+  const gKey = crypto.randomBytes(32);
+  const gWrapped = await wrapTrackKey(new Uint8Array(serverPublicKey),
+    new Uint8Array(gKey), gHash, false);
+  await rejects("garbage v2 ciphertext fails decrypt-verify at commit",
+    async () => routesR.upload(await signedCommit(artist, {
+      wallet: artist.address, trackId: 0, contentHash: gHash,
+      uploadSession: gSess.json.master.sessionToken,
+      chunked: { version: 2, total: 1,
+        parts: [{ partNumber: 1, etag: gChunk.json.etag }],
+        bakParts: [{ partNumber: 1, etag: gChunk.json.bakEtag }] },
+      wrappedKey: Buffer.from(gWrapped).toString("base64"),
+      keyHash: sha256Hex(new Uint8Array(gKey)),
+      ciphertextHash: sha256Hex(new Uint8Array(gWire)) })),
+    /does not decrypt/);
+  ok("garbage v2 left no record/manifest/object",
+    !dbR.records.has(gHash) && !r2R.objs.has(`${gHash}.boltenc`) &&
+    !r2R.objs.has(`${gHash}.boltenc#manifest`));
+  const gRetry = await routesR.uploadSession(await signed(artist, "upload", 0, {
+    trackId: 0, contentHash: gHash,
+    master: { plainBytes: gPlain.length, totalPieces: 1 } }));
+  ok("clean re-upload session opens after garbage rejection",
+    gRetry.json.master.alreadyStored === false && !!gRetry.json.master.sessionToken);
+
+  // Rate caps + storage quota (tight limits, fresh state).
+  const dbL = mockDb(), kvL = mockKv();
+  const routesL = createRoutes({ bav, registry, db: dbL, media: kvL,
+    mediaChunkBytes: 1024, publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    limits: { uploadSessionPerHour: 2, storageBytesPerWallet: 1000 } });
+  for (let i = 0; i < 2; i++)
+    await routesL.uploadSession(await signed(artist, "upload", 0, {
+      trackId: 0,
+      contentHash: sha256Hex(new Uint8Array(Buffer.from("rate " + i))),
+      master: { plainBytes: 100, totalPieces: 1 } }));
+  await rejects("upload-session rate cap enforced per wallet", async () =>
+    routesL.uploadSession(await signed(artist, "upload", 0, {
+      trackId: 0,
+      contentHash: sha256Hex(new Uint8Array(Buffer.from("rate 3"))),
+      master: { plainBytes: 100, totalPieces: 1 } })),
+    /rate limit/);
+  const bigPlain = Buffer.alloc(5000, 3);
+  const bigHash = nodeServer.sha256Hex(bigPlain);
+  const bigPart = clientEncrypt(bigPlain, bigHash, "master");
+  // 39B: no storage limit — commit past old quota passes (rate kept).
+  const bigUp = await routesL.upload(await signed(artist, "uploadCommit", 0, {
+    trackId: 0, contentHash: bigHash, ciphertext: bigPart.ciphertext,
+    wrappedKey: bigPart.wrappedKey, keyHash: bigPart.keyHash,
+    ciphertextHash: bigPart.ciphertextHash }));
+  ok("no storage quota, unlimited catalog (39B)", !!bigUp.json.mediaURI);
+
+  // Ruling 26A: EIP-712 only. Legacy plain BAV and BAV2 messages
+  // are rejected even when validly signed; tampered payload,
+  // wrong domain and wrong action/id all fail closed.
+  const legacyMsg = `BAV|entry|0|${Date.now()}|nonce-legacy1`;
+  await rejects("legacy BAV plain signature rejected (26A)", async () =>
+    routes.entry({ wallet: fan.address, entryWots: line,
+      message: legacyMsg,
+      signature: await fan.signMessage(legacyMsg) }), /bad message/);
+  const v2Body = { wallet: fan.address, entryWots: line };
+  const v2Message = `BAV2|137|${registry}|${fan.address}|entry|0|` +
+    `${canonicalPayloadHash(v2Body)}|${Date.now()}|nonce-v20001`;
+  await rejects("legacy BAV2 plain signature rejected (26A)", async () =>
+    routes.entry({ ...v2Body, message: v2Message,
+      signature: await fan.signMessage(v2Message) }), /bad message/);
+  const goodEntry = await signed(fan, "entry", 0, { entryWots: line });
+  await rejects("EIP-712 tampered payload refused (26A)", () =>
+    routes.entry({ ...goodEntry, entryWots: null }), /bad message/);
+  await rejects("EIP-712 wrong action refused (26A)", async () =>
+    routes.entry(await signed(fan, "play", 0, { entryWots: line })),
+    /bad message/);
+  await rejects("EIP-712 wrong registry domain refused (26A)", async () => {
+    const body = { wallet: fan.address, entryWots: line };
+    const typed = { action: "entry", id: "0",
+      payloadHash: canonicalPayloadHash(body), timestamp: Date.now(),
+      nonce: "nonce-wrongdom1" };
+    const td = bavActionTypedData({
+      registry: "0x" + "22".repeat(20), wallet: fan.address, ...typed });
+    return routes.entry({ ...body, typed,
+      signature: await fan.signTypedData(td.domain, td.types, td.message) });
+  }, /bad signature/);
+  const entered2 = await routes.entry(goodEntry);
+  ok("EIP-712 entry signature accepted (26A)",
+    entered2.json.allowed === true);
+}
+
+// ---- Rulings 27A/31A: storage payment gate, entry-required
+// fail-closed, cover URI binding, signed rate cap ----
+{
+  ok("storage charge micro-USDC math (27A)",
+    storageChargeMicroUsdc(1_000_000_000) === 0 &&
+    storageChargeMicroUsdc(1_000_000_001) === 50_000 &&
+    storageChargeMicroUsdc(100_000_000_000) === 4_950_000);
+  // Past the free GB: commit refused until credit covers a month.
+  const dbS = mockDb(), kvS = mockKv();
+  const routesS = createRoutes({ bav, registry, db: dbS, media: kvS,
+    mediaChunkBytes: 1024, publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson });
+  const sPlain = Buffer.from("paid storage work ".repeat(64));
+  const sHash = nodeServer.sha256Hex(sPlain);
+  const sPart = clientEncrypt(sPlain, sHash, "master");
+  const sBody = () => signed(artist, "uploadCommit", 0, {
+    trackId: 0, contentHash: sHash, ciphertext: sPart.ciphertext,
+    wrappedKey: sPart.wrappedKey, keyHash: sPart.keyHash,
+    ciphertextHash: sPart.ciphertextHash });
+  dbS.ledger.set(artist.address.toLowerCase(), {
+    wallet: artist.address.toLowerCase(),
+    bytes_stored: 1_000_000_000, credit_usdc: 0, last_charged: 0 });
+  // 27-revised/39B: no storage-payment gate; commit past 1GB with
+  // zero credit passes, charge math remains bookkeeping only.
+  const paid = await routesS.upload(await sBody());
+  ok("commit past free GB, zero credit, no storage gate (39B)",
+    !!paid.json.mediaURI && dbS.records.has(sHash) &&
+    paid.json.storageChargeMicroUsdcPerMonth === 50_000);
+
+  // ENTRY_REQUIRED=1 + no invite track: any anchored BAV NFT enters.
+  const required = createRoutes({ bav, registry, db, media: kv,
+    mediaChunkBytes: 1024, publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    entryTrackId: 0, entryCreatorWallet: artist.address,
+    entryRequired: true });
+  const rcfg = required.entryConfig().json;
+  ok("entry-required any-BAV-NFT config",
+    rcfg.required === true && rcfg.configured === true &&
+    rcfg.entryTrackId === null && rcfg.anyBavNft === true && rcfg.inviteOnly === true);
+  const creatorIn2 = await required.entry(await signed(artist, "entry", 0, {}));
+  ok("entry-required creator bypass", creatorIn2.json.allowed === true);
+  const fanIn = await required.entry(await signed(fan, "entry", 0, { entryWots: line }));
+  ok("entry-required any BAV NFT admitted", fanIn.json.allowed === true && fanIn.json.tokenId === 42);
+  const reqSample = await required.sample(await signed(fan, "sample", 7, { trackId: 7 }));
+  ok("entry-required sample preview stays open", reqSample.json.stream === true);
+  const rReq = await worker.fetch(new Request("https://keys.example/entry"), {
+    RPC_URL: "https://rpc.example", BAV_ADDRESS: registry,
+    DB: db, MEDIA: kv, SESSION_SECRET: "s", SERVER_KEY_JSON: serverKeyJson,
+    ENTRY_TRACK_ID: "0", ENTRY_REQUIRED: "1" });
+  const reqJson = await rReq.json();
+  ok("fetch GET /entry ENTRY_REQUIRED=1 any NFT",
+    rReq.status === 200 && reqJson.required === true && reqJson.configured === true && reqJson.anyBavNft === true);
+
+  // Ruling 31A cover URI binding at commit.
+  const png = Buffer.concat([
+    Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),
+    Buffer.from("uri-cover")]);
+  const coverName = sha256Hex(new Uint8Array(png)).slice(2) + ".png";
+  const coverPart = { data: png.toString("base64"), type: "image/png" };
+  ok("cover URI helper: own content-addressed path only (31A)",
+    isContentAddressedCoverUri(`/cover/${coverName}`, "https://keys.example") &&
+    isContentAddressedCoverUri(
+      `https://keys.example/cover/${coverName}`, "https://keys.example") &&
+    !isContentAddressedCoverUri(
+      `https://evil.example/cover/${coverName}`, "https://keys.example") &&
+    !isContentAddressedCoverUri("ipfs://bafycover", "https://keys.example") &&
+    !isContentAddressedCoverUri(
+      `https://keys.example/cover/${coverName}?x=1`, "https://keys.example"));
+  await rejects("external coverURI at commit refused (31A)", async () =>
+    routes.upload(await signed(artist, "upload", 7, {
+      trackId: 7, coverOnly: true, cover: coverPart,
+      coverURI: `https://evil.example/cover/${coverName}` })),
+    /external cover URIs are rejected/);
+  await rejects("ipfs coverURI at commit refused (31A)", async () =>
+    routes.upload(await signed(artist, "upload", 7, {
+      trackId: 7, coverOnly: true, cover: coverPart,
+      coverURI: "ipfs://bafycover" })),
+    /external cover URIs are rejected/);
+  await rejects("coverURI not matching uploaded cover refused (31A)",
+    async () => routes.upload(await signed(artist, "upload", 7, {
+      trackId: 7, coverOnly: true, cover: coverPart,
+      coverURI: "https://keys.example/cover/" + "0".repeat(64) + ".png" })),
+    /external cover URIs are rejected/);
+  const uriOk = await routes.upload(await signed(artist, "upload", 7, {
+    trackId: 7, coverOnly: true, cover: coverPart,
+    coverURI: `https://keys.example/cover/${coverName}` }));
+  ok("own content-addressed coverURI at commit accepted (31A)",
+    uriOk.json.imageURI === `https://keys.example/cover/${coverName}`);
+
+  // Signed rate cap (verify counts only proven wallets).
+  const routesRate = createRoutes({ bav, registry, db: mockDb(),
+    media: mockKv(), publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    limits: { signedPerHour: 1 } });
+  await routesRate.entry(await signed(fan, "entry", 0, {}));
+  await rejects("signed rate cap enforced per wallet (27A)", async () =>
+    routesRate.entry(await signed(fan, "entry", 0, {})), /rate limit/);
+}
+
+// Ruling 11A sponsor gas: disabled by default, config fails closed,
+// enabled only after manifest-last commit with exact hash binding.
+await rejects("sponsor gas disabled by default (11A)", async () =>
+  routes.sponsorGas(await signed(artist, "sponsor-gas", masterHash,
+    { contentHash: masterHash, ciphertextHash: mp.ciphertextHash })),
+  /not enabled/);
+assert.throws(() => createRoutes({ bav, registry, db, media: kv,
+  sessionSecret: "x", serverKeyJson, sponsorGasEnabled: true }),
+  /SPONSOR_GAS/);
+passed++; console.log("ok - sponsor enabled without cap fails closed (11A)");
+{
+  const sponsorRoutes = createRoutes({ bav, registry, db, media: kv,
+    mediaChunkBytes: 1024, publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    sponsorGasEnabled: true, sponsorMaxGasWei: "1000000000000000" });
+  const auth = await sponsorRoutes.sponsorGas(
+    await signed(artist, "sponsor-gas", masterHash,
+      { contentHash: masterHash, ciphertextHash: mp.ciphertextHash }));
+  ok("sponsor auth gas-only, hash-bound, usdcCovered 0 (11A)",
+    auth.json.covers === "gas-only" && auth.json.usdcCovered === "0" &&
+    auth.json.action === "createTrack" && auth.json.chainId === 137 &&
+    auth.json.contentHash === masterHash &&
+    auth.json.ciphertextHash === mp.ciphertextHash &&
+    /^0x[0-9a-f]{64}$/.test(auth.json.manifestHash) &&
+    auth.json.maxGasWei === "1000000000000000" && !!auth.json.sessionToken);
+  const iface = new ethers.Interface([
+    "function createTrack(uint8 mediaType, bytes32 contentHash, string description, string imageURI, string sampleURI, string mediaURI, uint256 price) returns (uint256)"]);
+  const calldata = iface.encodeFunctionData("createTrack",
+    [0, masterHash, "d", "i", "s", up.json.mediaURI, 0]);
+  const wrongCalldata = iface.encodeFunctionData("createTrack",
+    [0, "0x" + "33".repeat(32), "d", "i", "s", up.json.mediaURI, 0]);
+  await rejects("sponsor check wrong-content calldata fails closed (11A)",
+    () => sponsorRoutes.sponsorGasCheck({ wallet: artist.address,
+      contentHash: masterHash, ciphertextHash: mp.ciphertextHash,
+      manifestHash: auth.json.manifestHash,
+      sessionToken: auth.json.sessionToken, calldata: wrongCalldata,
+      to: registry, valueWei: "0" }), /calldata binding/);
+  await rejects("sponsor check without calldata fails closed (11A)",
+    () => sponsorRoutes.sponsorGasCheck({ wallet: artist.address,
+      contentHash: masterHash, ciphertextHash: mp.ciphertextHash,
+      manifestHash: auth.json.manifestHash,
+      sessionToken: auth.json.sessionToken }), /calldata binding/);
+  const chk = await sponsorRoutes.sponsorGasCheck({ wallet: artist.address,
+    contentHash: masterHash, ciphertextHash: mp.ciphertextHash,
+    manifestHash: auth.json.manifestHash, sessionToken: auth.json.sessionToken,
+    calldata, to: registry, valueWei: "0" });
+  ok("sponsor check revalidates binding + calldata at spend time (11A)",
+    chk.json.valid === true && chk.json.covers === "gas-only" &&
+    /^0x[0-9a-f]{64}$/.test(chk.json.calldataHash));
+  await rejects("sponsor token is one-time: replay consumed (11A)",
+    () => sponsorRoutes.sponsorGasCheck({ wallet: artist.address,
+      contentHash: masterHash, ciphertextHash: mp.ciphertextHash,
+      manifestHash: auth.json.manifestHash,
+      sessionToken: auth.json.sessionToken, calldata,
+      to: registry, valueWei: "0" }), /already consumed/);
+  await rejects("sponsor wrong ciphertextHash fails closed (11A)", async () =>
+    sponsorRoutes.sponsorGas(await signed(artist, "sponsor-gas", masterHash,
+      { contentHash: masterHash, ciphertextHash: "0x" + "11".repeat(32) })),
+    /hash binding/);
+  await rejects("sponsor stranger wallet fails closed (11A)", async () =>
+    sponsorRoutes.sponsorGas(await signed(stranger, "sponsor-gas", masterHash,
+      { contentHash: masterHash, ciphertextHash: mp.ciphertextHash })),
+    /hash binding/);
+  const auth2 = await sponsorRoutes.sponsorGas(
+    await signed(artist, "sponsor-gas", masterHash,
+      { contentHash: masterHash, ciphertextHash: mp.ciphertextHash, calldata }));
+  ok("sponsor issue binds exact calldata hash when presented (11A)",
+    /^0x[0-9a-f]{64}$/.test(auth2.json.calldataHash));
+  await rejects("sponsor check tampered manifestHash fails closed (11A)",
+    () => sponsorRoutes.sponsorGasCheck({ wallet: artist.address,
+      contentHash: masterHash, ciphertextHash: mp.ciphertextHash,
+      manifestHash: "0x" + "22".repeat(32),
+      sessionToken: auth2.json.sessionToken, calldata,
+      to: registry, valueWei: "0" }), /binding mismatch/);
+  // Ruling 25A: exact-calldata binding + one-time consumption.
+  // Same selector/contentHash but different calldata bytes than
+  // the hash bound at issue: refused, and the token is NOT burned
+  // by the bad presentation — the exact call still spends it once.
+  const otherCalldata = iface.encodeFunctionData("createTrack",
+    [0, masterHash, "different", "i", "s", up.json.mediaURI, 0]);
+  const check2 = (over = {}) => sponsorRoutes.sponsorGasCheck({
+    wallet: artist.address, contentHash: masterHash,
+    ciphertextHash: mp.ciphertextHash,
+    manifestHash: auth2.json.manifestHash,
+    sessionToken: auth2.json.sessionToken, calldata,
+    to: registry, valueWei: "0", ...over });
+  await rejects("sponsor check wrong exact calldata refused (25A)",
+    () => check2({ calldata: otherCalldata }), /calldata binding/);
+  await rejects("sponsor check wrong target refused (25A)",
+    () => check2({ to: stranger.address }), /calldata binding/);
+  await rejects("sponsor check nonzero value refused (25A)",
+    () => check2({ valueWei: "1" }), /calldata binding/);
+  const chk2 = await check2();
+  ok("sponsor exact calldata spends token after bad presentations (25A)",
+    chk2.json.valid === true &&
+    chk2.json.calldataHash === auth2.json.calldataHash);
+  await rejects("sponsor exact-calldata token replay refused (25A)",
+    () => check2(), /already consumed/);
+  // Manifest-last: remove manifest -> no authorization (fail closed).
+  const manifestBytes = kv.objs.get(`${masterHash}.boltenc#manifest`);
+  kv.objs.delete(`${masterHash}.boltenc#manifest`);
+  kv.objs.delete(`${masterHash}.boltenc.bak#manifest`);
+  await rejects("sponsor before manifest commit fails closed (11A)", async () =>
+    sponsorRoutes.sponsorGas(await signed(artist, "sponsor-gas", masterHash,
+      { contentHash: masterHash, ciphertextHash: mp.ciphertextHash })),
+    /manifest not committed/);
+  kv.objs.set(`${masterHash}.boltenc#manifest`, manifestBytes);
 }
 console.log(`\n${passed} passed`);

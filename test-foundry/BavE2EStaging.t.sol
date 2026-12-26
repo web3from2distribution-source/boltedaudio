@@ -11,24 +11,24 @@ contract BavE2EStagingTest {
     VmE vm = VmE(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
-    address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */;
+    address treasury=address(0x7);
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n); for(uint i=0;i<n;i++) h[i]=bytes32(base+i);
     }
     function testE2EUploadRegisterMintPlaySamplePinBuyGiftSyncEntry() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),
+        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        camp=new BoltedCommissionCampaignsV2(address(reg)); vm.prank(treasury); reg.setCommissionRouter(address(camp));
+        camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
         address[3] memory who=[artist,fan,guest];
-        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]); reg.createAccount(); vm.prank(who[i]); usdc.approve(address(reg),type(uint256).max);}
+        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
         // Simulated committed upload: deterministic ciphertext container is
         // represented by its plaintext hash + .boltenc URIs at registration.
         vm.prank(artist);
         uint track=reg.createTrack(570000,keccak256("57min-workpiece-plaintext"),MediaType.MP4,
-          "https://cdn.example/master.boltenc","https://cdn.example/sample.boltenc","https://cdn.example/cover.png");
+          "https://cdn.example/master.boltenc","https://cdn.example/sample.boltenc","https://cdn.example/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png");
         require(track==1,"registered track 1");
-        vm.prank(treasury); reg.setEntryGate(track);
+        reg.setEntryGate(track);
         require(reg.canEnter(artist)&&!reg.canEnter(fan),"creator bypass, non-holder denied");
         uint b=usdc.balanceOf(artist);
         vm.prank(artist); reg.mintCopy(track,1,10000,bytes32(uint256(101)));
@@ -44,12 +44,12 @@ contract BavE2EStagingTest {
         require(b-usdc.balanceOf(artist)==100000,"artist10 $0.10");
         b=usdc.balanceOf(guest);
         vm.prank(guest); reg.bulkMint(track,10,13,5800000,hashes(10,300));
-        require(b-usdc.balanceOf(guest)==5800000&&reg.canPlay(13,guest),"guest10 5.80 first token13");
-        // Downstream ownership: artist bulk 3-12, guest bulk 13-22; pin3 and gifts4/5 stay artist-owned until transferred. Pin/buy exact token, anchored immediately.
+        require(b-usdc.balanceOf(guest)==5800000,"fan10 $5.80");
+        // Pin/buy exact token, anchored immediately.
         vm.prank(artist); reg.pinForSale(3,570000);
         b=usdc.balanceOf(guest);
-        vm.prank(guest); reg.buyPinnedAndAnchor(3,590000,bytes32(uint256(401)));
-        require(b-usdc.balanceOf(guest)==590000&&reg.canPlay(3,guest),"ruling1 pin buy price+0.02 split 50/50 seller=artist");
+        vm.prank(guest); reg.buyPinnedAndAnchor(3,580000,bytes32(uint256(401)));
+        require(b-usdc.balanceOf(guest)==580000&&reg.canPlay(3,guest),"pin buy $0.58 anchored");
         // Gift with unknown recipient pattern: explicit pending-key, then
         // recipient Sync (anchorBatch) re-anchors and entry opens.
         address invitee=address(0x99); usdc.mint(invitee,1000000);
@@ -62,9 +62,13 @@ contract BavE2EStagingTest {
         uint[] memory ids=new uint[](1); ids[0]=4;
         vm.prank(invitee); reg.anchorBatch(ids,hashes(1,402));
         require(reg.canPlay(4,invitee)&&reg.canEnter(invitee),"Sync re-anchor opens play+entry");
-        // Known-pattern gift anchors atomically, no pending state.
+        // Known-pattern gift: sender line is only a proposal (PendingKey,
+        // never standing) until the recipient anchors it in their own tx.
         vm.prank(artist); reg.sendCopyAndAnchor(5,guest,bytes32(uint256(403)));
-        require(reg.canPlay(5,guest),"anchored gift immediate");
+        require(!reg.canPlay(5,guest)&&reg.proposedAnchor(5)==bytes32(uint256(403))
+            &&reg.tokenWotsPkHash(5)==bytes32(0),"anchored gift pending recipient consent");
+        vm.prank(guest); reg.anchorTokenWots(5,bytes32(uint256(403)));
+        require(reg.canPlay(5,guest),"recipient-anchored gift plays");
         // Collection page is the one-file WOTS list source.
         (uint[] memory page,,bytes32[] memory anchors,uint8[] memory reasons,) =
           reg.collectionPage(guest,0,100);

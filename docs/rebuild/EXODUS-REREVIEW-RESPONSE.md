@@ -31,10 +31,9 @@ same rule: pause/freeze/delist stop **new** commerce only; owned+anchored
 copies keep playing — "locked to your buyers" is the label in app and
 How To. Takedown/fraud/stolen-content therefore has no playback-revocation
 remedy by design; that is the promise, owned explicitly here pending
-Mr. Redd's legal wording. Emergency lever is separate and named:
-`KEY_RELEASE_INCIDENT_PAUSED=1` on the Worker stops all key release for
-a security incident without revoking ownership; clearing it restores
-release. It is not tied to track freeze.
+Mr. Redd's legal wording. SUPERSEDED by ruling 10A (Mr. Redd, 2026-12-25): the emergency
+key-release lever is removed entirely — owned playback is never
+revoked and no switch pauses key release for owned copies.
 
 ## Item 2: storage vesting economics stated
 

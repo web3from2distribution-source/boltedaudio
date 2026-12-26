@@ -22,11 +22,12 @@
 // registers the URIs this server returns via createTrack / updateTrackURIs.
 // This server never sends a chain transaction.
 //
-// KEY CUSTODY, stated honestly: the wrapped key can be unwrapped only with
-// this server's private key, and the server unwraps it only inside /play
-// or /sample after the full alignment gate, to release it session-bound to
-// the aligned owner. In normal operation the server never sees plaintext
-// and never decrypts a master. But whoever holds the server private key
+// KEY CUSTODY, stated honestly (ruling 13 D+watermark): the wrapped key
+// can be unwrapped only with this server's private key, and the server
+// unwraps it only internally, after the full alignment gate, to decrypt
+// and watermark a per-session stream (POST /stream). The raw track key
+// NEVER leaves this server — /play and /sample issue bound stream
+// sessions only. Whoever holds the server private key
 // (operator, or an attacker who steals it) plus the public ciphertext
 // could unwrap a track key and decrypt that master. That is the remaining
 // trust: protect SERVER_KEY_JSON / DATA like money, back them up (losing
@@ -34,10 +35,14 @@
 // later hardening; see docs/encryption-format.md.
 //
 // UPLOAD FLOW (artist, authenticated by fresh wallet signature):
-//   0. GET /server-key -> { algorithm, publicKey (base64: ML-KEM-768 pk ||
-//      X25519 pk), fingerprint }. The app encrypts locally, self-tests the
-//      container, and hybrid-wraps the track key automatically, bound to
-//      label "BAV-KEY-WRAP-v2|<contentHash>|master" (sample: "|sample").
+//   0. GET /server-key?artist=0x.. -> { algorithm, publicKey (base64:
+//      ML-KEM-768 pk || X25519 pk), fingerprint, keyId, artist,
+//      wrapLabelVersion:3 } — ruling 18A per-artist envelope key. The
+//      app encrypts locally, self-tests the container, and hybrid-wraps
+//      the track key automatically, bound to label
+//      "BAV-KEY-WRAP-v3|<keyId>|<artist>|<contentHash>|master"
+//      (sample: "|sample"). Without ?artist= the active master key is
+//      returned, labelled wrapLabelVersion:2 (legacy back-compat).
 //   A. Preferred, before registration: create a free on-chain profile, then
 //      POST /upload {trackId: 0, contentHash, ciphertext, wrappedKey,
 //      keyHash, ciphertextHash, sample?: {...same shape, sampleHash}}.
@@ -58,8 +63,8 @@
 //   rejected.
 //
 // TWO-KEY ALIGNMENT (Mr. Redd's rule): the .bolt WOTS key file and the owned
-// NFT must both align or the player does not start — enforced HERE, at key
-// release, not only in the app. POST /play requires ALL of:
+// NFT must both align or the player does not start — enforced HERE, at
+// stream issue, not only in the app. POST /play requires ALL of:
 //   1. a fresh, single-use wallet (ECDSA) signature;
 //   2. the token's WOTS signature line from the owner's .bolt key file,
 //      verifying against that NFT's own pattern anchored on-chain
@@ -82,12 +87,25 @@
 // artist), cross-checked with getSamplePlayback().unlocked. No event
 // scanning. Samples are client-encrypted exactly like masters, with their
 // own key; a sampleURI the artist registered elsewhere is returned as-is
-// with key: null (public preview, artist's choice).
+// (public preview, artist's choice).
 //
-// Key release is session-bound: /play and /sample return a short-lived
-// HMAC session token (default 10 min) alongside the key. The app must hold
-// the key in memory only and clear it on lock/logout/track change/expiry;
-// re-play after expiry re-runs the full alignment gate.
+// Wallet auth (ruling 26A, parity with the Worker): EIP-712 typed
+// signatures ONLY — domain {name:"BoltedAudio",version:"2",
+// chainId:137,verifyingContract:registry}, primaryType BAVAction
+// {wallet,action,id,payloadHash,timestamp,nonce}. Body carries
+// signature + typed {action,id,payloadHash,timestamp,nonce} where
+// payloadHash = canonicalPayloadHash(body minus signature/typed)
+// and timestamp is milliseconds since epoch. Upload actions/ids
+// exactly as the app signs them: cover-only upload =
+// upload/<trackId>, every other /upload commit = uploadCommit/0
+// (play/<tokenId>, sample/<trackId> unchanged). Legacy plain
+// "BAV|..."/"BAV2|..." messages are rejected, no fallback.
+//
+// Playback is session-bound: /play and /sample return a short-lived
+// HMAC stream-session token (default 10 min) bound to wallet, token/
+// track, contentHash and a per-session watermark id; POST /stream
+// decrypts + watermarks server-side. Re-play after expiry re-runs the
+// full alignment gate.
 
 import http from "node:http";
 import fs from "node:fs";
@@ -169,22 +187,66 @@ export function isBoltencContainer(buf) {
 // the wrapped key to one contentHash and role: no replay across tracks
 // or master/sample. Wrapping is automatic in the app at upload — the
 // artist takes no extra step, and fans never see it at all.
+//
+// Ruling 18A per-artist envelope rotation (identical bytes to the
+// Worker): SERVER_KEY_JSON is either a legacy v2 single master key or
+// a v3 keyring { version:3, algorithm, activeKeyId,
+// keys:{ <keyId>: <v2 key object> } }. Each artist gets a
+// deterministic envelope keypair derived from one master secret +
+// keyId + artist (HKDF-SHA256, deriveArtistKeypair); v3 wraps use
+// byte 0x03 and label
+// "BAV-KEY-WRAP-v3|<keyId>|<artist>|<contentHash>|master|sample".
+// Rotation = add a master, move activeKeyId, keep the old master in
+// the ring: unwrapTrackKeyAny tries v3 for the record artist across
+// every keyId, then the legacy v2 master label, so old wraps still
+// open; rewrapTrackKey migrates a stored wrap to the active keyId.
+// Honestly: a master holder can re-derive that generation's artist
+// keys — per-artist derivation bounds a leaked derived key to one
+// artist. A legacy secret migrated into a ring must keep keyId
+// "legacy-v2" to preserve artist keys derived before migration.
 export const WRAP_ALGORITHM = "ML-KEM-768+X25519-HKDF-SHA256-AES-256-GCM";
 export const SERVER_PUBLIC_KEY_BYTES = 1184 + 32;
 export const WRAPPED_KEY_BYTES = 1 + 1088 + 32 + 12 + 32 + 16;
 
+export const LEGACY_KEY_ID = "legacy-v2";
+export const MAX_KEYRING_KEYS = 32;
 export const keyWrapLabel = (contentHash, sample) =>
   Buffer.from(`BAV-KEY-WRAP-v2|${String(contentHash).toLowerCase()}|${sample ? "sample" : "master"}`, "utf8");
+
+export function normalizeArtist(artist) {
+  const a = String(artist ?? "").trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(a))
+    throw new Error("bad artist address (fail-closed)");
+  return a;
+}
+function validateKeyId(keyId) {
+  const id = String(keyId ?? "");
+  // No "|" or whitespace: the keyId is embedded in the v3 wrap label.
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id))
+    throw new Error("bad server keyId (fail-closed)");
+  return id;
+}
+function normalizeContentHash(contentHash) {
+  const h = String(contentHash ?? "").trim().toLowerCase();
+  if (!/^0x[0-9a-f]{64}$/.test(h))
+    throw new Error("bad contentHash (fail-closed)");
+  return h;
+}
+export const keyWrapLabelV3 = (keyId, artist, contentHash, sample) =>
+  Buffer.from(`BAV-KEY-WRAP-v3|${validateKeyId(keyId)}|${normalizeArtist(artist)}|` +
+    `${normalizeContentHash(contentHash)}|${sample ? "sample" : "master"}`, "utf8");
 
 const isAllZero = (b) => b.every((x) => x === 0);
 
 function deriveKek(mlkemSS, x25519SS, serverPublicKey, label) {
   if (isAllZero(x25519SS)) throw new Error("bad wrap"); // RFC 7748 contributory check
-  return Buffer.from(crypto.hkdfSync(
+  const kek = Buffer.from(crypto.hkdfSync(
     "sha256",
     Buffer.concat([Buffer.from(mlkemSS), Buffer.from(x25519SS)]),
     crypto.createHash("sha256").update(serverPublicKey).digest(),
     label, 32));
+  mlkemSS.fill(0); x25519SS.fill(0);
+  return kek;
 }
 
 // Server keypair: { mlkemSecretKey, x25519SecretKey, publicKey } (Buffers).
@@ -209,7 +271,9 @@ export function serializeServerKeypair(kp) {
 }
 
 export function parseServerKeypair(json) {
-  const o = typeof json === "string" ? JSON.parse(json) : json;
+  let o;
+  try { o = typeof json === "string" ? JSON.parse(json) : json; }
+  catch { throw new Error("server key is not valid JSON (fail-closed)"); }
   if (!o || o.version !== 2 || o.algorithm !== WRAP_ALGORITHM)
     throw new Error("server key is not a v2 ML-KEM-768+X25519 key (pre-deploy: delete the old RSA key and restart to generate one)");
   const mlkemSecretKey = Buffer.from(String(o.mlkemSecretKey ?? ""), "base64");
@@ -222,29 +286,131 @@ export function parseServerKeypair(json) {
   return { mlkemSecretKey, x25519SecretKey, publicKey };
 }
 
+// Parse SERVER_KEY_JSON: legacy v2 single key OR v3 keyring (above).
+// Returns { version:3, algorithm, activeKeyId, keys:{keyId:keypair},
+// legacy } either way; anything malformed fails closed.
+export function parseServerKeyring(json) {
+  let o;
+  try { o = typeof json === "string" ? JSON.parse(json) : json; }
+  catch { throw new Error("SERVER_KEY_JSON is not valid JSON (fail-closed)"); }
+  if (o && o.version === 2) {
+    const keys = Object.create(null);
+    keys[LEGACY_KEY_ID] = parseServerKeypair(o);
+    return { version: 3, algorithm: WRAP_ALGORITHM,
+      activeKeyId: LEGACY_KEY_ID, keys, legacy: true };
+  }
+  if (!o || o.version !== 3 || o.algorithm !== WRAP_ALGORITHM ||
+      !o.keys || typeof o.keys !== "object" || Array.isArray(o.keys))
+    throw new Error("server keyring is not a v3 ML-KEM-768+X25519 keyring (fail-closed)");
+  const activeKeyId = validateKeyId(o.activeKeyId);
+  const entries = Object.entries(o.keys);
+  if (entries.length < 1 || entries.length > MAX_KEYRING_KEYS)
+    throw new Error("server keyring must hold 1..32 keys (fail-closed)");
+  const keys = Object.create(null);
+  for (const [keyId, value] of entries) {
+    validateKeyId(keyId);
+    try { keys[keyId] = parseServerKeypair(value); }
+    catch (e) { throw new Error(`server keyring key "${keyId}": ${e.message} (fail-closed)`); }
+  }
+  if (!keys[activeKeyId])
+    throw new Error("server keyring activeKeyId is not in keys (fail-closed)");
+  return { version: 3, algorithm: WRAP_ALGORITHM, activeKeyId, keys, legacy: false };
+}
+
+function checkKeypair(kp) {
+  if (!kp || kp.mlkemSecretKey?.length !== 2400 || kp.x25519SecretKey?.length !== 32)
+    throw new Error("server key material has wrong length (fail-closed)");
+  const mlkemSecretKey = Buffer.from(kp.mlkemSecretKey);
+  const x25519SecretKey = Buffer.from(kp.x25519SecretKey);
+  const publicKey = kp.publicKey?.length === SERVER_PUBLIC_KEY_BYTES
+    ? Buffer.from(kp.publicKey)
+    : Buffer.concat([Buffer.from(ml_kem768.getPublicKey(mlkemSecretKey)),
+        Buffer.from(x25519.getPublicKey(x25519SecretKey))]);
+  return { mlkemSecretKey, x25519SecretKey, publicKey };
+}
+
+// Accept a parsed keyring, raw v2/v3 JSON/object, or one master
+// keypair; always return the validated parsed-keyring shape.
+function normalizeKeyring(input) {
+  if (typeof input === "string" || input?.version === 2) return parseServerKeyring(input);
+  if (input?.mlkemSecretKey) {
+    const keys = Object.create(null);
+    keys[LEGACY_KEY_ID] = checkKeypair(input);
+    return { version: 3, algorithm: WRAP_ALGORITHM,
+      activeKeyId: LEGACY_KEY_ID, keys, legacy: true };
+  }
+  if (input?.keys && typeof input.keys === "object" && !Array.isArray(input.keys)) {
+    if ((input.version !== undefined && input.version !== 3) ||
+        (input.algorithm !== undefined && input.algorithm !== WRAP_ALGORITHM))
+      throw new Error("bad server keyring (fail-closed)");
+    const activeKeyId = validateKeyId(input.activeKeyId);
+    const entries = Object.entries(input.keys);
+    if (entries.length < 1 || entries.length > MAX_KEYRING_KEYS)
+      throw new Error("server keyring must hold 1..32 keys (fail-closed)");
+    const keys = Object.create(null);
+    for (const [keyId, value] of entries) {
+      validateKeyId(keyId);
+      keys[keyId] = value?.version === 2 ? parseServerKeypair(value) : checkKeypair(value);
+    }
+    if (!keys[activeKeyId])
+      throw new Error("server keyring activeKeyId is not in keys (fail-closed)");
+    return { version: 3, algorithm: WRAP_ALGORITHM, activeKeyId, keys,
+      legacy: !!input.legacy };
+  }
+  throw new Error("bad server keyring (fail-closed)");
+}
+
+// Deterministic per-artist envelope keypair for one key generation:
+// HKDF-SHA256(ikm = master mlkemSecret||x25519Secret,
+//   salt = SHA-256("BAV-ARTIST-ENVELOPE-v3|<keyId>|<artist>"),
+//   info = domain string) -> 64B ML-KEM seed / 32B X25519 secret.
+// Distinct per artist and per keyId; identical in the Worker.
+export function deriveArtistKeypair(keyring, artist, keyId) {
+  const ring = normalizeKeyring(keyring);
+  const id = validateKeyId(keyId ?? ring.activeKeyId);
+  const master = ring.keys[id];
+  if (!master) throw new Error(`unknown server keyId "${id}" (fail-closed)`);
+  const a = normalizeArtist(artist);
+  const ikm = Buffer.concat([master.mlkemSecretKey, master.x25519SecretKey]);
+  const salt = crypto.createHash("sha256")
+    .update(`BAV-ARTIST-ENVELOPE-v3|${id}|${a}`, "utf8").digest();
+  const seed = Buffer.from(crypto.hkdfSync("sha256", ikm, salt,
+    "BAV-ARTIST-ENVELOPE-v3|ml-kem-768-seed", 64));
+  const x25519SecretKey = Buffer.from(crypto.hkdfSync("sha256", ikm, salt,
+    "BAV-ARTIST-ENVELOPE-v3|x25519-secret", 32));
+  let mlkem;
+  try { mlkem = ml_kem768.keygen(seed); }
+  finally { seed.fill(0); ikm.fill(0); }
+  const publicKey = Buffer.concat([Buffer.from(mlkem.publicKey),
+    Buffer.from(x25519.getPublicKey(x25519SecretKey))]);
+  return { keyId: id, artist: a,
+    mlkemSecretKey: Buffer.from(mlkem.secretKey), x25519SecretKey,
+    publicKey, fingerprint: sha256Hex(publicKey) };
+}
+
 // Wrap a 32-byte track key to the server hybrid public key. This is the
 // reference implementation the app mirrors in-browser (same bytes out).
-export function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+function wrapWithLabel(serverPublicKey, trackKey, label, versionByte) {
   const pub = Buffer.from(serverPublicKey);
   if (pub.length !== SERVER_PUBLIC_KEY_BYTES) throw new Error("bad server public key");
+  if (trackKey.length !== 32) throw new Error("bad track key");
   const { cipherText, sharedSecret } = ml_kem768.encapsulate(pub.subarray(0, 1184));
   const ephSecret = x25519.utils.randomSecretKey();
   const ephPublic = x25519.getPublicKey(ephSecret);
   const xSS = x25519.getSharedSecret(ephSecret, pub.subarray(1184));
-  const label = keyWrapLabel(contentHash, sample);
+  ephSecret.fill(0);
   const kek = deriveKek(sharedSecret, xSS, pub, label);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv);
   cipher.setAAD(Buffer.concat([label, Buffer.from(cipherText), Buffer.from(ephPublic)]));
   const body = Buffer.concat([cipher.update(trackKey), cipher.final()]);
   kek.fill(0);
-  return Buffer.concat([Buffer.from([2]), Buffer.from(cipherText),
+  return Buffer.concat([Buffer.from([versionByte]), Buffer.from(cipherText),
     Buffer.from(ephPublic), iv, body, cipher.getAuthTag()]);
 }
 
-export function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+function unwrapWithLabel(serverKeypair, wrapped, label) {
   const w = Buffer.from(wrapped);
-  if (w.length !== WRAPPED_KEY_BYTES || w[0] !== 2) throw new Error("bad wrap");
   const mlkemCt = w.subarray(1, 1 + 1088);
   const ephPublic = w.subarray(1 + 1088, 1 + 1088 + 32);
   const iv = w.subarray(1 + 1088 + 32, 1 + 1088 + 32 + 12);
@@ -252,14 +418,74 @@ export function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
   const tag = w.subarray(w.length - 16);
   const mlkemSS = ml_kem768.decapsulate(mlkemCt, serverKeypair.mlkemSecretKey);
   const xSS = x25519.getSharedSecret(serverKeypair.x25519SecretKey, ephPublic);
-  const label = keyWrapLabel(contentHash, sample);
   const kek = deriveKek(mlkemSS, xSS, serverKeypair.publicKey, label);
   const decipher = crypto.createDecipheriv("aes-256-gcm", kek, iv);
   decipher.setAAD(Buffer.concat([label, mlkemCt, ephPublic]));
   decipher.setAuthTag(tag);
-  const key = Buffer.concat([decipher.update(body), decipher.final()]);
-  kek.fill(0);
-  return key;
+  try {
+    return Buffer.concat([decipher.update(body), decipher.final()]);
+  } finally { kek.fill(0); }
+}
+
+export function wrapTrackKey(serverPublicKey, trackKey, contentHash, sample) {
+  return wrapWithLabel(serverPublicKey, trackKey,
+    keyWrapLabel(contentHash, sample), 2);
+}
+
+// V3 wrap: to the per-artist public key from GET /server-key?artist=,
+// label BAV-KEY-WRAP-v3|<keyId>|<artist>|<contentHash>|<role>, byte 3.
+export function wrapTrackKeyV3(serverPublicKey, trackKey, keyId, artist, contentHash, sample) {
+  return wrapWithLabel(serverPublicKey, trackKey,
+    keyWrapLabelV3(keyId, artist, contentHash, sample), 3);
+}
+
+export function unwrapTrackKey(serverKeypair, wrapped, contentHash, sample) {
+  const w = Buffer.from(wrapped);
+  if (w.length !== WRAPPED_KEY_BYTES || w[0] !== 2) throw new Error("bad wrap");
+  return unwrapWithLabel(serverKeypair, w, keyWrapLabel(contentHash, sample));
+}
+
+// Rotation-aware unwrap: v3 for this artist across every keyId in the
+// ring (active first), then legacy v2 master label across every
+// master. One generic refusal — no oracle for which generation failed.
+export function unwrapTrackKeyAny(keyring, wrapped, artist, contentHash, sample) {
+  const ring = normalizeKeyring(keyring);
+  const a = normalizeArtist(artist);
+  const h = normalizeContentHash(contentHash);
+  const w = Buffer.from(wrapped ?? []);
+  if (w.length !== WRAPPED_KEY_BYTES || (w[0] !== 2 && w[0] !== 3))
+    throw new Error("bad wrap");
+  const ids = [ring.activeKeyId,
+    ...Object.keys(ring.keys).filter((id) => id !== ring.activeKeyId)];
+  for (const id of ids) {
+    const kp = deriveArtistKeypair(ring, a, id);
+    try {
+      return unwrapWithLabel(kp, w, keyWrapLabelV3(id, a, h, sample));
+    } catch { /* try next generation */ }
+    finally { kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0); }
+  }
+  for (const id of ids) {
+    try {
+      return unwrapWithLabel(ring.keys[id], w, keyWrapLabel(h, sample));
+    } catch { /* try next master */ }
+  }
+  throw new Error("bad wrap");
+}
+
+// Rotation migration: unwrap under whatever generation/label holds
+// the wrap today, re-wrap v3 under the active keyId for this artist.
+// Operator-side helper only — never an unauthenticated route.
+export function rewrapTrackKey(keyring, wrapped, artist, contentHash, sample) {
+  const ring = normalizeKeyring(keyring);
+  const a = normalizeArtist(artist);
+  const key = unwrapTrackKeyAny(ring, wrapped, a, contentHash, sample);
+  const kp = deriveArtistKeypair(ring, a, ring.activeKeyId);
+  try {
+    return wrapTrackKeyV3(kp.publicKey, key, ring.activeKeyId, a,
+      contentHash, sample);
+  } finally {
+    key.fill(0); kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0);
+  }
 }
 
 // ---- WOTS verification (w=16, Keccak-256; mirrors test/wots.test.js) ----
@@ -318,6 +544,74 @@ export function verifyWotsLine({ registry, wallet, tokenId, trackId, anchoredPkH
   if (!recovered || !eq(recovered, anchoredPkHash)) fail();
 }
 
+// ---- EIP-712 wallet auth (ruling 26A; identical to Worker) ----
+// Canonical payload: JSON, object keys sorted recursively, arrays
+// in order, top-level signature/typed/message removed (nested keys
+// preserved and bound, e.g. wots.signature).
+export function canonicalPayload(body) {
+  const strip = (v, top) => {
+    if (Array.isArray(v)) return v.map((x) => strip(x, false));
+    if (v && typeof v === "object")
+      return Object.fromEntries(Object.keys(v).sort()
+        .filter((k) => !top ||
+          (k !== "signature" && k !== "typed" && k !== "message"))
+        .map((k) => [k, strip(v[k], false)]));
+    return v;
+  };
+  return JSON.stringify(strip(body ?? {}, true));
+}
+export const canonicalPayloadHash = (body) =>
+  sha256Hex(Buffer.from(canonicalPayload(body), "utf8"));
+
+export const EIP712_DOMAIN_NAME = "BoltedAudio";
+export const EIP712_DOMAIN_VERSION = "2";
+export const BAV_ACTION_TYPES = {
+  BAVAction: [
+    { name: "wallet", type: "address" },
+    { name: "action", type: "string" },
+    { name: "id", type: "string" },
+    { name: "payloadHash", type: "bytes32" },
+    { name: "timestamp", type: "uint64" },
+    { name: "nonce", type: "string" }
+  ]
+};
+export function eip712Domain(registry) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? "")))
+    throw new Error("bad message");
+  return { name: EIP712_DOMAIN_NAME, version: EIP712_DOMAIN_VERSION,
+    chainId: CHAIN_ID, verifyingContract: String(registry) };
+}
+export function bavActionMessage({ wallet, action, id, payloadHash,
+    timestamp, nonce } = {}) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(wallet ?? "")) ||
+      typeof action !== "string" || !action ||
+      !/^0x[0-9a-fA-F]{64}$/.test(String(payloadHash ?? "")) ||
+      !Number.isSafeInteger(timestamp) || timestamp < 0 ||
+      typeof nonce !== "string" || !nonce)
+    throw new Error("bad message");
+  return { wallet: String(wallet), action, id: String(id),
+    payloadHash: String(payloadHash).toLowerCase(), timestamp, nonce };
+}
+export function bavActionTypedData({ registry, ...fields }) {
+  return { domain: eip712Domain(registry), types: BAV_ACTION_TYPES,
+    primaryType: "BAVAction", message: bavActionMessage(fields) };
+}
+export function eip712DomainSeparator(registry) {
+  return ethers.TypedDataEncoder.hashDomain(eip712Domain(registry));
+}
+export function eip712StructHash(fields) {
+  return ethers.TypedDataEncoder.hashStruct(
+    "BAVAction", BAV_ACTION_TYPES, bavActionMessage(fields));
+}
+export function eip712Digest({ registry, ...fields }) {
+  return ethers.TypedDataEncoder.hash(
+    eip712Domain(registry), BAV_ACTION_TYPES, bavActionMessage(fields));
+}
+export function recoverEip712Signer({ registry, ...fields }, signature) {
+  return ethers.recoverAddress(
+    eip712Digest({ registry, ...fields }), signature);
+}
+
 // ---- Real registry ABI (contracts/BoltedAudioValueRegistry.sol) ----
 
 export const ABI = [
@@ -331,6 +625,56 @@ export const ABI = [
   "function getPlaybackData(uint256,address) view returns (bool allowed,uint256 trackId,uint8 mediaType,bytes32 contentHash,string imageURI,string mediaURI,string description)",
   "function getSamplePlayback(uint256,address) view returns (bool unlocked,uint8 mediaType,bytes32 contentHash,string imageURI,string sampleURI)"
 ];
+
+// Ruling 50A: V2 shapes, selected only with BAV_REGISTRY_V2=1 together
+// with the V2 BAV_ADDRESS (same flip as app/worker). normalizeBav
+// presents the V1-shaped interface createRoutes already consumes;
+// mediaType normalized 0/1/2, description/profile name "" on V2.
+export const ABI_V2 = [
+  "function getTrack(uint256) view returns (address artist,uint256 price,bytes32 contentHash,uint8 mediaType,string mediaURI,string sampleURI,string coverURI,bytes32 bindingHash,bool attested,bool frozen,bool delisted,bool exists)",
+  "function profiles(address) view returns (bool)",
+  "function tokenTrack(uint256) view returns (uint256)",
+  "function ownerOf(uint256) view returns (address)",
+  "function canPlay(uint256,address) view returns (bool)",
+  "function tokenWotsPkHash(uint256) view returns (bytes32)",
+  "function hasHeardSample(address,uint256) view returns (bool)",
+  "function sampleStatus(address,uint256) view returns (uint8)"
+];
+export function normalizeBav(contract, registryV2 = false) {
+  if (!registryV2) return contract;
+  const tracks = async (id) => {
+    const t = await contract.getTrack(id);
+    return { artist: t.artist, price: t.price, contentHash: t.contentHash,
+      mediaType: Math.max(0, Number(t.mediaType) - 1), description: "",
+      mediaURI: t.mediaURI, sampleURI: t.sampleURI, imageURI: t.coverURI,
+      frozen: t.frozen, delisted: t.delisted, exists: t.exists };
+  };
+  return {
+    tracks,
+    profiles: async (addr) => ({ name: "", metadataURI: "",
+      createdAt: 0n, exists: !!(await contract.profiles(addr)) }),
+    fileTrack: (id) => contract.tokenTrack(id),
+    ownerOf: (id) => contract.ownerOf(id),
+    canPlay: (id, addr) => contract.canPlay(id, addr),
+    tokenWotsPkHash: (id) => contract.tokenWotsPkHash(id),
+    hasHeardSample: (id, addr) => contract.hasHeardSample(addr, id),
+    getPlaybackData: async (id, addr) => {
+      const trackId = await contract.tokenTrack(id);
+      const [t, allowed] = await Promise.all(
+        [tracks(trackId), contract.canPlay(id, addr)]);
+      return { allowed, trackId, mediaType: t.mediaType,
+        contentHash: t.contentHash, imageURI: t.imageURI,
+        mediaURI: t.mediaURI, description: "" };
+    },
+    getSamplePlayback: async (id, addr) => {
+      const [status, t] = await Promise.all(
+        [contract.sampleStatus(addr, id), tracks(id)]);
+      return { unlocked: Number(status) !== 0, mediaType: t.mediaType,
+        contentHash: t.contentHash, imageURI: t.imageURI,
+        sampleURI: t.sampleURI };
+    }
+  };
+}
 
 // Resolve a registered URI to a fetchable https URL. ipfs://CID... goes
 // through the configured gateway; https:// passes through unchanged.
@@ -374,7 +718,10 @@ export function createRoutes({
   publicBaseUrl = "", sessionSecret, sessionTtlSeconds = 600,
   maxUploadBytes = 100e6, pinFn, serverKeyJson, serverKeyPath
 }) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? "")))
+    throw new Error("BAV_ADDRESS must be the registry address (fail-closed)");
   const seen = new Set(); // used nonces (use Redis if you run more than one server)
+  const mediaHits = new Map(); // 52: per-IP public-ciphertext egress cap
   // Env secret in production; per-boot random fallback means sessions die
   // on restart (safe) but cannot be verified across instances.
   const secret = sessionSecret || crypto.randomBytes(32).toString("hex");
@@ -386,16 +733,20 @@ export function createRoutes({
   // leave this process/disk; artists wrap track keys to the public half
   // (GET /server-key) automatically inside the upload flow.
   const keyFile = serverKeyPath || path.join(dataDir, "server-key.json");
-  let serverKeypair;
+  // Legacy v2 single key or ruling 18A v3 keyring, from env or file;
+  // first boot still generates a v2 single key (keyId "legacy-v2").
+  let serverKeyring;
   if (serverKeyJson) {
-    serverKeypair = parseServerKeypair(serverKeyJson);
+    serverKeyring = parseServerKeyring(serverKeyJson);
   } else if (fs.existsSync(keyFile)) {
-    serverKeypair = parseServerKeypair(fs.readFileSync(keyFile, "utf8"));
+    serverKeyring = parseServerKeyring(fs.readFileSync(keyFile, "utf8"));
   } else {
-    serverKeypair = generateServerKeypair();
+    const generated = generateServerKeypair();
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-    fs.writeFileSync(keyFile, serializeServerKeypair(serverKeypair), { mode: 0o600 });
+    fs.writeFileSync(keyFile, serializeServerKeypair(generated), { mode: 0o600 });
+    serverKeyring = parseServerKeyring(serializeServerKeypair(generated));
   }
+  const serverKeypair = serverKeyring.keys[serverKeyring.activeKeyId];
   const serverPublicKey = serverKeypair.publicKey;
 
   const recordPath = (h) => path.join(dataDir, "records", `${h}.json`);
@@ -436,32 +787,56 @@ export function createRoutes({
     return `${publicBaseUrl.replace(/\/$/, "")}/media/${name}`;
   }
 
-  // message = "BAV|action|id|timestampMs|nonce", signed by the wallet.
-  // Must be fresh (60 s) and single-use.
+  // Ruling 26A: EIP-712 ONLY (see header). Fresh (5 min),
+  // single-use nonce namespaced by wallet+action, payloadHash over
+  // the whole body minus signature/typed. Legacy `message` refused.
   function verify(b, action, id) {
-    const [tag, act, mid, ts, nonce] = String(b?.message ?? "").split("|");
-    if (tag !== "BAV" || act !== action || mid !== String(id) || !nonce || !b.wallet || !b.signature)
+    if (!b?.wallet || !b.signature ||
+        !/^0x[0-9a-fA-F]{40}$/.test(b.wallet) ||
+        b.message !== undefined ||
+        !b.typed || typeof b.typed !== "object" || Array.isArray(b.typed))
       throw new Error("bad message");
-    if (!/^\d+$/.test(ts ?? "") || Math.abs(Date.now() - Number(ts)) > 300_000)
+    const t = b.typed;
+    if (Object.keys(t).sort().join(",") !==
+          "action,id,nonce,payloadHash,timestamp" ||
+        t.action !== action || typeof t.id !== "string" ||
+        t.id !== String(id) ||
+        !/^0x[0-9a-fA-F]{64}$/.test(String(t.payloadHash ?? "")) ||
+        !eq(t.payloadHash, canonicalPayloadHash(b)))
+      throw new Error("bad message");
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(t.nonce ?? ""))
+      throw new Error("bad message");
+    if (!Number.isSafeInteger(t.timestamp) ||
+        Math.abs(Date.now() - t.timestamp) > 300_000)
       throw new Error("stale request");
-    if (seen.has(nonce)) throw new Error("replayed request");
+    const nonceKey =
+      `${String(b.wallet).toLowerCase()}:${action}:${t.nonce}`;
+    if (seen.has(nonceKey)) throw new Error("replayed request");
     let signer;
-    try { signer = ethers.verifyMessage(b.message, b.signature); }
-    catch { throw new Error("bad signature"); }
+    try {
+      signer = recoverEip712Signer({ registry, wallet: b.wallet,
+        action: t.action, id: t.id, payloadHash: t.payloadHash,
+        timestamp: t.timestamp, nonce: t.nonce }, b.signature);
+    } catch { throw new Error("bad signature"); }
     if (!eq(signer, b.wallet)) throw new Error("bad signature");
-    seen.add(nonce);
-    if (seen.size > 10000) { // bound memory; nonces are single-use + 60s-fresh
+    seen.add(nonceKey);
+    if (seen.size > 10000) { // bound memory; nonces are single-use + fresh
       const it = seen.values();
       for (let i = 0; i < 5000; i++) seen.delete(it.next().value);
     }
   }
 
-  function makeSession(scope, wallet, id) {
+  function makeSession(scope, wallet, id, extra = {}) {
     const exp = Math.floor(Date.now() / 1000) + sessionTtlSeconds;
-    const payload = Buffer.from(JSON.stringify({
-      scope, wallet: String(wallet).toLowerCase(), id: String(id),
-      exp, jti: crypto.randomBytes(8).toString("hex")
-    })).toString("base64url");
+    const jti = crypto.randomBytes(8).toString("hex");
+    const claims = { scope, wallet: String(wallet).toLowerCase(),
+      id: String(id), exp, jti, ...extra };
+    if (extra.stream === true)
+      claims.watermarkId = crypto.createHmac("sha256", secret)
+        .update(`BAV-WM-v1|${scope}|${claims.wallet}|${claims.id}|` +
+          `${extra.contentHash}|${extra.sample ? "sample" : "master"}|${jti}`)
+        .digest().subarray(0, 16).toString("hex");
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
     const sig = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
     return { sessionToken: `${payload}.${sig}`, expiresAt: new Date(exp * 1000).toISOString(), expiresInSeconds: sessionTtlSeconds };
   }
@@ -477,13 +852,12 @@ export function createRoutes({
     return claims;
   }
 
-  // Key custody at release: unwrap the artist-wrapped track key (only
-  // here, only after the alignment gate) and verify the binding the
-  // server CAN check without plaintext: stored ciphertext still hashes to
-  // the recorded ciphertextHash, and SHA-256(unwrapped key) is the
-  // recorded keyHash. Plaintext-hash verification happens in the player
-  // after decryption, against the on-chain contentHash.
-  function releaseKey(contentHash, record, sample) {
+  // Ruling 13: unwrap the artist-wrapped track key ONLY internally
+  // (after the alignment gate, for server-side decrypt+watermark
+  // streaming) and verify stored ciphertext / key hashes. The return
+  // value is a Buffer that must be zeroed by the caller and must
+  // never be serialized into a response.
+  function unwrapStoredKey(contentHash, record, sample) {
     if (fs.existsSync(mediaPath(contentHash, sample))) {
       const cipher = fs.readFileSync(mediaPath(contentHash, sample));
       const want = sample ? record.sampleCiphertextHash : record.ciphertextHash;
@@ -493,14 +867,58 @@ export function createRoutes({
     if (fs.existsSync(wrappedKeyPath(contentHash, sample))) {
       const wrapped = Buffer.from(
         fs.readFileSync(wrappedKeyPath(contentHash, sample), "utf8").trim(), "base64");
-      key = unwrapTrackKey(serverKeypair, wrapped, contentHash, sample);
+      key = unwrapTrackKeyAny(serverKeyring, wrapped, record.artist,
+        contentHash, sample);
     } else {
       throw new Error("no stored key");
     }
     if (key.length !== 32) throw new Error("bad stored key");
     const wantKeyHash = sample ? record.sampleKeyHash : record.keyHash;
-    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) throw new Error("key mismatch");
-    return key.toString("base64");
+    if (wantKeyHash && !eq(sha256Hex(key), wantKeyHash)) {
+      key.fill(0); throw new Error("key mismatch");
+    }
+    return key;
+  }
+
+  // Per-session watermark trailer (same shapes as the Worker):
+  // MP4 free box / WAV LIST INFO / MP3 ID3v1-style tag. Forensic
+  // trace for leaked copies, not copy prevention; re-encoding or
+  // metadata stripping defeats it, recording playback always works.
+  function watermarkTrailer(mediaType, watermarkId) {
+    const payload = Buffer.from(`BAVWM1:${watermarkId}`, "utf8");
+    if (Number(mediaType) === 1) {
+      const out = Buffer.alloc(8 + payload.length);
+      out.writeUInt32BE(out.length, 0);
+      out.write("free", 4, "ascii"); payload.copy(out, 8);
+      return out;
+    }
+    if (Number(mediaType) === 2) {
+      const body = Buffer.concat([Buffer.from("INFO"), payload]);
+      const out = Buffer.alloc(8 + body.length + (body.length % 2));
+      out.write("LIST", 0, "ascii");
+      out.writeUInt32LE(body.length, 4); body.copy(out, 8);
+      return out;
+    }
+    const out = Buffer.alloc(128, 0x20);
+    out.write("TAG", 0, "ascii"); payload.copy(out, 3);
+    return out;
+  }
+  function embedWavLsb(plain, watermarkId) {
+    if (plain.length < 4096 || plain.toString("ascii", 0, 4) !== "RIFF" ||
+        plain.toString("ascii", 8, 12) !== "WAVE") return plain;
+    let dataAt = -1;
+    for (let i = 12; i + 8 <= Math.min(plain.length, 4096); i++)
+      if (plain.toString("ascii", i, i + 4) === "data") { dataAt = i + 8; break; }
+    if (dataAt < 0) return plain;
+    const id = Buffer.from(watermarkId, "hex");
+    const out = Buffer.from(plain);
+    for (let r = 0; r < 3; r++)
+      for (let bit = 0; bit < 128; bit++) {
+        const at = dataAt + (r * 128 + bit) * 2;
+        if (at >= out.length) return out;
+        out[at] = (out[at] & 0xfe) | ((id[bit >> 3] >> (7 - (bit & 7))) & 1);
+      }
+    return out;
   }
 
   // Validate one client-encrypted upload part (master or sample). The
@@ -509,7 +927,7 @@ export function createRoutes({
   // shape, ciphertext hash, and that the wrapped key unwraps (label-bound)
   // to a 32-byte key matching keyHash — unwrapped only for this check and
   // discarded, so a garbage wrap fails at upload, not at first play.
-  function validateCipherPart(part, plainHash, label, labelHash = plainHash) {
+  function validateCipherPart(part, plainHash, label, labelHash = plainHash, artist) {
     if (!part || typeof part !== "object") throw new Error(`${label} ciphertext required`);
     if (part.plaintext !== undefined)
       throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
@@ -524,15 +942,16 @@ export function createRoutes({
     if (!eq(part.ciphertextHash ?? "", ciphertextHash))
       throw new Error(`${label} ciphertextHash does not match the uploaded ciphertext`);
     const wrapped = Buffer.from(String(part.wrappedKey ?? ""), "base64");
-    if (wrapped.length !== WRAPPED_KEY_BYTES || wrapped[0] !== 2)
+    if (wrapped.length !== WRAPPED_KEY_BYTES || (wrapped[0] !== 2 && wrapped[0] !== 3))
       throw new Error(`${label} wrappedKey must be the track key hybrid-wrapped to GET /server-key (${WRAP_ALGORITHM}); RSA wraps are rejected`);
     if (!/^0x[0-9a-fA-F]{64}$/.test(part.keyHash ?? ""))
       throw new Error(`${label} keyHash (SHA-256 of the track key, 0x + 64 hex) required`);
     let unwrapped;
     try {
-      unwrapped = unwrapTrackKey(serverKeypair, wrapped, labelHash, label === "sample");
+      unwrapped = unwrapTrackKeyAny(serverKeyring, wrapped, artist,
+        labelHash, label === "sample");
     } catch {
-      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v2 label for this contentHash`);
+      throw new Error(`${label} wrappedKey does not unwrap under the BAV-KEY-WRAP-v3/v2 label for this artist and contentHash`);
     }
     const wrapOk = unwrapped.length === 32 && eq(sha256Hex(unwrapped), part.keyHash);
     unwrapped.fill(0);
@@ -545,17 +964,39 @@ export function createRoutes({
     // GET /server-key — public wrapping key for artist-side encryption.
     // Artists pin the fingerprint out-of-band; a swapped server key would
     // let a fake server collect wrapped keys it can unwrap.
-    serverKey() {
-      return { json: {
+    // GET /server-key[?artist=0x..] — ruling 18A: with an artist, the
+    // active generation's per-artist envelope public key (wrap v3);
+    // without, the active master public key, labelled legacy v2 for
+    // back-compat. A malformed artist fails closed, never falls back.
+    serverKey(artist) {
+      if (artist === undefined || artist === null) {
+        return { json: {
+          algorithm: WRAP_ALGORITHM,
+          publicKey: serverPublicKey.toString("base64"),
+          fingerprint: sha256Hex(serverPublicKey),
+          keyId: serverKeyring.activeKeyId,
+          wrapLabelVersion: 2,
+          perArtist: false,
+          wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
+        } };
+      }
+      const kp = deriveArtistKeypair(serverKeyring, artist);
+      const json = {
         algorithm: WRAP_ALGORITHM,
-        publicKey: serverPublicKey.toString("base64"),
-        fingerprint: sha256Hex(serverPublicKey),
-        wrapLabel: "BAV-KEY-WRAP-v2|<contentHash>|master (sample: |sample)"
-      } };
+        publicKey: kp.publicKey.toString("base64"),
+        fingerprint: kp.fingerprint,
+        keyId: kp.keyId,
+        artist: kp.artist,
+        wrapLabelVersion: 3,
+        perArtist: true,
+        wrapLabel: `BAV-KEY-WRAP-v3|${kp.keyId}|${kp.artist}|<contentHash>|master (sample: |sample)`
+      };
+      kp.mlkemSecretKey.fill(0); kp.x25519SecretKey.fill(0);
+      return { json };
     },
 
     // POST /upload — ciphertext only, see flow in the header. Body:
-    // { wallet, trackId (0 = pre-registration), message, signature,
+    // { wallet, trackId (0 = pre-registration), signature, typed,
     //   contentHash, ciphertext: base64 .boltenc, wrappedKey: base64,
     //   keyHash, ciphertextHash,
     //   sample?: { sampleHash, ciphertext, wrappedKey, keyHash,
@@ -564,14 +1005,17 @@ export function createRoutes({
     //           alreadyStored, nextStep }
     async upload(b) {
       const trackId = b.trackId ?? 0;
-      verify(b, "upload", trackId);
+      // App-exact split: cover-only = upload/<trackId>, else the
+      // commit is uploadCommit/0.
+      if (b.coverOnly) verify(b, "upload", trackId);
+      else verify(b, "uploadCommit", 0);
       if (b.plaintext !== undefined || b.fileBase64 !== undefined ||
           (b.sample && typeof b.sample === "string"))
         throw new Error("plaintext uploads are rejected — encrypt in the app before upload");
       const contentHash = String(b.contentHash ?? "").toLowerCase();
-      const master = validateCipherPart(b, contentHash, "master");
+      const master = validateCipherPart(b, contentHash, "master", contentHash, b.wallet);
       const sample = b.sample
-        ? { ...validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash),
+        ? { ...validateCipherPart(b.sample, b.sample.sampleHash, "sample", contentHash, b.wallet),
             sampleHash: String(b.sample.sampleHash).toLowerCase() }
         : null;
 
@@ -606,9 +1050,16 @@ export function createRoutes({
       }
       // Re-upload by the same artist keeps the existing ciphertext + key:
       // copies already sold must stay decryptable, so the key never rotates.
+      // 54: sample locks at registration (Worker parity); pre-
+      // registration fixes append to record.sampleHistory.
+      if (sample && record.sampleHash &&
+          !eq(record.sampleHash, sample.sampleHash) && Number(trackId) !== 0)
+        throw new Error("sample is locked at registration — a registered track's sample cannot be replaced");
       if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
-        // New/changed preview: fresh sample ciphertext + wrapped key; the
-        // artist records the new sampleURI via updateTrackURIs.
+        record.sampleHistory = [...(record.sampleHistory ?? []), {
+          oldSampleHash: record.sampleHash ?? null,
+          newSampleHash: sample.sampleHash,
+          at: new Date().toISOString() }];
         // Issue/pin first: if pinning fails, stored files and record stay
         // consistent with the previously registered sample.
         const newSampleURI = await issueUri(sample.cipher, contentHash, true);
@@ -632,10 +1083,10 @@ export function createRoutes({
       } };
     },
 
-    // POST /play — body in docs/wots-content-unlock.md. Returns
-    // { key (base64, 32 bytes), url, mediaURI, contentHash, trackId,
-    //   tokenId, mediaType, format, sessionToken, expiresAt,
-    //   expiresInSeconds }
+    // POST /play — body in docs/wots-content-unlock.md. Returns a
+    // bound stream session (ruling 13, never the key):
+    // { stream, watermark, mediaURI, contentHash, trackId, tokenId,
+    //   mediaType, format, sessionToken, expiresAt, expiresInSeconds }
     async play(b) {
       verify(b, "play", b.tokenId); // (1) fresh wallet signature
       const fail = () => { throw new Error(GENERIC_PLAY); };
@@ -676,26 +1127,25 @@ export function createRoutes({
       if (!track.exists || !eq(track.artist, record.artist)) fail();
       if (!eq(track.contentHash, contentHash)) fail();
       if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
-      let key;
-      try { key = releaseKey(contentHash, record, false); }
+      try { unwrapStoredKey(contentHash, record, false).fill(0); }
       catch { fail(); }
       return { json: {
-        key, // base64 32-byte AES-256 key; app holds in memory only
-        url: resolveUri(data.mediaURI, pinataGateway),
+        stream: true, watermark: true,
         mediaURI: data.mediaURI,
         contentHash,
         trackId: Number(trackId),
         tokenId: Number(b.tokenId),
         mediaType: Number(data.mediaType),
         format: "boltenc-v1",
-        ...makeSession("play", b.wallet, b.tokenId)
+        ...makeSession("play", b.wallet, b.tokenId, {
+          stream: true, sample: false, contentHash,
+          trackId: Number(trackId), mediaType: Number(data.mediaType) })
       } };
     },
 
-    // POST /sample — { wallet, trackId, message, signature }
-    // Returns { key (base64 or null for artist-hosted plain sample), url,
-    //   sampleURI, trackId, mediaType, contentHash, format,
-    //   sessionToken, expiresAt, expiresInSeconds }
+    // POST /sample — { wallet, trackId, signature, typed }
+    // Returns a bound stream session for locked samples (never the
+    // key), or the plain public-preview URL for artist-hosted ones.
     async sample(b) {
       verify(b, "sample", b.trackId); // fresh wallet signature
       const fail = () => { throw new Error(GENERIC_SAMPLE); };
@@ -717,7 +1167,7 @@ export function createRoutes({
 
       const contentHash = String(t.contentHash).toLowerCase();
       const record = readRecord(contentHash);
-      let key = null;
+      let locked = false;
       if (/\.boltenc($|\?)/i.test(playback.sampleURI) && !record?.sampleURI) fail();
       // Artist binding (copycat protection, as in /play): an encrypted
       // sample key is released only for the uploading artist's own track.
@@ -728,24 +1178,84 @@ export function createRoutes({
         // Client-encrypted sample: registered sampleURI must be the issued
         // ciphertext; stored ciphertext + wrapped key must match records.
         if (!uriMatchesIssued(playback.sampleURI, record.sampleURI)) fail();
-        try { key = releaseKey(contentHash, record, true); }
+        try { unwrapStoredKey(contentHash, record, true).fill(0); locked = true; }
         catch { fail(); }
       }
       return { json: {
-        key, // null = artist-hosted plain sampleURI (public preview)
-        url: resolveUri(playback.sampleURI, pinataGateway),
+        stream: locked, watermark: locked,
+        url: locked ? null : resolveUri(playback.sampleURI, pinataGateway),
         sampleURI: playback.sampleURI,
         trackId: Number(b.trackId),
         mediaType: Number(playback.mediaType),
         contentHash,
         sampleHash: record?.sampleHash ?? null,
-        format: key ? "boltenc-v1" : "plain",
-        ...makeSession("sample", b.wallet, b.trackId)
+        format: locked ? "boltenc-v1" : "plain",
+        ...makeSession("sample", b.wallet, b.trackId, locked ? {
+          stream: true, sample: true, contentHash,
+          trackId: Number(b.trackId),
+          mediaType: Number(playback.mediaType) } : {})
       } };
     },
 
+    // POST /stream { sessionToken } — ruling 13 D+watermark (v1
+    // legacy containers here; the Worker streams v2 piece by piece).
+    // Decrypts server-side, verifies SHA-256(plaintext) against the
+    // bound hash before emitting, embeds the session watermark.
+    async stream(b) {
+      const claims = verifySession(b.sessionToken);
+      if (claims.stream !== true ||
+          (claims.scope !== "play" && claims.scope !== "sample") ||
+          !/^0x[0-9a-f]{64}$/.test(String(claims.contentHash ?? "")) ||
+          !/^[0-9a-f]{32}$/.test(String(claims.watermarkId ?? "")))
+        throw new Error("bad stream session");
+      const sample = claims.sample === true;
+      const contentHash = String(claims.contentHash).toLowerCase();
+      const record = readRecord(contentHash);
+      if (!record || !eq(record.contentHash, contentHash))
+        throw new Error("locked media unavailable");
+      const expectedHash = sample ? record.sampleHash : contentHash;
+      if (!expectedHash || !fs.existsSync(mediaPath(contentHash, sample)))
+        throw new Error("locked media unavailable");
+      const key = unwrapStoredKey(contentHash, record, sample);
+      let plain;
+      try {
+        plain = decryptBoltenc(
+          fs.readFileSync(mediaPath(contentHash, sample)), key);
+      } finally { key.fill(0); }
+      if (!eq(sha256Hex(plain), expectedHash)) {
+        plain.fill(0);
+        throw new Error("decrypted media does not match its bound hash");
+      }
+      // 70: watermark trace only, 1-year retention, operator file
+      // only (no endpoint, no listening history).
+      try {
+        const tracePath = path.join(dataDir, "watermark-traces.jsonl");
+        const now = Date.now();
+        let lines = [];
+        try { lines = fs.readFileSync(tracePath, "utf8").split("\n").filter(Boolean)
+          .filter((l) => { try { return JSON.parse(l).expiresAt > now; } catch { return false; } }); } catch {}
+        lines.push(JSON.stringify({ watermarkId: claims.watermarkId,
+          wallet: claims.wallet, contentHash, sample,
+          createdAt: now, expiresAt: now + 365 * 24 * 3600_000 }));
+        writePrivate(tracePath, lines.join("\n") + "\n");
+      } catch {}
+      const mediaType = Number(claims.mediaType ?? 0);
+      const marked = mediaType === 2
+        ? embedWavLsb(plain, claims.watermarkId) : plain;
+      const raw = Buffer.concat(
+        [marked, watermarkTrailer(mediaType, claims.watermarkId)]);
+      plain.fill(0);
+      return { raw,
+        type: ["audio/mpeg", "video/mp4", "audio/wav"][mediaType] ??
+          "application/octet-stream",
+        headers: { "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-BAV-Watermark": "session",
+          "Content-Disposition": "inline" } };
+    },
+
     // POST /session — { sessionToken } -> { valid, scope, wallet, id,
-    // expiresAt }. Lets the app confirm a released key is still in-window.
+    // expiresAt }. Lets the app confirm a stream session is in-window.
     async session(b) {
       const claims = verifySession(b.sessionToken);
       return { json: {
@@ -756,9 +1266,14 @@ export function createRoutes({
 
     // GET /media/<contentHash>[.sample].boltenc — public ciphertext for
     // local hosting (useless without the key). Hash-shaped names only.
-    media(name) {
+    media(name, ip = "unknown") {
       const m = String(name).match(/^(0x[0-9a-fA-F]{64})(\.sample)?\.boltenc$/);
       if (!m) throw new Error("not found");
+      // 52: public ciphertext, per-IP egress cap (Worker parity).
+      const now = Date.now(), key = String(ip).slice(0, 64);
+      const hits = (mediaHits.get(key) ?? []).filter((t) => t > now - 3600_000);
+      if (hits.length >= 600) throw new Error("rate limit: too many media requests this hour — wait and retry");
+      hits.push(now); mediaHits.set(key, hits);
       const p = mediaPath(m[1].toLowerCase(), !!m[2]);
       if (!fs.existsSync(p)) throw new Error("not found");
       return { raw: fs.readFileSync(p), type: "application/octet-stream" };
@@ -772,7 +1287,7 @@ function main() {
     PINATA_GATEWAY = "https://gateway.pinata.cloud",
     PUBLIC_BASE_URL = "", SESSION_SECRET,
     SESSION_TTL_SECONDS = "600", MAX_UPLOAD_BYTES = "100000000",
-    SERVER_KEY_JSON, SERVER_KEY_PATH,
+    SERVER_KEY_JSON, SERVER_KEY_PATH, BAV_REGISTRY_V2 = "0",
     PORT = 8787, DATA = "./bav-data"
   } = process.env;
   if (!RPC_URL || !BAV_ADDRESS) throw new Error("Set RPC_URL and BAV_ADDRESS");
@@ -780,38 +1295,68 @@ function main() {
     console.warn("warning: no PINATA_JWT and no PUBLIC_BASE_URL — uploads return /media paths that cannot be registered on-chain until one is set");
   if (!SESSION_SECRET)
     console.warn("warning: no SESSION_SECRET — using a per-boot random secret; sessions die on restart");
-  const bav = new ethers.Contract(BAV_ADDRESS, ABI, new ethers.JsonRpcProvider(RPC_URL));
+  const registryV2 = BAV_REGISTRY_V2 === "1";
+  const bav = normalizeBav(new ethers.Contract(BAV_ADDRESS,
+    registryV2 ? ABI_V2 : ABI, new ethers.JsonRpcProvider(RPC_URL)),
+    registryV2);
   const routes = createRoutes({
     bav, registry: BAV_ADDRESS, dataDir: DATA,
     pinataJwt: PINATA_JWT, pinataGateway: PINATA_GATEWAY,
     publicBaseUrl: PUBLIC_BASE_URL, sessionSecret: SESSION_SECRET,
-    sessionTtlSeconds: Number(SESSION_TTL_SECONDS),
-    maxUploadBytes: Number(MAX_UPLOAD_BYTES),
+    // 59: NaN config fails closed, never immortal sessions / no cap.
+    sessionTtlSeconds: (() => { const n = Number(SESSION_TTL_SECONDS);
+      if (!Number.isInteger(n) || n < 1 || n > 86400)
+        throw new Error("SESSION_TTL_SECONDS invalid (fail-closed)");
+      return n; })(),
+    maxUploadBytes: (() => { const n = Number(MAX_UPLOAD_BYTES);
+      if (!Number.isInteger(n) || n < 1 || n > 2e9)
+        throw new Error("MAX_UPLOAD_BYTES invalid (fail-closed)");
+      return n; })(),
     serverKeyJson: SERVER_KEY_JSON, serverKeyPath: SERVER_KEY_PATH
   });
 
   http.createServer(async (req, res) => {
-    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type" };
-    const end = (code, body, type = "text/plain") => { res.writeHead(code, { ...cors, "Content-Type": type }); res.end(body); };
+    const cors = { "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Content-Type",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+      "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+      "Cache-Control": "no-store" };
+    const end = (code, body, type = "text/plain", extra = {}) => { res.writeHead(code, { ...cors, "Content-Type": type, ...extra }); res.end(body); };
     try {
       if (req.method === "OPTIONS") return end(204, "");
       const url = new URL(req.url, "http://localhost");
       if (req.method === "GET" && url.pathname === "/server-key") {
-        const out = routes.serverKey();
+        const artist = url.searchParams.get("artist");
+        const out = routes.serverKey(artist === null ? undefined : artist);
         return end(200, JSON.stringify(out.json), "application/json");
       }
       if (req.method === "GET" && url.pathname.startsWith("/media/")) {
-        const out = routes.media(decodeURIComponent(url.pathname.slice("/media/".length)));
+        const out = routes.media(decodeURIComponent(url.pathname.slice("/media/".length)),
+          req.socket?.remoteAddress || "unknown");
         return end(200, out.raw, out.type);
       }
       const name = url.pathname.slice(1);
-      if (req.method !== "POST" || !routes[name] || name === "media" || name === "serverKey")
+      // 57: allowlist only — inherited Object properties
+      // (toString/constructor) are never dispatchable endpoints.
+      const POST = new Set(["upload", "play", "sample", "stream", "session"]);
+      if (req.method !== "POST" || !POST.has(name))
         return end(404, "not found");
+      // 51: capped while reading; cover base64 rides /upload only.
+      const cap = name === "upload" ? 64 * 1024 * 1024 : 1024 * 1024; // legacy direct upload; larger masters use Worker streaming
       let size = 0; const chunks = [];
-      for await (const c of req) { if ((size += c.length) > 300e6) return end(413, "too large"); chunks.push(c); }
+      for await (const c of req) {
+        if ((size += c.length) > cap) return end(413, "request body too large");
+        chunks.push(c);
+      }
       const out = await routes[name](JSON.parse(Buffer.concat(chunks)));
-      out.json ? end(200, JSON.stringify(out.json), "application/json") : end(200, out.raw, out.type);
-    } catch (e) { end(400, e.reason || e.message); }
+      out.json ? end(200, JSON.stringify(out.json), "application/json") : end(200, out.raw, out.type, out.headers);
+    } catch (e) {
+      // 61: no internal error oracle (paths/RPC/SQL never leak).
+      const m = String(e?.message || "request failed");
+      end(400, m.length <= 300 && !/https?:\/\/|\/(home|Users|var|tmp)\//.test(m)
+        ? m : "request failed — wait a minute and retry");
+    }
   }).listen(PORT, () => console.log("BAV key server on :" + PORT));
 }
 

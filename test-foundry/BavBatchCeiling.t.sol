@@ -15,23 +15,23 @@ contract BavBatchCeilingTest {
     BoltedCommissionCampaignsV2 camp;
     address artist = address(0xA1);
     address fan = address(0xF1);
-    address treasury = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */;
+    address treasury = address(0x7);
     uint256 track;
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
             BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
         camp = new BoltedCommissionCampaignsV2(address(reg));
-        vm.prank(treasury); reg.setCommissionRouter(address(camp));
+        reg.setCommissionRouter(address(camp));
         usdc.mint(artist, 1_000_000_000);
         usdc.mint(fan, 1_000_000_000);
-        vm.prank(artist); reg.createAccount(); vm.prank(fan); reg.createAccount(); vm.prank(artist); usdc.approve(address(reg), type(uint256).max);
+        vm.prank(artist); usdc.approve(address(reg), type(uint256).max);
         vm.prank(fan); usdc.approve(address(reg), type(uint256).max);
         vm.prank(artist);
         track = reg.createTrack(570000, bytes32(uint256(0xBA7C)), MediaType.MP4,
             "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/c.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
     }
 
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {

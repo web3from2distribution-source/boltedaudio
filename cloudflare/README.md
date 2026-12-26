@@ -1,13 +1,13 @@
 # BAV key server — Cloudflare Worker
 
 Worker adaptation of `../bav-key-server.mjs`. Same endpoints and shapes the
-app calls (`GET /server-key`, `POST /upload|/play|/sample|/session`,
-`GET /media/<hash>[.sample].boltenc`). D1 holds track records, wrapped keys
-and single-use nonces (persistent, no expiry). Workers KV (binding
-`MEDIA`) holds ciphertext chunked at 16 MiB with a manifest key written
-last, served through `/media/*`. No R2: enabling R2 requires a
-subscription/payment method on file, which the operator declined; KV is
-on the Workers free plan, no card. ML-KEM-768+X25519 wrap, WOTS alignment gate, generic
+app calls (`GET /server-key`, `POST /upload|/play|/sample|/stream|/session`,
+`GET /media/<hash>[.sample].boltenc`, `GET /cover/<sha256>.<ext>`). D1 holds
+track records, wrapped keys, nonces, rate/reservation state, sample
+history (54) and watermark traces (70, 1-year, operator-only).
+Ciphertext lives in R2 (`MEDIA_R2`, multipart + `.bak`), legacy KV
+`MEDIA` fallback, served public through `/media/*` with per-IP egress
+cap (52). ML-KEM-768+X25519 wrap, WOTS alignment gate, generic
 refusal, artist-side encryption — all preserved; zero added user steps.
 The app only needs `KEY_SERVER_URL` set to the Worker origin and
 `EXPECTED_SERVER_KEY_FINGERPRINT` pinned.
@@ -25,7 +25,7 @@ upload can take up to ~60s to read back everywhere; reads fail closed).
 - `schema.sql` — D1 schema
 - `wrangler.toml` — bindings/vars (registry `0x1Fe1…9dfd` pre-filled)
 - `keygen.mjs` — offline server-key generation (run once)
-- `test/worker.test.mjs` — 31 tests, in-memory D1/KV + mock chain,
+- `test/worker.test.mjs` — full suite, in-memory D1/KV/R2 + mock chain,
   cross-compatibility proven against the Node server both directions
 
 ## Deploy — Luna drives the browser console (Mr. Redd only signs in)
@@ -106,23 +106,28 @@ deploys, which is the Render failure this design replaces:
   objects (primary + `.bak` double-back). Master cap 2 GB
   (`MAX_UPLOAD_BYTES=2000000000`), sample cap 100 MB, cover cap 5 MB
   stored (20 MB pick limit, downscaled in app). No per-piece signatures.
-- Playback: `GET /media/*` streams the R2 object; the app decrypts
-  piece by piece into Blob parts. Legacy v1/KV ciphertext stays
-  readable (whole-verify under 32 MB server-side; player v1 cap 256 MB).
+- Playback (ruling 13): `/play`/`/sample` issue bound stream
+  sessions only — never the raw track key. `POST /stream` decrypts
+  piece by piece server-side, verifies the plaintext hash before
+  emitting, embeds the per-session watermark, and streams segments.
+  `GET /media/*` serves public ciphertext (52: useless without the
+  server-held key, per-IP egress cap, immutable cache). Sample locks
+  at registration (54); watermark trace 1-year operator-only (70).
+  Legacy v1/KV ciphertext stays readable through the same stream
+  route (server v1 cap 256 MB).
 - R2 bucket `bav-media-r2` (binding `MEDIA_R2`); KV `MEDIA` stays
   attached as legacy fallback — do not detach it, existing ciphertext
   and covers live there. R2 free tier 10 GB-month Standard; a 1.55 GB
-  video double-backed is ~3.1 GB. Storage charge to artists: first GB
-  free, then $0.05/GB/month, separate line.
+  video double-backed is ~3.1 GB. No storage limit and no storage-payment gate (rulings 27-revised/39B);
+  per-wallet rate limits remain, storage_ledger is bookkeeping only.
 - Free Workers: 100k requests/day. A 296-piece upload is ~300 requests.
 - Public RPC (`polygon-bor-rpc.publicnode.com`) is rate-limited; swap
   `RPC_URL` if throttled. Chain reads fail closed (generic refusal).
 - D1 free: 5 GB, generous row reads/writes for this workload; records are
   ~2–4 KB/track.
-- Nonces table grows; prune rows older than a day opportunistically
-  (replay safety does not depend on pruning).
-- No rate limiting in the Worker itself; add Cloudflare WAF/rate-limit
-  rules on `/upload` and `/play` before public launch.
+- Expired nonces/rate events are pruned opportunistically in-Worker.
+- Per-wallet rate limits are enforced in-Worker (RATE_* vars); WAF rules
+  remain optional defense-in-depth before public launch.
 
 ## GitHub upload file list (for Workers Git integration)
 Upload these paths into `web3from2distribution-source/boltedaudio`,

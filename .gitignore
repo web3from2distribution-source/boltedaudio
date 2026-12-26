@@ -12,3 +12,16 @@ out-foundry/
 cache/
 
 !docs/rebuild/proof-logs/*.log
+
+# Ruling 36A: key material / server secrets / local data — never commit
+bolted-key-file*.json
+*key-file*.json
+server-key.json
+*-server-key*.json
+bav-data/
+*.bolt
+*.boltenc
+*.pem
+*.key
+id_rsa*
+id_ed25519*

@@ -1,5 +1,10 @@
 # Commission campaigns and product slots
 
+> **SUPERSEDED — ruling 41C (2026-12-25): no commission campaigns.**
+> Resale/P2P is the manual commission sale. App never wires the
+> campaigns router; this doc is historical design only. Do not deploy
+> or wire campaigns from it.
+
 Gumroad-style affiliate commissions for Bolted Audio, plus multi-copy
 product slots. Design intent (Mr. Redd, 2026-12-11): every user can
 create commission campaigns for the music NFTs they have for sale, and

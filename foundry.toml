@@ -4,7 +4,7 @@ test="test-foundry"
 out="out-foundry"
 solc="0.8.24"
 optimizer=true
-optimizer_runs=50
+optimizer_runs=200
 via_ir=true
 evm_version="cancun"
 [fuzz]
@@ -13,6 +13,3 @@ runs = 256
 runs = 64
 depth = 32
 fail_on_revert = false
-
-# Low 71: optimizer_runs=50 is size-critical (Registry ~101 B margin at c81608d). Do not raise runs without re-measuring EIP-170 size and recording it in docs/PROOF-LOG.md.
-

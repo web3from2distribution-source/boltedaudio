@@ -4,6 +4,15 @@ Direction carried (Mr. Redd, 2026-12-24): E2E staging first; V2 becomes
 canonical; pending-key + recipient background sync default; source-verify same day.
 Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 
+> SUPERSEDED IN PART 2026-12-25 (rulings): 41C no campaigns — never
+> deploy/wire CampaignsV2 or setCommissionRouter at launch; entry =
+> any anchored BAV NFT (named track = invite work only); libraries
+> QuoteLib/ValidationLib/BavMoveLib/BavCoreLib are EXTERNAL and must
+> deploy/link before RegistryV2. Current directions:
+> deploy/V2-DEPLOYMENT-DIRECTIONS.md. Items below conflicting with
+> this banner are stale.
+
+
 ## Recommended decisions (yes/change, not blank page)
 1. **Canonical:** new V2 Registry + V2 Campaigns pair is canonical on
    Polygon (chainId 137). Old registry `0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd`
@@ -40,7 +49,7 @@ Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 
 ## Exact deploy contents (when word is given)
 Contracts, in order, Polygon mainnet, deployer = owner wallet:
-1. `BoltedAudioValueRegistryV2(usdc, FeeSchedule(10000×5), 450000) [no treasury arg: owner/treasury pinned CREATOR]` (no WOTS verifier contract — anchor proof is local-only, signature never on-chain)
+1. `BoltedAudioValueRegistryV2(usdc, treasury, FeeSchedule(10000×5), 450000)` (no WOTS verifier contract — anchor proof is local-only, signature never on-chain)
    - usdc = native Polygon USDC `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359`
    - treasury = pay wallet `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27`
    - fees all $0.01 (pin fee $0.01); `minPinPrice=450000` locked:
@@ -50,7 +59,7 @@ Contracts, in order, Polygon mainnet, deployer = owner wallet:
 3. `registry.setCommissionRouter(campaignsV2)` (initial set; later rotation timelocked 2 days). Owner should be multisig; two-step owner transfer.
 4. Optional, separate word: `BavStorageLedger(usdc, pricePerByteYear,
    graceSeconds)` + `BavProfileIdentity()` — storage price must encode
-   Mr Redd ruling4 simulation arg: `BavStorageLedger(usdc, 9, 7776000)` — pricePerByteYear=9 scaled by PRICE_SCALE=20000, exact $0.45/GB/year (1,000,000,000 bytes -> 450,000 micro-USDC; 10MB -> 4,500). Upfront wallet prepay per entry; each prepay/top-up is a continuous vesting addition. Ledger has NO top-up mandate: mandate requirement = wallet-level bounded cap + expiry + revocable (session-key/allowance), never unlimited approve, no custody; until that exists top-up is payer-initiated prepay only.
+   first-GB-free + $0.05/GB/month policy off-chain; ledger alone does not.
 5. Register workpiece + MP4, mint deck, `setEntryGate`, pin first copies.
 App/server flip, same release:
 - `app/index.html`: `CONTRACT_ADDRESS`=V2, `REGISTRY_V2=true`, campaigns

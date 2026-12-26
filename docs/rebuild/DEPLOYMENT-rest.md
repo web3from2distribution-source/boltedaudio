@@ -1,5 +1,7 @@
 # Deployment directions — owner executes later; nothing done here
 
+> SUPERSEDED 2026-12-25 rulings: 41C no campaigns/router wiring; external libraries deploy/link first; entry any BAV NFT. Use deploy/V2-DEPLOYMENT-DIRECTIONS.md.
+
 No deploy/migration/repo edit/post/transaction was performed for this
 package. Order: decisions (DECISIONS.md) → staging → contracts → server →
 app → catalog pin → verification. Testnet/staging first, always.
@@ -26,7 +28,7 @@ app → catalog pin → verification. Testnet/staging first, always.
    BavStorageAndIdentity; compiler 0.8.24, EVM cancun, viaIR ON,
    optimizer 200 (without viaIR registry hits stack-too-deep — verified).
 2. Deploy order: BavStorageLedger + BavProfileIdentity (independent) →
-   BoltedAudioValueRegistryV2(usdc, fees all 10000, minPinPrice) [no treasury arg: owner/treasury pinned CREATOR 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27]
+   BoltedAudioValueRegistryV2(usdc, treasury, fees all 10000, minPinPrice)
    → BoltedCommissionCampaignsV2(registry) → registry.setCommissionRouter
    (campaigns) [set-once, check address twice] → setBindingAttestor /
    ledger.setAttestor / identity.setVerifier if ruled.

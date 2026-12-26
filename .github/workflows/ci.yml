@@ -1,0 +1,24 @@
+name: CI
+# Ruling 37A: tests + size + secret gate before any deploy.
+on: [push, pull_request]
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Secret scan (36A)
+        run: bash scripts/secret-scan.sh
+      - name: Install
+        run: npm ci || npm install
+      - name: Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+      - name: Build + size gate (38)
+        run: forge build && node scripts/size-gate.mjs
+      - name: Full proof
+        run: npm run proof
+      - name: Slither gate (docs/SLITHER-TRIAGE.md)
+        run: |
+          pip install slither-analyzer==0.11.6
+          slither contracts/v2 --exclude-dependencies --exclude arbitrary-send-erc20,incorrect-equality --exclude-low --exclude-informational --fail-medium

@@ -202,71 +202,75 @@ The version byte is how the player tells them apart.
 ## Binding (URI-swap protection)
 
 `updateTrackURIs` lets the artist change `mediaURI` after sales, and
-nothing on-chain binds a URI to `contentHash`. Binding is split between
-server and player, because the server must not decrypt masters:
-
-Server, before key release:
+nothing on-chain binds a URI to `contentHash`. Binding is server-side
+(ruling 13: the server decrypts for streaming, the browser never
+holds a key):
 
 1. the on-chain `mediaURI` must be the URI the server issued for that
    `contentHash` (same IPFS CID in any gateway form, or same `/media/`
    path if the host moved),
 2. the stored ciphertext manifest must match the recorded
-   `ciphertextHash` (v1 beta-sized containers are also whole-hash
-   verified server-side; v2 integrity is per-piece GCM + player hash), and
+   `ciphertextHash`,
 3. the wrapped key must unwrap to a key whose SHA-256 is the recorded
-   `keyHash`.
+   `keyHash`, and
+4. before emitting the first streamed byte, the server decrypts and
+   requires `SHA-256(plaintext)` == the bound hash (on-chain
+   `contentHash`; samples: recorded `sampleHash`) — a verify pass,
+   then an emit pass, skipped only when the commit manifest already
+   recorded that exact verified hash. Per-piece GCM tags authenticate
+   every segment either way.
 
-Player, before playback:
-
-4. `SHA-256(decrypted plaintext)` must equal the on-chain
-   `contentHash` (samples: the recorded `sampleHash`, returned by
-   `/sample`).
-
-Any mismatch: no key (server) or no playback (player), one generic
-failure. Together these close the URI-swap hole without the server ever
-touching plaintext.
+Any mismatch: no stream, one generic failure.
 
 ## Sample policy
 
-Samples are client-encrypted exactly like
-masters (own key, own `.boltenc`), so reading `tracks(trackId).sampleURI`
-directly yields ciphertext, not a free preview. `POST /sample` releases
-the sample key only with a fresh wallet signature, an on-chain profile,
-and entitlement: `hasHeardSample(trackId, wallet)` (the once-paid $0.01
+Samples are client-encrypted exactly like masters (own key, own
+`.boltenc`), so reading `tracks(trackId).sampleURI` directly yields
+ciphertext, not a free preview. `POST /sample` issues a bound stream
+session only with a fresh wallet signature, an on-chain profile, and
+entitlement: `hasHeardSample(trackId, wallet)` (the once-paid $0.01
 record) or being the track's artist, cross-checked against
 `getSamplePlayback().unlocked`. No event scanning, no
 one-payment-one-listen: once entitled, always entitled.
 
 An artist may instead register a plain, self-hosted `sampleURI` as
-marketing. The server then returns it with `key: null, format: "plain"`.
-That is the artist's explicit choice; the default upload path encrypts.
+marketing. The server then returns it with `stream: false,
+format: "plain"`. That is the artist's explicit choice; the default
+upload path encrypts.
 
-## Session-bound key release
+## Session-bound watermarked streaming (ruling 13 D+watermark)
 
-`/play` and `/sample` return, alongside the key:
+`/play` and `/sample` return a stream session, never a key:
 
 ```json
-{ "key": "<base64 32 bytes>", "url": "<https ciphertext URL>",
-  "format": "boltenc-v2", "sessionToken": "<hmac token>",
-  "expiresAt": "<ISO time>", "expiresInSeconds": 600 }
+{ "stream": true, "watermark": true, "format": "boltenc-v2",
+  "sessionToken": "<hmac token>", "expiresAt": "<ISO time>",
+  "expiresInSeconds": 600 }
 ```
 
-The session token is HMAC-SHA256 over `{scope, wallet, id, exp, jti}`
-with the server's `SESSION_SECRET` (per-boot random if unset — sessions
-then die on restart). `POST /session {sessionToken}` reports validity.
-The app **must** hold the key in memory only — never localStorage,
-IndexedDB, disk, or logs — and clear it on lock, logout, track change,
-and expiry. Re-play after expiry re-runs the full alignment gate, so a
-transfer or freeze between sessions revokes playback.
+The session token is HMAC-SHA256 over `{scope, wallet, id, exp, jti,
+stream, sample, contentHash, trackId, mediaType, watermarkId}` with
+the server's `SESSION_SECRET`. `watermarkId` is derived from the
+session secret + binding + jti and is never returned to the client.
+`POST /stream {sessionToken}` decrypts server-side piece by piece,
+embeds the per-session watermark (MP4 free box / WAV LIST INFO + PCM
+LSB / MP3 ID3v1-style trailer), and streams plaintext segments with
+`Cache-Control: no-store`. The app assembles segments into a
+temporary blob and refuses any response carrying a raw key. Re-play
+after expiry re-runs the full alignment gate. Ease of use is
+unchanged: press Play.
 
 ## Honest limits
 
-- **Analog hole:** anyone who can hear it can re-record it. Watermarking
-  per buyer is the later deterrent, not cryptography.
-- **Legitimate owner extraction:** a determined owner with dev tools can
-  pull the key/plaintext from their own browser. No web player prevents
-  this. The lock's job is that non-owners, ex-owners, and link-sharers
-  get nothing but ciphertext.
+- **Analog hole:** anyone who can hear it can re-record it. The
+  per-session watermark (ruling 13) traces a leaked copy to the
+  session that played it; it is a forensic deterrent, not
+  cryptography, and re-encoding/metadata stripping defeats it.
+- **Legitimate owner extraction:** since ruling 13 the raw track key
+  never reaches a browser, so one owner cannot extract a universal
+  key that unlocks every copy forever. A determined owner can still
+  save the streamed plaintext of their own session — watermarked.
+  Non-owners, ex-owners, and link-sharers get nothing but ciphertext.
 - **Server compromise / custody:** the server never receives plaintext,
   but its filesystem holds the server private key and every wrapped
   track key (mode 0600). Whoever holds that private key plus the public
@@ -288,7 +292,7 @@ transfer or freeze between sessions revokes playback.
   wallet key can re-anchor a fresh pattern and bypass the file; seed
   theft alone grants nothing (wallet signature + ownership still
   required). The honest claim is possession-of-file + ownership
-  alignment, enforced at key release.
+  alignment, enforced at stream issue.
 - **Plain masters:** if an artist registers a plain `mediaURI` outside
   this flow, it is public forever and no server check can unpublish it.
   The app should refuse plain-master registration for production

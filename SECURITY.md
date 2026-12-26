@@ -110,10 +110,11 @@ coordinate disclosure once a fix is ready.
 - Libraries: `@noble/post-quantum` 0.8.0 and `@noble/curves` 2.5.0
   (with `@noble/hashes` 2.5.0), pinned to exact versions in
   `package.json` / `package-lock.json` for the key server. The app
-  loads the same pinned top-level versions from the jsDelivr CDN
-  (`+esm` bundles; transitive dependencies are resolved by jsDelivr,
-  and no SRI is applied to dynamically generated bundles), lazily,
-  only when an artist uploads (fans never load them). The app refuses
+  loads NO remote scripts (ruling 17A): ethers 6.13.4 and the noble
+  closure are vendored under `app/vendor/` at pinned versions with
+  sha256 hashes in `app/vendor/MANIFEST.json`, SRI on ethers, and a
+  CSP with `script-src 'self'` (plus 'unsafe-inline' solely for the
+  single-file inline app). The app refuses
   to upload if the server key algorithm is wrong, the fingerprint does
   not match the served key, or — when the operator sets
   `EXPECTED_SERVER_KEY_FINGERPRINT` in the app at deploy time — the
@@ -122,8 +123,8 @@ coordinate disclosure once a fix is ready.
   (trust-on-first-use).
   Noble is a widely audited, dependency-light library family; pinning
   exact versions means no silent upstream change reaches artists or
-  the server. Reviewers should verify the pinned versions and the CDN
-  paths in `app/index.html` (`loadWrapLibs`).
+  the server. Reviewers should verify `app/vendor/MANIFEST.json` hashes against
+  the vendored files (test/app-vendor-sri.test.mjs does this).
 
 ## Review process (standing rule)
 

@@ -5,7 +5,11 @@ compatibility_date = "2026-12-01"
 # R2 bucket bav-media-r2 created 2026-12-22. New ciphertext streams to
 # R2 (MEDIA_R2, multipart object + .bak double-back); KV MEDIA stays
 # attached as the legacy fallback for ciphertext/covers already stored
-# there. Storage charge: first GB free, then $0.05/GB/month, separate line.
+# there. Rulings 27-revised/39B: NO storage limit and NO
+# storage-payment gate — unlimited catalog. storage_ledger is
+# bookkeeping only, never a refusal. Per-wallet RATE_* caps stay. Wallet auth is EIP-712
+# only (26A; domain BoltedAudio/2/chain 137/BAV_ADDRESS below), with
+# a fresh signature per upload chunk and at commit (28A).
 
 [vars]
 RPC_URL = "https://polygon-bor-rpc.publicnode.com"
@@ -13,6 +17,10 @@ RPC_URL = "https://polygon-bor-rpc.publicnode.com"
 # so one down endpoint cannot block an upload session.
 RPC_URLS = "https://polygon-rpc.com,https://polygon.llamarpc.com"
 BAV_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd"
+# Ruling 50A flip: set REGISTRY_V2 = "1" AND BAV_ADDRESS to the verified
+# V2 registry in the SAME deploy as the app REGISTRY_V2/address flip.
+# "0" = live V1 shapes. Never flip one without the other.
+REGISTRY_V2 = "0"
 SESSION_TTL_SECONDS = "600"
 MAX_UPLOAD_BYTES = "2000000000"
 # Entry gate (BAV app only; dbprecept.us stays open). ENTRY_TRACK_ID = "0"
@@ -22,13 +30,42 @@ MAX_UPLOAD_BYTES = "2000000000"
 # redeploy — member play/upload then require owning a key copy ($0.45,
 # 1 penny/minute x 45) with its WOTS line aligned, checked every entry.
 # ENTRY_CREATOR_WALLET is the sole bypass (owner/treasury pay wallet).
+# ENTRY_REQUIRED = "1" makes an unset/0 ENTRY_TRACK_ID fail closed
+# (27A): member play/upload/entry are denied for everyone, creator
+# included, until ENTRY_TRACK_ID is set — use it once the gate must
+# never silently be open. "0" keeps the deploy-safe not-yet-activated
+# behavior above. Samples/storefront stay open either way.
 ENTRY_TRACK_ID = "0"
+ENTRY_REQUIRED = "0"
 ENTRY_CREATOR_WALLET = "0x118Fc9f45223FF1D2a0D4631E141938b2160BB27"
-# PUBLIC_BASE_URL = "https://bav-key-server.<account>.workers.dev"  # optional; defaults to request origin
+# Chain truth: endpoints must prove chainId 137 and a quorum of 2
+# must agree at one pinned block (RPC_QUORUM = "1" restores
+# single-endpoint reads at the operator's risk).
+RPC_QUORUM = "2"
+# Per-wallet abuse caps (loophole scan Critical 3). Storage is
+# accounted in D1 storage_ledger (bookkeeping only, no limit/gate).
+RATE_SIGNED_PER_HOUR = "600"
+RATE_UPLOAD_SESSION_PER_HOUR = "60"
+RATE_UPLOAD_COMMIT_PER_HOUR = "60"
+RATE_COVER_PER_HOUR = "60"
+RATE_CHUNK_PER_HOUR = "5000"
+RATE_SPONSOR_PER_HOUR = "20"
+# Gas sponsorship (ruling 11A) stays OFF unless both are set:
+# SPONSOR_GAS_ENABLED = "1"
+# SPONSOR_MAX_GAS_WEI = "1000000000000000"
+# PUBLIC_BASE_URL = "https://bav-key-server.<account>.workers.dev"  # SET THIS at deploy: issued cover/media URIs bind to it (host-poisoning guard); unset falls back to request origin
 # PINATA_GATEWAY = "https://gateway.pinata.cloud"                 # only for legacy ipfs:// URIs
 
 # Secrets (never in this file): wrangler secret put SERVER_KEY_JSON
 #                               wrangler secret put SESSION_SECRET
+
+# Commit-time decrypt-verify hashes the plaintext of up to a 2 GB
+# master in one request; the default 30 s CPU budget is too tight.
+# Workers Paid allows raising cpu_ms to 300000. If the account is
+# on the Free plan this section must be removed before deploy and
+# large-file commits will be CPU-capped (fail closed, retryable).
+[limits]
+cpu_ms = 300000
 
 [[d1_databases]]
 binding = "DB"

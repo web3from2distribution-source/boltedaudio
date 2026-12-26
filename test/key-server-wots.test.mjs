@@ -23,7 +23,8 @@ import crypto from "node:crypto";
 import {
   createRoutes, unlockChallenge, decryptBoltenc, encryptBoltenc, sha256Hex,
   wrapTrackKey, unwrapTrackKey, generateServerKeypair, parseServerKeypair,
-  serializeServerKeypair, WRAP_ALGORITHM, WRAPPED_KEY_BYTES, ABI
+  serializeServerKeypair, WRAP_ALGORITHM, WRAPPED_KEY_BYTES, ABI,
+  canonicalPayloadHash, bavActionTypedData, eip712Digest
 } from "../bav-key-server.mjs";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { x25519 } from "@noble/curves/ed25519.js";
@@ -137,11 +138,20 @@ const masterPart = () => clientEncrypt(master, masterHash, "master");
 const samplePart = () => ({ sampleHash, ...clientEncrypt(sampleClip, masterHash, "sample") });
 
 let nonce = 0;
+// Ruling 26A: EIP-712 only, same body shape as the Worker.
 async function signed(wallet, action, id, extra = {}) {
-  const message = `BAV|${action}|${id}|${Date.now()}|n${++nonce}`;
-  return { wallet: wallet.address, message,
-           signature: await wallet.signMessage(message), ...extra };
+  const body = { wallet: wallet.address, ...extra };
+  const typed = { action, id: String(id),
+    payloadHash: canonicalPayloadHash(body), timestamp: Date.now(),
+    nonce: `nonce-${String(++nonce).padStart(6, "0")}` };
+  const td = bavActionTypedData({ registry, wallet: wallet.address, ...typed });
+  assert.equal(eip712Digest({ registry, wallet: wallet.address, ...typed }),
+    ethers.TypedDataEncoder.hash(td.domain, td.types, td.message));
+  return { ...body, typed,
+    signature: await wallet.signTypedData(td.domain, td.types, td.message) };
 }
+// /upload commits sign uploadCommit/0 (cover-only would be
+// upload/<trackId>); play/sample unchanged.
 const playBody = (wallet, wots) => signed(wallet, "play", 42, { tokenId: 42, wots });
 const sampleBody = (wallet) => signed(wallet, "sample", 7, { trackId: 7 });
 const fanLine = () => makeLine(fanSeed, registry, fan.address, 42, 7);
@@ -213,42 +223,42 @@ await ok("app hybridWrapTrackKey code path interops with server unwrap", async (
 });
 
 await rejects("plaintext master upload rejected outright",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, plaintext: master.toString("base64")
   })), /plaintext uploads are rejected/);
 
 await rejects("plaintext sample upload rejected outright",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     sample: sampleClip.toString("base64")
   })), /plaintext uploads are rejected/);
 
 await rejects("non-container ciphertext rejected",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     ciphertext: Buffer.from("not a boltenc container at all.....").toString("base64")
   })), /not a .boltenc v1 container/);
 
 await rejects("ciphertextHash mismatch rejected",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     ciphertextHash: sha256Hex(Buffer.from("other"))
   })), /ciphertextHash does not match/);
 
 await rejects("unwrapped/raw track key rejected (wrappedKey wrong size)",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     wrappedKey: crypto.randomBytes(32).toString("base64")
   })), /wrappedKey must be/);
 
 await rejects("garbage wrapped key (right size, wrong wrap) rejected at upload",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     wrappedKey: (() => { const g = crypto.randomBytes(WRAPPED_KEY_BYTES); g[0] = 2; return g.toString("base64"); })()
   })), /does not unwrap|does not match keyHash/);
 
 await rejects("legacy RSA-sized wrapped key rejected at upload (no RSA compat)",
-  async () => routes.upload(await signed(artist, "upload", 0, {
+  async () => routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     wrappedKey: crypto.randomBytes(384).toString("base64")
   })), /hybrid-wrapped|RSA wraps are rejected/);
@@ -256,14 +266,14 @@ await rejects("legacy RSA-sized wrapped key rejected at upload (no RSA compat)",
 await rejects("wrapped key for a different track rejected at upload (label binding)",
   async () => {
     const otherHash = sha256Hex(Buffer.from("other master"));
-    return routes.upload(await signed(artist, "upload", 0, {
+    return routes.upload(await signed(artist, "uploadCommit", 0, {
       trackId: 0, contentHash: masterHash,
       ...clientEncrypt(master, otherHash, "master")
     }));
   }, /does not unwrap|does not match keyHash/);
 
 await ok("artist upload (pre-registration) of ciphertext returns contentHash + URIs", async () => {
-  const out = await routes.upload(await signed(artist, "upload", 0, {
+  const out = await routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart(),
     sample: samplePart()
   }));
@@ -287,7 +297,7 @@ await ok("artist upload (pre-registration) of ciphertext returns contentHash + U
 await ok("re-upload by same artist returns existing record, key not rotated", async () => {
   const keyBefore = fs.readFileSync(`${dataDir}/keys/${uploaded.contentHash}.wrapped.key`, "utf8");
   // Even a fresh client encryption (new key/container) must not rotate.
-  const out = await routes.upload(await signed(artist, "upload", 7, {
+  const out = await routes.upload(await signed(artist, "uploadCommit", 0, {
     trackId: 7, contentHash: masterHash, ...masterPart()
   }));
   assert.equal(out.json.alreadyStored, true);
@@ -301,40 +311,48 @@ await rejects("upload claiming different contentHash for existing track rejected
   async () => {
     const other = Buffer.from("swapped master");
     const otherHash = sha256Hex(other);
-    return routes.upload(await signed(artist, "upload", 7, {
+    return routes.upload(await signed(artist, "uploadCommit", 0, {
       trackId: 7, contentHash: otherHash,
       ...clientEncrypt(other, otherHash, "master")
     }));
   }, /does not match on-chain contentHash/);
 
 await rejects("upload by non-artist for existing track rejected",
-  async () => routes.upload(await signed(stranger, "upload", 7, {
+  async () => routes.upload(await signed(stranger, "uploadCommit", 0, {
     trackId: 7, contentHash: masterHash, ...masterPart()
   })), /no on-chain profile|not this track's artist/);
 
 await rejects("same master uploaded by a different artist rejected",
-  async () => routes.upload(await signed(fan, "upload", 0, {
+  async () => routes.upload(await signed(fan, "uploadCommit", 0, {
     trackId: 0, contentHash: masterHash, ...masterPart()
   })), /upload rejected/);
 
 // --- /play alignment gate ---
-await ok("valid owner + WOTS line + canPlay releases key that decrypts to the master", async () => {
+await ok("valid owner + WOTS line + canPlay: stream session only, server decrypts + watermarks (ruling 13)", async () => {
   const out = await routes.play(await playBody(fan, fanLine()));
-  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
-  assert.equal(out.json.url, `https://gw.example/ipfs/${uploaded.mediaURI.slice(7)}`);
+  assert.equal(out.json.key, undefined);
+  assert.equal(out.json.stream, true);
+  assert.equal(out.json.watermark, true);
   assert.equal(out.json.contentHash, uploaded.contentHash);
   assert.equal(out.json.format, "boltenc-v1");
   assert.ok(out.json.sessionToken && out.json.expiresInSeconds === 600);
-  const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.boltenc`);
-  const plain = decryptBoltenc(cipher, Buffer.from(out.json.key, "base64"));
-  assert.deepEqual(plain, master);
-  assert.equal(sha256Hex(plain), chain.track.contentHash);
+  const streamed = await routes.stream({ sessionToken: out.json.sessionToken });
+  assert.deepEqual(streamed.raw.subarray(0, master.length), master);
+  assert.equal(streamed.raw.length, master.length + 128);
+  assert.ok(streamed.raw.includes(Buffer.from("BAVWM1:")));
+  assert.equal(streamed.headers["X-BAV-Watermark"], "session");
+  const out2 = await routes.play(await playBody(fan, fanLine()));
+  const streamed2 = await routes.stream({ sessionToken: out2.json.sessionToken });
+  assert.notDeepEqual(streamed2.raw, streamed.raw); // per-session watermark
+  await assert.rejects(
+    () => routes.stream({ sessionToken: out.json.sessionToken.slice(0, -2) + "xx" }),
+    /bad session/);
   const s = await routes.session({ sessionToken: out.json.sessionToken });
   assert.equal(s.json.valid, true);
   assert.equal(s.json.scope, "play");
 });
 
-await rejects("copycat track registration cannot obtain key release (artist binding)",
+await rejects("copycat track registration cannot obtain stream (artist binding)",
   async () => {
     const realArtist = chain.track.artist;
     chain.track.artist = stranger.address; // copycat re-registers same URI/hash
@@ -379,7 +397,8 @@ await ok("ex-owner rejected after transfer; new owner with own line plays", asyn
     /unlock alignment failed/);
   const out = await routes.play(await playBody(
     buyer, makeLine(buyerSeed, registry, buyer.address, 42, 7)));
-  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
+  assert.equal(out.json.stream, true);
+  assert.equal(out.json.key, undefined);
   chain.owner = fan.address;
   chain.anchored = fanLine().pkHash;
 });
@@ -392,7 +411,7 @@ await ok("artist mediaURI swap after sales rejected (URI binding)", async () => 
   chain.track.mediaURI = saved;
 });
 
-await ok("tampered wrapped key releases nothing (unwrap/keyHash binding)", async () => {
+await ok("tampered wrapped key issues no stream (unwrap/keyHash binding)", async () => {
   const p = `${dataDir}/keys/${uploaded.contentHash}.wrapped.key`;
   const wrapped = fs.readFileSync(p, "utf8");
   const bad = Buffer.from(wrapped, "base64"); bad[10] ^= 0xff;
@@ -427,6 +446,26 @@ await ok("replayed wallet signature rejected", async () => {
   await assert.rejects(() => routes.play(body), /replayed/);
 });
 
+await rejects("legacy BAV plain signature rejected (26A)", async () => {
+  const message = `BAV|play|42|${Date.now()}|nonce-legacy1`;
+  return routes.play({ wallet: fan.address, tokenId: 42,
+    wots: fanLine(), message,
+    signature: await fan.signMessage(message) });
+}, /bad message/);
+
+await rejects("legacy BAV2 plain signature rejected (26A)", async () => {
+  const body = { wallet: fan.address, tokenId: 42, wots: fanLine() };
+  const message = `BAV2|137|${registry}|${fan.address}|play|42|` +
+    `${canonicalPayloadHash(body)}|${Date.now()}|nonce-v20001`;
+  return routes.play({ ...body, message,
+    signature: await fan.signMessage(message) });
+}, /bad message/);
+
+await rejects("EIP-712 tampered payload rejected (26A)", async () => {
+  const body = await playBody(fan, fanLine());
+  return routes.play({ ...body, tokenId: 43 });
+}, /bad message/);
+
 // --- /sample entitlement gate ---
 await rejects("sample without on-chain entitlement rejected",
   async () => routes.sample(await sampleBody(fan)), /sample alignment failed/);
@@ -438,23 +477,27 @@ await rejects("sample without profile rejected even if entitled",
     finally { chain.heard.delete(`7:${stranger.address.toLowerCase()}`); }
   }, /sample alignment failed/);
 
-await ok("sample with hasHeardSample entitlement releases sample key", async () => {
+await ok("sample with hasHeardSample entitlement: stream session, no key (ruling 13)", async () => {
   chain.heard.add(`7:${fan.address.toLowerCase()}`); // hearSample paid once
   const out = await routes.sample(await sampleBody(fan));
   assert.equal(out.json.format, "boltenc-v1");
-  assert.equal(out.json.sampleHash, sampleHash); // player verifies decrypted sample
-  assert.match(out.json.url, /^https:\/\/gw\.example\/ipfs\/bafyTEST/);
-  const cipher = fs.readFileSync(`${dataDir}/media/${uploaded.contentHash}.sample.boltenc`);
-  const plain = decryptBoltenc(cipher, Buffer.from(out.json.key, "base64"));
-  assert.deepEqual(plain, sampleClip);
-  // Once entitled, always entitled: repeat listen still releases.
+  assert.equal(out.json.sampleHash, sampleHash);
+  assert.equal(out.json.key, undefined);
+  assert.equal(out.json.stream, true);
+  const streamed = await routes.stream({ sessionToken: out.json.sessionToken });
+  assert.deepEqual(streamed.raw.subarray(0, sampleClip.length), sampleClip);
+  assert.ok(streamed.raw.includes(Buffer.from("BAVWM1:")));
+  // Once entitled, always entitled: repeat listen still streams,
+  // with a fresh per-session watermark.
   const again = await routes.sample(await sampleBody(fan));
-  assert.equal(again.json.key, out.json.key);
+  const streamed2 = await routes.stream({ sessionToken: again.json.sessionToken });
+  assert.notDeepEqual(streamed2.raw, streamed.raw);
 });
 
 await ok("artist hears own sample without payment record", async () => {
   const out = await routes.sample(await sampleBody(artist));
-  assert.equal(Buffer.from(out.json.key, "base64").length, 32);
+  assert.equal(out.json.stream, true);
+  assert.equal(out.json.key, undefined);
 });
 
 await ok("tampered session token rejected", async () => {

@@ -1,0 +1,63 @@
+// Rulings 7-8 reserve, 41C campaigns off, 43A fiat escrow.
+import assert from "node:assert";
+import fs from "node:fs";
+import { reserveState, reserveClearsLastTx, escrowRelease,
+  CAMPAIGNS_ENABLED, RESERVE_USDC_MIN, RESERVE_POL_MIN }
+  from "../app/bav-policy.mjs";
+
+let passed = 0;
+const ok = (n, c) => { assert(c, n); passed++; console.log("ok -", n); };
+const U = RESERVE_USDC_MIN, P = RESERVE_POL_MIN;
+
+ok("7 open above both minimums",
+  reserveState(U + 1n, P + 1n, false).state === "open");
+ok("8 exact USDC minimum = one last tx",
+  reserveState(U, P + 1n, false).state === "last-tx");
+ok("8 exact POL minimum = one last tx",
+  reserveState(U + 1n, P, false).state === "last-tx");
+ok("8 both exact = one last tx",
+  reserveState(U, P, false).state === "last-tx");
+ok("8 last tx used at exact minimum = locked top-up",
+  reserveState(U, P, true).state === "locked" &&
+  reserveState(U, P, true).topUpRequired === true);
+ok("8 below either minimum = locked immediately",
+  reserveState(U - 1n, P + 1n, false).state === "locked" &&
+  reserveState(U + 1n, P - 1n, false).state === "locked");
+ok("8 exact + below = locked, no last tx",
+  reserveState(U, P - 1n, false).state === "locked");
+ok("8 top-up above both clears/re-arms",
+  reserveClearsLastTx(U + 1n, P + 1n) &&
+  !reserveClearsLastTx(U, P + 1n) && !reserveClearsLastTx(U + 1n, P));
+
+ok("41C campaigns disabled", CAMPAIGNS_ENABLED === false);
+const app = fs.readFileSync(new URL("../app/index.html", import.meta.url), "utf8");
+ok("41C app: no campaigns tab, router never wired, resale is commission",
+  !app.includes('<button data-tab="campaigns">') &&
+  app.includes("const CAMPAIGNS_ENABLED = false") &&
+  app.includes("const campaignsDeployed = false") &&
+  app.includes("resale/P2P is the commission sale"));
+ok("7-8 app: reserve gate, mandatory top-up, MetaMask swap, no custody",
+  app.includes("refreshReserveGate") &&
+  app.includes("Mandatory top-up") &&
+  app.includes("Swapping in MetaMask is fully functional") &&
+  app.includes("Bolted holds none of your tokens") &&
+  app.includes("consumeReserveLastTxIfNeeded"));
+
+ok("43A crypto settles instantly",
+  escrowRelease({ rail: "crypto", paidAt: 0, now: 0,
+    disputeWindowSeconds: 999, chargeback: false }).release === true);
+for (const rail of ["stripe", "paypal", "plaid", "card"]) {
+  assert(escrowRelease({ rail, paidAt: 100, now: 150,
+    disputeWindowSeconds: 100, chargeback: false }).release === false, rail);
+  assert(escrowRelease({ rail, paidAt: 100, now: 200,
+    disputeWindowSeconds: 100, chargeback: false }).release === true, rail);
+  const cb = escrowRelease({ rail, paidAt: 100, now: 150,
+    disputeWindowSeconds: 100, chargeback: true });
+  assert(cb.release === false && cb.refund === true, rail + " chargeback");
+}
+passed++; console.log("ok - 43A fiat escrow holds, releases, chargeback refunds");
+ok("43A unknown rail never releases",
+  escrowRelease({ rail: "wire", paidAt: 0, now: 10 ** 9,
+    disputeWindowSeconds: 0, chargeback: false }).release === false);
+
+console.log(`bav-policy-rulings: ${passed} passed`);

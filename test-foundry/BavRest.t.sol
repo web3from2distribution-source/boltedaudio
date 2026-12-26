@@ -8,7 +8,7 @@ import "../contracts/v2/BavStorageAndIdentity.sol";
 // Do NOT call these passed until forge output exists.
 interface Vm { function prank(address) external; function expectRevert() external;
     function warp(uint256) external; }
-contract MockUSDC2 { function decimals() external pure returns (uint8) { return 6; }
+contract MockUSDC2 {
     mapping(address=>uint256) public balanceOf;
     mapping(address=>mapping(address=>uint256)) public allowance;
     function mint(address t,uint256 a) external { balanceOf[t]+=a; }
@@ -19,26 +19,25 @@ contract MockUSDC2 { function decimals() external pure returns (uint8) { return 
         require(balanceOf[f]>=a && allowance[f][msg.sender]>=a,"mock");
         allowance[f][msg.sender]-=a; balanceOf[f]-=a; balanceOf[t]+=a; return true; }
 }
-contract MockMintReadyLedger { function mintReadyFor(bytes32,address,uint8) external pure returns (bool) { return true; } }
 contract BavRestTest {
     Vm vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
     BavStorageLedger ledger;
-    address artist=address(0xA1); address fan=address(0xF1); address treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27 /* CREATOR pinned */;
+    address artist=address(0xA1); address fan=address(0xF1); address treasury=address(0x7);
     address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc), address(new MockMintReadyLedger()),
+        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000),450_000);
         camp=new BoltedCommissionCampaignsV2(address(reg));
-        vm.prank(treasury); reg.setCommissionRouter(address(camp));
-        ledger=new BavStorageLedger(address(usdc),20000,90 days);
+        reg.setCommissionRouter(address(camp));
+        ledger=new BavStorageLedger(address(usdc),1,90 days);
         usdc.mint(artist,100_000_000); usdc.mint(fan,100_000_000);
         vm.prank(artist); usdc.approve(address(reg),type(uint256).max);
         vm.prank(fan); usdc.approve(address(reg),type(uint256).max);
         vm.prank(artist); usdc.approve(address(ledger),type(uint256).max);
-        vm.prank(artist); reg.createAccount(); vm.prank(fan); reg.createAccount(); vm.prank(affiliate); reg.createAccount(); vm.prank(artist); track=reg.createTrack(450_000,bytes32(uint256(1)),MediaType.MP3,
-            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
+        vm.prank(artist); track=reg.createTrack(450_000,bytes32(uint256(1)),MediaType.MP3,
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
     }
     function hashes(uint256 n,uint256 base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n); for(uint256 i=0;i<n;i++) h[i]=bytes32(base+i); }
@@ -82,13 +81,13 @@ contract BavRestTest {
     // 19 URI/hash/media/cover truth, direct-call bypass fails
     function testTrackTruth() public {
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(2)),MediaType.MP3,
-            "https://cdn.example/plain.mp3","","https://cdn.example/c.png");
+            "https://cdn.example/plain.mp3","","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(0),MediaType.MP4,
-            "https://cdn.example/a.boltenc","","https://cdn.example/c.png");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(3)),MediaType.None,
-            "https://cdn.example/a.boltenc","","https://cdn.example/c.png");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(4)),MediaType.WAV,
-            "https://cdn.example/a.boltenc","","");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","");
     }
     // 24 pin floor + campaign seller/inventory + unified expiry
     function testPinFloorCampaignExpiry() public {
@@ -106,7 +105,7 @@ contract BavRestTest {
     function testPausedExit() public {
         vm.prank(artist); reg.bulkMint(track,10,1,100_000,hashes(10,3000));
         vm.prank(artist); reg.pinForSale(1,450_000);
-        vm.prank(treasury); reg.setPaused(true,bytes32(uint256(9)));
+        reg.setPaused(true,bytes32(uint256(9)));
         vm.prank(artist); reg.unpinFromSale(1);
         uint256 b=usdc.balanceOf(artist);
         vm.prank(artist); reg.sendCopy(1,fan); // exit, fee waived
@@ -121,7 +120,7 @@ contract BavRestTest {
         vm.prank(artist); ledger.prepay(ch,1000,1);
         vm.prank(artist); ledger.refundUnused(ch);
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        vm.prank(treasury); ledger.setAttestor(address(this));
+        ledger.setAttestor(address(this));
         ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         require(!ledger.sweepAllowed(ch),"committed never sweep");
         vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch);
@@ -147,7 +146,7 @@ contract BavRestTest {
     // Exact $0.57 workpiece cases: artist1 $0.01, fan1 $0.58, artist10 $0.10, fan10 $5.80
     function testExact57QuoteCases() public {
         vm.prank(artist); uint256 t57=reg.createTrack(570_000,bytes32(uint256(57)),MediaType.MP4,
-            "https://cdn.example/v.boltenc","https://cdn.example/s.boltenc","https://cdn.example/c.png");
+            "https://cdn.example/v.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
         (uint256 a,uint256 t,uint256 tot)=reg.quoteMint(artist,t57,1);
         require(a==0&&t==10_000&&tot==10_000,"artist1 $0.01");
         (a,t,tot)=reg.quoteMint(fan,t57,1);

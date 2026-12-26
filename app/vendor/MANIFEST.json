@@ -1,0 +1,149 @@
+{
+  "note": "Self-hosted pinned browser dependencies (ruling 17A). No CDN scripts. sha256 covers every vendored file except this MANIFEST.json itself. Ethers bytes are the exact 6.13.4 UMD build previously loaded from jsDelivr (SRI sha384 unchanged); noble files are the unmodified JS closure of the entry points below from node_modules at the pinned versions, relative imports preserved, @noble/hashes/* bare specifiers resolved by the importmap in app/index.html.",
+  "entryPoints": [
+    "ethers-6.13.4/ethers.umd.min.js",
+    "@noble/post-quantum/ml-kem.js",
+    "@noble/curves/ed25519.js",
+    "@noble/hashes/sha2.js"
+  ],
+  "packages": {
+    "ethers": "6.13.4",
+    "@noble/post-quantum": "0.8.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0"
+  },
+  "files": {
+    "@noble/curves/LICENSE": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 1109,
+      "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+    },
+    "@noble/curves/abstract/curve.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 36093,
+      "sha256": "5061fc109b9f6a6404640f8b4b4cc825cc8141cdd9c4f8b342e09ecaf2fdfb81"
+    },
+    "@noble/curves/abstract/edwards.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 34318,
+      "sha256": "1aa0bf092d892e3783aab6c3f394d5ef4123a2a20e5f5a17591d1c354f41765b"
+    },
+    "@noble/curves/abstract/fft.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 26942,
+      "sha256": "12f08491f0cab34d255f134d75e7ab1c8afae7383900407567ce532f214cfd90"
+    },
+    "@noble/curves/abstract/frost.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 50970,
+      "sha256": "1186458b407ac32dce6e7a8008fe64da2486654cee13909770cac323092ca335"
+    },
+    "@noble/curves/abstract/hash-to-curve.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 28786,
+      "sha256": "c11b4ce92c5d3c21dbe8687d56d856dc06552c59260d98a7cbd53c9463ddf0bf"
+    },
+    "@noble/curves/abstract/modular.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 40628,
+      "sha256": "fb4731245c94b028f349043dbb01eeae1dc6f86a4848c9acbbccda1daab500c5"
+    },
+    "@noble/curves/abstract/montgomery.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 15317,
+      "sha256": "035184bdbf1d4414ac57a75732d260d3acb7661837a655504218b78200f58fb5"
+    },
+    "@noble/curves/abstract/oprf.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 18616,
+      "sha256": "962ad78aeb32b3f7f78aa9197059bd704ab9b946039406cea43f135af2b984d7"
+    },
+    "@noble/curves/ed25519.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 30122,
+      "sha256": "84f6d0c33c35414024b6dbad137a6d939208ae4df7590c1715eb8cf0a4c3f134"
+    },
+    "@noble/curves/utils.js": {
+      "package": "@noble/curves",
+      "version": "2.5.0",
+      "bytes": 25199,
+      "sha256": "9c980d570f3cd969137bc24432f6e112423178a8c8f36a961f6f9764aacfc0f4"
+    },
+    "@noble/hashes/LICENSE": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 1109,
+      "sha256": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec"
+    },
+    "@noble/hashes/_md.js": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 11374,
+      "sha256": "42e514786ef8c7f68c07c9c421a3163541106fd1bec17b97ca3237335cce1807"
+    },
+    "@noble/hashes/_u64.js": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 5012,
+      "sha256": "7d77cd3ac53dff972d8b1287c179a704c073f1699c9b9ecb701bec6d37d29c04"
+    },
+    "@noble/hashes/sha2.js": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 24165,
+      "sha256": "795faf0867cf58ba80587d2b0e717228c75522b45fed04859745e0e5dec69ee6"
+    },
+    "@noble/hashes/sha3.js": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 37945,
+      "sha256": "4fee58dd8212a539ab9693c99b59fe2fe776664d9cfcbfe850742b07937d6877"
+    },
+    "@noble/hashes/utils.js": {
+      "package": "@noble/hashes",
+      "version": "2.5.0",
+      "bytes": 35236,
+      "sha256": "5b3845842f4fb7c85cf33eb1071ed1d8db73a7405a72e17223c1d74b6e78f212"
+    },
+    "@noble/post-quantum/LICENSE": {
+      "package": "@noble/post-quantum",
+      "version": "0.8.0",
+      "bytes": 1109,
+      "sha256": "0dea4b70b40ca57e3cfe30186e3dbd245147fe4d83ac566e92e70203aac59034"
+    },
+    "@noble/post-quantum/ml-kem.js": {
+      "package": "@noble/post-quantum",
+      "version": "0.8.0",
+      "bytes": 46765,
+      "sha256": "b82401f044fa44e4aaf60e912b105bd9246ab2f65cfd5abe1a0c6242be793760"
+    },
+    "@noble/post-quantum/utils.js": {
+      "package": "@noble/post-quantum",
+      "version": "0.8.0",
+      "bytes": 23933,
+      "sha256": "7a95148b589210a334647d28f34a91326e35f9afe1b40ef772ab88fb6da48935"
+    },
+    "ethers-6.13.4/LICENSE.md": {
+      "package": "ethers",
+      "version": "6.13.4",
+      "bytes": 1075,
+      "sha256": "a90ff8eedc2c3b456d6594d60aa287ba30ea911b3e0f1c4bb359a9c8f3f2e37e"
+    },
+    "ethers-6.13.4/ethers.umd.min.js": {
+      "package": "ethers",
+      "version": "6.13.4",
+      "bytes": 505826,
+      "sha256": "fd66c04651929c6a37806a37e8217e6b6aac07c7e816ad478f52690b7429bc61"
+    }
+  }
+}
