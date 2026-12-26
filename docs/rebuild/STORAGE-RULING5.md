@@ -62,3 +62,31 @@ Fact: owner setPricing can change pricePerByteYear for future prepays; GB = 1e9 
 Options: A timelock+cap on setPricing; B minimum prepay (e.g. $0.01) per registration; C lock price at registration for renewals; D GiB (2^30) repricing.
 Effects: A/C protect artists from hikes; B stops dust/spam registrations; D raises effective price ~7.4%.
 Recommendation: A + B, keep GB=1e9 as ruled. NOT decided.
+
+
+## Ruling 5 HIGH fixes (2026-12-25, from HEAD 8f09f5e)
+
+- Commit timing: `COMMIT_WINDOW = 30 days` from first prepay; locked year runs from first prepay (`lockUntil = firstPrepaidAt + 365 days`), so an exact 1yr prepay is committable for the whole window. Stale commit (>30d) reverts; fresh prepay starts a fresh reservation.
+- mintReady expiry: `MINT_WINDOW = 30 days` after commit and `paidUntil` must be future. Stale commit re-commits only same manifest/bytes with a fresh locked year prepaid; manifest swap reverts.
+- Payer squat: uncommitted reservation expires after 30d; new payer takeover refunds old payer unearned only (earned stays claimable). Attestor `releaseUncommitted` any time pre-commit on same terms, receives nothing. `mintReadyFor(hash, payer)` binds gate to payer.
+- Full refund / hash reuse: `refundUnused` returns unearned only, never full balance, never deletes committed entry. `everCommitted` tombstone: committed hash cannot re-register, refund, or sweep.
+- Fee avoidance: attestor-verified `bytesStored` at commit (mismatch reverts); withdrawUnearned shrinks paidUntil and cannot cut locked year; quote rounds up; fee-on-transfer under-receipt reverts.
+- Attestor claim: `claimEarned` always pays owner whoever triggers; attestor cannot claim to itself. `markCommitted` attestor-only (owner not silent attestor).
+- Tests: `test-foundry/BavStorageRuling5High.t.sol` (stale commit/mint, squat takeover/release, unearned refund, hash reuse, fee avoidance, attestor claim); stale `BavFixFirst` storage assertions updated (mintReady expired at 182d, earned pays owner). Not run locally: no clone/gas/deploy in this task.
+
+## App: collection / store / bulk (2026-12-25)
+
+- Collection tab lists owned articles (`tokenOfOwnerByIndex`) plus artist creations for artist mint/batch.
+- Store (marketplace/storefront creations) only pinned copies are for sale; unpinned creations are preview only, mint button disabled, retail mint guard in `mintCopy`/`mintBatch` (entry-key single mint exception preserved). No mint unless pinned for retail.
+- Artist bulk limitation noted in app: batch cap 100 copies at a time. Retail bulk buying pinned copies: no bulk charge beyond per-copy price/fee split.
+- Test: `test/app-collection-store.test.mjs` (static; not run locally, no clone).
+
+## Rulings 6-12 — remain UNDECIDED (list only, not decided here)
+
+6. Who enforces mintReady before mint (app/worker vs registry immutable ledger vs signed attestation).
+7. Abandonment after grace / ExportOnly never-delete funding.
+8. Grace cycling / top-up vesting reset.
+9. $0.02 send cover adequacy / earmarking.
+10. Owned play vs storage state / key release.
+11. Sponsor-payer explicit allowance and versioned contentHash for re-uploads (bytes/payer/hash HIGH mitigations above do not decide these).
+12. Price governance / units / minimums (timelock/cap, minimum prepay, renewal price lock, GiB repricing).
