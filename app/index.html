@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bolted Audio — Music NFT Marketplace</title>
 <meta name="description" content="Your work. Your price. Locked to your buyers. Artists sell directly; buyers own .bolt file NFTs that play inside Bolted Audio.">
@@ -115,6 +116,7 @@
     <button data-tab="library">My library &amp; player</button><button data-tab="collection">Collection</button>
     <button data-tab="create">Sell your music</button>
     <button data-tab="campaigns">Commission campaigns</button>
+    <button data-tab="storage">Storage</button>
     <button data-tab="howto">How to use</button>
   </nav>
   <div id="nextStep" class="nextStep" hidden></div>
@@ -236,7 +238,7 @@
       <div class="row" style="margin-top:18px">
         <button id="createTrackBtn" class="accent"><span class="stepNo">4</span>Register track — free (+ gas)</button>
       </div>
-      <p class="note">Chain state is public — anything registered at a plain URI can be fetched by anyone, forever. Production masters must be encrypted (.boltenc) with contentHash = SHA-256 of the plaintext; cover art is required (token metadata carries the cover image only, never the master). A sample at a plain URI is a public marketing clip anyone can fetch; use an encrypted (.boltenc) sample if the sample itself must stay gated. Each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay, and the key server releases the decryption key only on that alignment.</p>
+      <p class="note">Chain state is public — anything registered at a plain URI can be fetched by anyone, forever. Production masters must be encrypted (.boltenc) with contentHash = SHA-256 of the plaintext; cover art is required (token image (metadata <code>image</code>) is this cover art only — no <code>animation_url</code>, and the master/sample are never in token metadata). A sample at a plain URI is a public marketing clip anyone can fetch; use an encrypted (.boltenc) sample if the sample itself must stay gated. Each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay, and the key server releases the decryption key only on that alignment.</p>
     </div>
 
     <div class="form" style="margin-top:18px">
@@ -287,6 +289,14 @@
     <div id="campaignGrid" class="grid"></div>
   </section>
 
+  <section id="tab-storage" class="tabpane">
+    <h2>Storage grace &amp; ExportOnly</h2>
+    <p class="note">Committed media is never deleted. After the paid term it enters <b>Grace</b> (countdown below, locked per entry at prepay), then <b>ExportOnly</b>: existing owners keep play/export, no new sales or mints, and a sponsor prepay can revive it to Active. The token image is cover art only; export below is a manifest (hashes/URIs/state), never a plain master download.</p>
+    <label>Content hash (bytes32)<input id="storageHash" placeholder="0x..." style="width:100%"></label>
+    <button id="storageCheck">Check storage</button>
+    <button id="storageExport" disabled>Download ExportOnly manifest</button>
+    <div id="storageOut" class="note">Set STORAGE_LEDGER_ADDRESS to the deployed v2 ledger, connect a wallet, then check a content hash.</div>
+  </section>
   <section id="tab-howto" class="panel">
     <div class="form">
       <h2>How to use Bolted — step by step</h2>
@@ -480,6 +490,7 @@ const CONTRACT_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd";
    checkout). Zero = not deployed: campaign/slot-quantity checkout stays
    disabled; single-copy buyPinned still works once the registry is set. */
 const CAMPAIGNS_ADDRESS = "0x463F0d4129BF920C6841d1B9Ae924a9f02Ef9d63";
+  const STORAGE_LEDGER_ADDRESS = "0x0000000000000000000000000000000000000000"; // v2 BavStorageLedger; zero = not deployed/configured
 /* BAV key server base URL (bav-key-server.mjs). Empty = not configured:
    encrypted masters cannot unlock until this points at the deployed
    server. The server releases a track key only when the wallet signature,
@@ -3763,6 +3774,62 @@ if (!KEY_SERVER_URL) $("uploadNote").textContent =
 loadMarketplace().catch(reportErr);
 loadCampaigns().catch(reportErr);
 if (!deployed) setStatus("Test beta: registry not deployed yet. Browse the design; transactions unlock when CONTRACT_ADDRESS is set to the deployed Polygon registry.");
+
+  // --- v2 storage grace countdown + ExportOnly manifest (49/50) ---
+  const LEDGER_ABI = [
+    "function entries(bytes32) view returns (address,uint256,uint256,uint256,uint256,bytes32,bool,uint8,uint256,uint256,uint256,uint256,uint256,uint256)",
+    "function sponsorOf(bytes32) view returns (address)",
+    "function sponsorUnearned(bytes32) view returns (uint256)",
+    "function lockedGraceSeconds(bytes32) view returns (uint256)"
+  ];
+  const STORAGE_STATES = ["None","Prepaid","Active","Grace","ExportOnly"];
+  let storageManifest = null, storageTimer = null;
+  function fmtCountdown(sec) {
+    if (sec <= 0) return "0s";
+    const d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60), x = sec%60;
+    return d + "d " + h + "h " + m + "m " + x + "s";
+  }
+  async function checkStorage() {
+    const out = document.getElementById("storageOut");
+    const hash = document.getElementById("storageHash").value.trim();
+    if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) { out.textContent = "Enter a bytes32 content hash (0x + 64 hex)."; return; }
+    if (/^0x0+$/.test(STORAGE_LEDGER_ADDRESS)) { out.textContent = "STORAGE_LEDGER_ADDRESS is not configured yet (v2 ledger not deployed). Grace/ExportOnly state cannot be read until it is set."; return; }
+    if (!window.ethereum) { out.textContent = "Connect a wallet first."; return; }
+    try {
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      const led = new ethers.Contract(STORAGE_LEDGER_ADDRESS, LEDGER_ABI, provider);
+      const e = await led.entries(hash);
+      const sponsor = await led.sponsorOf(hash);
+      const lockedGrace = await led.lockedGraceSeconds(hash);
+      const paidUntil = Number(e[3]), graceUntil = Number(e[4]);
+      const now = Math.floor(Date.now()/1000);
+      let state = STORAGE_STATES[Number(e[7])] || String(e[7]);
+      if (e[6] && paidUntil && now > graceUntil) state = "ExportOnly";
+      else if (e[6] && paidUntil && now > paidUntil) state = "Grace";
+      storageManifest = { contentHash: hash, state, payer: e[0], sponsor, committed: e[6], paidUntil, graceUntil, lockedGraceSeconds: lockedGrace.toString(), manifestHash: e[5], exportedAt: new Date().toISOString(), note: "ExportOnly manifest only: no plain master. Owners keep play/export via .bolt key file; sponsor prepay revives to Active." };
+      document.getElementById("storageExport").disabled = state !== "ExportOnly";
+      const render = () => {
+        const n = Math.floor(Date.now()/1000);
+        let line = "State: " + state + " | payer " + e[0] + " | sponsor " + sponsor;
+        if (state === "Grace") line += " | grace ends in " + fmtCountdown(graceUntil - n) + " (locked grace " + lockedGrace.toString() + "s)";
+        else if (state === "Active") line += " | paid until " + new Date(paidUntil*1000).toISOString() + ", then grace " + fmtCountdown(graceUntil - paidUntil);
+        else if (state === "ExportOnly") line += " | export manifest ready; no new sales/mints; sponsor prepay revives.";
+        out.textContent = line;
+      };
+      render();
+      clearInterval(storageTimer); storageTimer = setInterval(render, 1000);
+    } catch (err) { out.textContent = "Storage read failed: " + (err && err.message ? err.message : err); }
+  }
+  function exportStorageManifest() {
+    if (!storageManifest) return;
+    const blob = new Blob([JSON.stringify(storageManifest, null, 2)], {type: "application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "boltedaudio-exportonly-" + storageManifest.contentHash.slice(2,10) + ".json";
+    a.click(); URL.revokeObjectURL(a.href);
+  }
+  document.getElementById("storageCheck").addEventListener("click", checkStorage);
+  document.getElementById("storageExport").addEventListener("click", exportStorageManifest);
 </script>
 <p style="display:none">Storage: first GB free, then $0.05 per GB per month, separate from fees and gas. Video welcome.</p></body>
 </html>

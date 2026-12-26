@@ -30,7 +30,7 @@ interface IERC20 {
     function allowance(address o, address s) external view returns (uint256);
 }
 
-interface IBavMintReady{function mintReady(bytes32)external view returns(bool);}
+interface IBavMintReady{function mintReadyFor(bytes32,address,uint8)external view returns(bool);}
 contract BoltedAudioValueRegistryV2 {
     /// Mint ceiling only. The app deliberately exposes at most 100 copies
     /// until a later revenue/operations unlock. A 10,000-copy single call
@@ -378,7 +378,7 @@ contract BoltedAudioValueRegistryV2 {
     }
     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
         bytes32[] memory hashes, bytes32 quoteHash) internal {
-        if(!IBavMintReady(storageLedger).mintReady(_tracks[trackId].contentHash)) revert NotMintReady();
+        if(!IBavMintReady(storageLedger).mintReadyFor(_tracks[trackId].contentHash,_tracks[trackId].artist,1)) revert NotMintReady();
         Track storage t = _tracks[trackId];
         if (!t.exists) revert TrackMissing();
         _requireTradable(t);

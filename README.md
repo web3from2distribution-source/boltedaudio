@@ -137,4 +137,4 @@ Proprietary — All Rights Reserved. See [LICENSE](LICENSE). Copyright © 2026 O
 
 ## Size correction (low 67, from c81608d)
 
-Older size/optimizer numbers above (e.g. 22,366 / 10,578 bytes, optimizer 200) are stale and superseded. At c81608d, PROOF-LOG records optimizer_runs=50, Registry 24,475 bytes (~101 B EIP-170 margin). Re-measure both contracts at final HEAD after Luna critical/high/medium fixes and update this section + PROOF-LOG before any deploy; do not deploy on stale numbers.
+Older size/optimizer numbers above (e.g. 22,366 / 10,578 bytes, optimizer 200) are stale and superseded. At c81608d, PROOF-LOG records optimizer_runs=50, Registry 24,543 bytes (33 B EIP-170 margin), BavStorageLedger 9,752, CampaignsV2 4,153. Re-measure both contracts at final HEAD after Luna critical/high/medium fixes and update this section + PROOF-LOG before any deploy; do not deploy on stale numbers.

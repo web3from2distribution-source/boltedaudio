@@ -19,7 +19,7 @@ contract MockUSDC2 {
         require(balanceOf[f]>=a && allowance[f][msg.sender]>=a,"mock");
         allowance[f][msg.sender]-=a; balanceOf[f]-=a; balanceOf[t]+=a; return true; }
 }
-contract MockMintReadyLedger { function mintReady(bytes32) external pure returns (bool) { return true; } }
+contract MockMintReadyLedger { function mintReadyFor(bytes32,address,uint8) external pure returns (bool) { return true; } }
 contract BavRestTest {
     Vm vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;

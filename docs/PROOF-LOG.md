@@ -132,3 +132,8 @@ Each entry is tied to the exact HEAD it was measured at. Do not carry a result f
 - Entry format (66): date, HEAD before, scope, exact command/counts if run, sizes if measured, what was NOT run.
 - Changes docs/comments only: 973ca7f docs index, 8191fd4 foundry optimizer comment, 870d100 README size correction, 7bece57 deploy banner/linking conflict, 7c150fa docs link fix, 91138f3 BadQty comment. No logic change.
 - NOT run: forge/compile/size re-measure in web UI - re-run required at final HEAD after Luna critical/high/medium; no new pass count claimed.
+
+## Gaps 47-64 + held 65-74 (from 00de8e5)
+- Payer-bound/versioned mint, sponsor withdraw, reserve nonReentrant/balance-delta, locked price/sponsor/grace clear, grace lock, cover https/ipfs reject data/quote/backslash, app cover copy + grace countdown + ExportOnly manifest, profile-pause test, indexer SponsorRecorded order, TERMS.md, redundant URI/no proxy, 67A V1 referenced so retained deprecated.
+- Forge: BavGaps47Test 6/6; targeted withdraw/fuzz/sponsor/fee tests pass; full run before clawback fix 102 passed, 3 failed (testStorageEdges pre-existing high19, plus 2 withdraw regressions then fixed and retested pass).
+- Sizes: RegistryV2 24,543 (33 B margin), BavStorageLedger 9,752, CampaignsV2 4,153. No clone/gas/deploy; no high/Luna section.

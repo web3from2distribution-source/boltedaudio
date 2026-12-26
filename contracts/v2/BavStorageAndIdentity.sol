@@ -87,6 +87,8 @@ contract BavStorageLedger is IStorageAttestor {
     mapping(bytes32 => uint256) public lockedPricePerByteYear;
     mapping(bytes32 => uint256) public neverDeleteReserve;
     mapping(bytes32 => address) public sponsorOf;
+    mapping(bytes32 => uint256) public sponsorUnearned;
+    mapping(bytes32 => uint256) public lockedGraceSeconds;
     event NeverDeleteReserveFunded(bytes32 indexed h, address indexed from, uint256 amount);
     event SponsorRecorded(bytes32 indexed h, address indexed sponsor);
     event NeverDeleteReserveSpent(bytes32 indexed h, address indexed to, uint256 amount);
@@ -95,37 +97,43 @@ contract BavStorageLedger is IStorageAttestor {
     }
     function deletionEligible(bytes32 h) external view returns (bool) {
         Entry storage e = entries[h];
-        return !everCommitted[h] && !e.committed && e.paidUntil != 0 && block.timestamp > e.paidUntil + graceSeconds;
+        return !everCommitted[h] && !e.committed && e.paidUntil != 0 && block.timestamp > e.graceUntil;
     }
-    function fundNeverDeleteReserve(bytes32 h, uint256 amount) external {
-        if (h == bytes32(0) || amount == 0) revert BadAmount();
-        neverDeleteReserve[h] += amount;
-        if (!usdc.transferFrom(msg.sender, address(this), amount)) revert BadAmount();
-        emit NeverDeleteReserveFunded(h, msg.sender, amount);
+    function fundNeverDeleteReserve(bytes32 contentHash, uint256 amount) external nonReentrant {
+        if (contentHash == bytes32(0) || amount == 0) revert BadAmount();
+        uint256 beforeBal = usdc.balanceOf(address(this));
+        require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
+        if (usdc.balanceOf(address(this)) - beforeBal != amount) revert BadAmount();
+        neverDeleteReserve[contentHash] += amount;
+        emit NeverDeleteReserveFunded(contentHash, msg.sender, amount);
     }
-    function fundSendCover(bytes32 h) external { // $0.02 cover, earmarked to reserve
-        if (h == bytes32(0)) revert BadAmount();
-        neverDeleteReserve[h] += SEND_COVER;
-        if (!usdc.transferFrom(msg.sender, address(this), SEND_COVER)) revert BadAmount();
-        emit NeverDeleteReserveFunded(h, msg.sender, SEND_COVER);
+    function fundSendCover(bytes32 contentHash) external nonReentrant {
+        uint256 beforeBal = usdc.balanceOf(address(this));
+        require(usdc.transferFrom(msg.sender, address(this), SEND_COVER), "USDC");
+        if (usdc.balanceOf(address(this)) - beforeBal != SEND_COVER) revert BadAmount();
+        neverDeleteReserve[contentHash] += SEND_COVER;
+        emit NeverDeleteReserveFunded(contentHash, msg.sender, SEND_COVER);
     }
     function sendCoverPresentation() external pure returns (uint256 amount, bool earmarkedToNeverDeleteReserve) {
         return (SEND_COVER, true);
     }
-    function spendNeverDeleteReserve(bytes32 h, uint256 amount, address to) external onlyOwner {
-        if (amount == 0 || amount > neverDeleteReserve[h] || to == address(0)) revert BadAmount();
-        neverDeleteReserve[h] -= amount; emit NeverDeleteReserveSpent(h, to, amount);
+    function spendNeverDeleteReserve(bytes32 contentHash, uint256 amount, address to) external onlyOwner nonReentrant {
+        if (amount == 0 || amount > neverDeleteReserve[contentHash] || to == address(0)) revert BadAmount();
+        neverDeleteReserve[contentHash] -= amount; emit NeverDeleteReserveSpent(contentHash, to, amount);
         if (!usdc.transfer(to, amount)) revert BadAmount();
     }
 function setAttestor(address a) external onlyOwner { if (a == address(0)) revert ZeroAddr(); attestor = a; }
-    function _settle(Entry storage e) internal {
-        if (e.vestingAmount == 0 || e.vestingStart == 0) return;
-        if (block.timestamp >= e.paidUntil) {
-            e.claimable += e.vestingAmount; e.vestingAmount = 0;
-        } else if (block.timestamp > e.vestingStart) {
-            uint256 earned = e.vestingAmount - e.vestingAmount
-                * (e.paidUntil - block.timestamp) / (e.paidUntil - e.vestingStart);
-            e.claimable += earned; e.vestingAmount -= earned;
+    function _settle(Entry storage e, bytes32 contentHash) internal {
+        uint256 v = e.vestingAmount;
+        if (v == 0 || e.vestingStart == 0) return;
+        uint256 earned;
+        if (block.timestamp >= e.paidUntil) earned = v;
+        else if (block.timestamp > e.vestingStart) earned = v - (v * (e.paidUntil - block.timestamp)) / (e.paidUntil - e.vestingStart);
+        if (earned > 0) {
+            uint256 su = sponsorUnearned[contentHash];
+            if (su > 0) sponsorUnearned[contentHash] = su - (su * earned) / v;
+            e.claimable += earned;
+            e.vestingAmount = v - earned;
         }
         e.vestingStart = block.timestamp;
     }
@@ -145,18 +153,20 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
     function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) { _checkPrepayBounds(bytesStored, years_);
         uint256 n = bytesStored * pricePerByteYear * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; // ceil: $0.45/GB/yr at pricePerByteYear=9
     }
-    function _clearReservation(Entry storage e) internal {
-        // Earned/claimable and balance stay for claimEarned; committed fields
-        // are never cleared here (callers require !committed).
+    function _clearReservation(Entry storage e, bytes32 contentHash) internal {
         e.payer = address(0); e.bytesStored = 0; e.paidUntil = 0; e.graceUntil = 0;
         e.vestingAmount = 0; e.firstPrepaidAt = 0; e.state = State.None;
+        delete lockedPricePerByteYear[contentHash];
+        delete sponsorOf[contentHash];
+        delete sponsorUnearned[contentHash];
+        delete lockedGraceSeconds[contentHash];
     }
     function _releaseUncommitted(bytes32 contentHash, Entry storage e) internal returns (uint256 amount) {
-        _settle(e);
+        _settle(e, contentHash);
         amount = e.vestingAmount;
         address oldPayer = e.payer;
         e.balance -= amount;
-        _clearReservation(e);
+        _clearReservation(e, contentHash);
         emit ReservationReleased(contentHash, oldPayer, amount);
         if (amount > 0) require(usdc.transfer(oldPayer, amount), "USDC");
     }
@@ -173,7 +183,8 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
         if (contentHash == bytes32(0)) revert BadAmount(); _checkPrepayBounds(bytesStored, years_);
         if (lockedPricePerByteYear[contentHash]==0) lockedPricePerByteYear[contentHash]=pricePerByteYear; uint256 amount = (bytesStored * lockedPricePerByteYear[contentHash] * years_ + PRICE_SCALE - 1) / PRICE_SCALE;
         Entry storage e = entries[contentHash];
-        if (e.payer != address(0) && e.payer != msg.sender && e.committed && block.timestamp > e.paidUntil) { sponsorOf[contentHash]=msg.sender; emit SponsorRecorded(contentHash,msg.sender); } else if (e.payer != address(0) && e.payer != msg.sender) {
+        if (e.payer != address(0) && e.payer != msg.sender && e.committed && block.timestamp > e.paidUntil) { if (sponsorOf[contentHash] != address(0) && sponsorOf[contentHash] != msg.sender && sponsorUnearned[contentHash] > 0) revert NotPayer();
+            sponsorOf[contentHash]=msg.sender; emit SponsorRecorded(contentHash,msg.sender); } else if (e.payer != address(0) && e.payer != msg.sender) {
             bool expiredReservation = !e.committed && !everCommitted[contentHash]
                 && block.timestamp > e.firstPrepaidAt + COMMIT_WINDOW;
             if (!expiredReservation) revert NotPayer(); // no stranger top-up refundable to payer
@@ -190,16 +201,18 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
                 e.firstPrepaidAt = block.timestamp; // fresh reservation; fresh year paid below
             }
         }
-        _settle(e);
+        if (lockedGraceSeconds[contentHash] == 0 || (e.paidUntil != 0 && block.timestamp > e.paidUntil)) lockedGraceSeconds[contentHash] = graceSeconds;
+        _settle(e, contentHash);
         uint256 beforeBal = usdc.balanceOf(address(this));
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
         uint256 received = usdc.balanceOf(address(this)) - beforeBal;
         if (received < amount) revert BadAmount(); // ruling5: full $0.45/GB/yr must arrive, no fee-token underfund
         e.balance += received; e.vestingAmount += received;
+        if (sponsorOf[contentHash] == msg.sender && msg.sender != e.payer) sponsorUnearned[contentHash] += received;
         e.vestingStart = block.timestamp; // reset: new money must not vest from an old start
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
         e.paidUntil = base + years_ * 365 days;
-        e.graceUntil = e.paidUntil + graceSeconds;
+        e.graceUntil = e.paidUntil + lockedGraceSeconds[contentHash];
         if (e.committed) e.state = State.Active;
         emit Prepaid(contentHash, msg.sender, received, e.paidUntil);
         if (renewal) emit Renewed(contentHash, e.paidUntil);
@@ -238,6 +251,7 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
     function mintReadyFor(bytes32 contentHash, address payer) external view returns (bool) {
         return entries[contentHash].payer == payer && mintReady(contentHash);
     }
+    function mintReadyFor(bytes32 contentHash, address payer, uint8 version) external view returns (bool) { return version == 1 && this.mintReadyFor(contentHash, payer); }
     function refreshState(bytes32 contentHash) public returns (State) {
         Entry storage e = entries[contentHash];
         if (!e.committed) return e.state;
@@ -264,26 +278,35 @@ function setAttestor(address a) external onlyOwner { if (a == address(0)) revert
     /// cut into the locked year. No burn, no forever lock.
     function withdrawUnearned(bytes32 contentHash, uint256 amount) external nonReentrant {
         Entry storage e = entries[contentHash];
-        if (e.payer != msg.sender) revert NotPayer();
-        _settle(e);
-        if (amount == 0 || amount > e.vestingAmount) revert BadAmount();
+        _settle(e, contentHash);
+        uint256 su = sponsorUnearned[contentHash];
+        bool isSponsor = sponsorOf[contentHash] == msg.sender && su > 0;
+        uint256 cap;
+        if (msg.sender == e.payer) cap = e.vestingAmount - su;
+        else if (isSponsor) cap = su;
+        else revert NotPayer();
+        if (amount == 0 || amount > cap) revert BadAmount();
         uint256 remaining = e.vestingAmount - amount;
-        uint256 span = e.paidUntil > block.timestamp ? e.paidUntil - block.timestamp : 0;
-        uint256 newPaidUntil = remaining == 0 ? block.timestamp
-            : block.timestamp + span * remaining / e.vestingAmount;
-        if (e.committed && newPaidUntil < e.lockUntil) revert BadAmount();
-        e.paidUntil = newPaidUntil;
-        e.graceUntil = e.paidUntil + graceSeconds;
-        e.vestingAmount = remaining; e.balance -= amount; e.vestingStart = block.timestamp;
-        if (e.committed) e.state = remaining == 0 ? State.Grace : State.Active;
-        else if (remaining == 0) _clearReservation(e);
+        uint256 g = lockedGraceSeconds[contentHash];
+        if (g == 0) g = graceSeconds;
+        if (remaining == 0) { if (e.committed && block.timestamp < e.lockUntil) revert BadAmount(); e.paidUntil = block.timestamp; e.graceUntil = block.timestamp + g; }
+        else if (e.paidUntil > block.timestamp) {
+            e.paidUntil = block.timestamp + ((e.paidUntil - block.timestamp) * remaining) / e.vestingAmount;
+            if (e.committed && e.paidUntil < e.lockUntil) revert BadAmount();
+            e.graceUntil = e.paidUntil + g;
+        }
+        e.vestingAmount = remaining;
+        e.balance -= amount;
+        if (isSponsor) { sponsorUnearned[contentHash] = su - amount; if (su == amount) delete sponsorOf[contentHash]; }
+        e.state = e.committed ? (remaining == 0 ? State.Grace : State.Active) : State.Prepaid;
+        if (remaining == 0 && !e.committed) _clearReservation(e, contentHash);
         require(usdc.transfer(msg.sender, amount), "USDC");
         emit Withdrawn(contentHash, msg.sender, amount, e.paidUntil);
     }
     /// @notice Earned funds always pay the owner, whoever triggers the claim.
     function claimEarned(bytes32 contentHash) external nonReentrant {
         if (msg.sender != owner && msg.sender != attestor) revert NotAttestor();
-        Entry storage e = entries[contentHash]; _settle(e);
+        Entry storage e = entries[contentHash]; _settle(e, contentHash);
         uint256 amount = e.claimable; if (amount == 0) revert BadAmount();
         e.claimable = 0; e.balance -= amount;
         require(usdc.transfer(owner, amount), "USDC");

@@ -89,10 +89,18 @@ library ValidationLib {
         uint256 n = bytes(s).length;
         return n > 0 && n <= MAX_URI_BYTES;
     }
+    function _noBadChars(string memory s) private pure {
+        bytes memory b = bytes(s);
+        for (uint256 i = 0; i < b.length; i++) {
+            bytes1 c = b[i];
+            if (c == '"' || c == '\\' || c < 0x20) revert BadURI();
+        }
+    }
     /// @notice Ciphertext URI truth: encrypted container only, never a plain
     /// master. DECISION D-URI-SCHEMES: https:// and ipfs:// accepted here;
     /// adding a scheme is a new library version, not an app-side string.
     function requireCiphertextURI(string memory uri) internal pure {
+        _noBadChars(uri);
         if (!_lenOk(uri)) revert BadURI();
         if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")) revert BadURI();
         if (!endsWith(uri, ".boltenc")) revert BadURI();
@@ -100,9 +108,9 @@ library ValidationLib {
     function requireCoverURI(string memory uri) internal pure {
         if (bytes(uri).length == 0) revert CoverRequired();
         if (!_lenOk(uri)) revert BadURI();
-        if (endsWith(uri, ".boltenc")) revert BadURI(); // cover is public art, not ciphertext
-        if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")
-            && !startsWith(uri, "data:image/")) revert BadURI();
+        _noBadChars(uri);
+        if (endsWith(uri, ".boltenc")) revert BadURI();
+        if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")) revert BadURI();
     }
     function requireTrackTruth(MediaType mt, bytes32 contentHash, string memory mediaURI,
         string memory sampleURI, string memory coverURI) external pure {
