@@ -7,40 +7,58 @@ import "./BavRestLibs.sol";
 /// Identity: signed profile metadata, address-first, verified badge separate
 /// from a self-chosen name. NOT deployed/live; policy decisions D-STORAGE-*,
 /// D-IDENTITY-* in docs/DECISIONS.md. No secret/key material anywhere here.
-
 interface IERC20S {
     function transferFrom(address f, address t, uint256 a) external returns (bool);
     function transfer(address t, uint256 a) external returns (bool);
     function balanceOf(address a) external view returns (uint256);
     function allowance(address o, address s) external view returns (uint256);
 }
-
-/// @notice Mr Redd ruling5 (concluded, supersedes 3A withdrawal): artist prepays 1yr at $0.45/GB/yr at registration before commit/mint (mintReady gate); holders owe NO per-copy storage contract; ongoing storage is pooled from $0.02 send fees. Committed never-delete, refund pre-commit only.
-/// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
-/// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
-/// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
-/// option in any state. Prepay vests linearly: earned part is claimable
-/// by owner/attestor; unearned EXCESS above the locked first prepaid year is withdrawable
-/// (paidUntil shrinks to match) — committed money is never locked forever
-/// and never silently burned.
+/// @notice Mr Redd ruling5 (concluded, supersedes 3A withdrawal): artist prepays 1yr at $0.45/GB/yr
+/// at registration before commit/mint (mintReady gate); holders owe NO per-copy
+/// storage contract; ongoing storage is artist/platform cost, never charged to holders.
+/// Committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
+/// forever once committed). Expiry moves Active -> Grace -> ExportOnly.
+/// Prepay vests linearly: earned part is claimable; unearned EXCESS above the
+/// locked first prepaid year is withdrawable (paidUntil shrinks to match).
+/// HIGH fixes in this revision:
+/// - Commit timing: commit within COMMIT_WINDOW of first prepay; locked year
+///   runs from first prepay, so an exact 1yr prepay is committable all window
+///   (previously only in the same second as prepay).
+/// - mintReady expiry: only inside MINT_WINDOW after commit and while
+///   paidUntil is future; stale commits re-commit same manifest/bytes only
+///   with a fresh locked year prepaid.
+/// - Payer squat: uncommitted reservation expires after COMMIT_WINDOW; a new
+///   payer may take over (old payer refunded UNEARNED part, earned stays
+///   claimable); attestor may release an uncommitted reservation any time on
+///   the same terms. Wrong bytesStored cannot lock a hash forever.
+/// - Full refund / hash reuse: refundUnused returns unearned only, never the
+///   full balance, never deletes a committed entry; committed hash can never
+///   be re-registered fresh (everCommitted tombstone).
+/// - Fee avoidance: attestor-verified bytesStored at commit; withdrawUnearned
+///   shrinks paidUntil and cannot cut the locked year; quote rounds up;
+///   fee-on-transfer underpayment reverts.
+/// - Attestor claim: claimEarned pays owner whoever triggers it; attestor
+///   cannot claim to itself. markCommitted is attestor-only.
 contract BavStorageLedger is IStorageAttestor {
     address public constant CREATOR = 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27;
     enum State { None, Prepaid, Active, Grace, ExportOnly }
     struct Entry { address payer; uint256 bytesStored; uint256 balance;
         uint256 paidUntil; uint256 graceUntil; bytes32 manifestHash;
         bool committed; State state;
-        uint256 vestingAmount; uint256 vestingStart; uint256 claimable; uint256 committedAt; }
+        uint256 vestingAmount; uint256 vestingStart; uint256 claimable; uint256 committedAt;
+        uint256 firstPrepaidAt; uint256 lockUntil; }
     struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
-
     IERC20S public immutable usdc;
     address public constant owner = CREATOR; // pinned, no transfer path
     address public attestor; // storage provider / scrubber signer role
-    uint256 public pricePerByteYear; uint256 public constant PRICE_SCALE = 20000; uint256 public constant GB_BYTES = 1_000_000_000; uint256 public constant PRICE_PER_GB_YEAR = 450_000;
+    uint256 public pricePerByteYear; uint256 public constant PRICE_SCALE = 20000; uint256 public constant GB_BYTES = 1_000_000_000; uint256 public constant PRICE_PER_GB_YEAR = 450000; // $0.45/GB/yr, 6dp
     uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
+    uint256 public constant COMMIT_WINDOW = 30 days;
+    uint256 public constant MINT_WINDOW = 30 days;
     mapping(bytes32 => Entry) public entries;
+    mapping(bytes32 => bool) public everCommitted;
     mapping(bytes32 => Attestation) internal _att;
     bool private _lock;
-
     event Prepaid(bytes32 indexed contentHash, address indexed payer, uint256 amount, uint256 paidUntil);
     event Committed(bytes32 indexed contentHash, bytes32 manifestHash, uint256 bytesStored);
     event Renewed(bytes32 indexed contentHash, uint256 paidUntil);
@@ -50,13 +68,12 @@ contract BavStorageLedger is IStorageAttestor {
     event AttestationChallenged(bytes32 indexed contentHash, address indexed challenger, bytes32 reasonHash);
     event Withdrawn(bytes32 indexed contentHash, address indexed to, uint256 amount, uint256 paidUntil);
     event EarnedClaimed(bytes32 indexed contentHash, address indexed to, uint256 amount);
-
+    event ReservationReleased(bytes32 indexed contentHash, address indexed oldPayer, uint256 unearnedRefunded);
     error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
     error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
-
+    error StaleCommit(); error HashAlreadyUsed();
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
-
     constructor(address usdc_, uint256 pricePerByteYear_, uint256 graceSeconds_) {
         if (usdc_ == address(0)) revert ZeroAddr();
         if (pricePerByteYear_ == 0 || graceSeconds_ == 0) revert BadAmount();
@@ -83,25 +100,59 @@ contract BavStorageLedger is IStorageAttestor {
     }
     function setPricing(uint256 p, uint256 g) external onlyOwner {
         if (p == 0 || g == 0) revert BadAmount(); pricePerByteYear = p; graceSeconds = g; }
-
     function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
-        uint256 n = bytesStored * pricePerByteYear * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; // ruling4 ceil; arg pricePerByteYear=9 exact at 1GB: 450000 micro = $0.45/GB/year
+        uint256 n = bytesStored * pricePerByteYear * years_; return (n + PRICE_SCALE - 1) / PRICE_SCALE; // ceil: $0.45/GB/yr at pricePerByteYear=9
+    }
+    function _clearReservation(Entry storage e) internal {
+        // Earned/claimable and balance stay for claimEarned; committed fields
+        // are never cleared here (callers require !committed).
+        e.payer = address(0); e.bytesStored = 0; e.paidUntil = 0; e.graceUntil = 0;
+        e.vestingAmount = 0; e.firstPrepaidAt = 0; e.state = State.None;
+    }
+    function _releaseUncommitted(bytes32 contentHash, Entry storage e) internal returns (uint256 amount) {
+        _settle(e);
+        amount = e.vestingAmount;
+        address oldPayer = e.payer;
+        e.balance -= amount;
+        _clearReservation(e);
+        emit ReservationReleased(contentHash, oldPayer, amount);
+        if (amount > 0) require(usdc.transfer(oldPayer, amount), "USDC");
+    }
+    /// @notice Attestor release of a squatted/wrong-size uncommitted reservation.
+    /// Unearned funds return to the old payer; attestor receives nothing.
+    function releaseUncommitted(bytes32 contentHash) external nonReentrant {
+        if (msg.sender != attestor) revert NotAttestor();
+        Entry storage e = entries[contentHash];
+        if (e.payer == address(0)) revert NoEntry();
+        if (e.committed || everCommitted[contentHash]) revert AlreadyCommitted();
+        _releaseUncommitted(contentHash, e);
     }
     function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
         if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
         uint256 amount = quotePrepay(bytesStored, years_);
         Entry storage e = entries[contentHash];
+        if (e.payer != address(0) && e.payer != msg.sender) {
+            bool expiredReservation = !e.committed && !everCommitted[contentHash]
+                && block.timestamp > e.firstPrepaidAt + COMMIT_WINDOW;
+            if (!expiredReservation) revert NotPayer(); // no stranger top-up refundable to payer
+            _releaseUncommitted(contentHash, e); // payer-squat takeover after expiry
+        }
         bool renewal = e.payer != address(0);
-        if (e.payer == address(0)) { e.payer = msg.sender; e.bytesStored = bytesStored; e.state = State.Prepaid; }
-        else {
-            if (e.payer != msg.sender) revert NotPayer(); // no stranger top-up refundable to payer
+        if (e.payer == address(0)) {
+            if (everCommitted[contentHash]) revert HashAlreadyUsed();
+            e.payer = msg.sender; e.bytesStored = bytesStored; e.state = State.Prepaid;
+            e.firstPrepaidAt = block.timestamp;
+        } else {
             if (e.bytesStored != bytesStored) revert BadAmount(); // one entry, one size truth
+            if (!e.committed && block.timestamp > e.firstPrepaidAt + COMMIT_WINDOW) {
+                e.firstPrepaidAt = block.timestamp; // fresh reservation; fresh year paid below
+            }
         }
         _settle(e);
         uint256 beforeBal = usdc.balanceOf(address(this));
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
         uint256 received = usdc.balanceOf(address(this)) - beforeBal;
-        if (received < amount) revert BadAmount(); // ruling5: full $0.45/GB/yr must arrive, no fee-token underpay // balance-delta: credit only what arrived
+        if (received < amount) revert BadAmount(); // ruling5: full $0.45/GB/yr must arrive, no fee-token underfund
         e.balance += received; e.vestingAmount += received;
         e.vestingStart = block.timestamp; // reset: new money must not vest from an old start
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
@@ -113,15 +164,37 @@ contract BavStorageLedger is IStorageAttestor {
     }
     /// @notice Manifest-last commit marker: from here, never-delete applies.
     function markCommitted(bytes32 contentHash, bytes32 manifestHash, uint256 bytesStored) external {
-        if (msg.sender != attestor && msg.sender != owner) revert NotAttestor();
+        if (msg.sender != attestor) revert NotAttestor(); // owner is not a silent attestor
         Entry storage e = entries[contentHash];
-        bool renewal = e.payer != address(0);
         if (e.payer == address(0)) revert NoEntry();
-        if (e.committed) revert AlreadyCommitted();
         if (manifestHash == bytes32(0) || bytesStored != e.bytesStored) revert BadAmount();
-        e.committed = true; e.manifestHash = manifestHash; e.bytesStored = bytesStored;
-        if (e.paidUntil < block.timestamp + 365 days) revert BadAmount(); e.committedAt = block.timestamp; e.state = State.Active; // ruling5: artist prepays 1yr at registration, before commit/mint
-        emit Committed(contentHash, manifestHash, bytesStored); } function mintReady(bytes32 contentHash) external view returns (bool) { Entry storage e = entries[contentHash]; return e.committed && e.paidUntil >= e.committedAt + 365 days; // ruling5 gate checked before mint; holders owe no per-copy storage
+        if (e.committed) {
+            // Re-commit only a stale commit, same work, fresh locked year prepaid.
+            if (block.timestamp <= e.committedAt + MINT_WINDOW) revert AlreadyCommitted();
+            if (e.manifestHash != manifestHash) revert HashAlreadyUsed();
+            if (e.paidUntil < block.timestamp + 365 days) revert StaleCommit();
+            e.committedAt = block.timestamp; e.lockUntil = block.timestamp + 365 days;
+        } else {
+            if (everCommitted[contentHash]) revert HashAlreadyUsed();
+            if (block.timestamp > e.firstPrepaidAt + COMMIT_WINDOW) revert StaleCommit();
+            if (e.paidUntil < e.firstPrepaidAt + 365 days) revert BadAmount();
+            e.committed = true; everCommitted[contentHash] = true;
+            e.manifestHash = manifestHash; e.bytesStored = bytesStored;
+            e.committedAt = block.timestamp;
+            e.lockUntil = e.firstPrepaidAt + 365 days; // locked year from first prepay
+        }
+        e.state = State.Active;
+        emit Committed(contentHash, manifestHash, bytesStored);
+    }
+    /// @notice Registry mint gate. Expires with the mint window / paidUntil.
+    function mintReady(bytes32 contentHash) public view returns (bool) {
+        Entry storage e = entries[contentHash];
+        return e.committed && e.paidUntil >= e.lockUntil && block.timestamp < e.paidUntil
+            && block.timestamp <= e.committedAt + MINT_WINDOW;
+    }
+    /// @notice Payer-bound gate: a squatter's entry must not mint for the artist.
+    function mintReadyFor(bytes32 contentHash, address payer) external view returns (bool) {
+        return entries[contentHash].payer == payer && mintReady(contentHash);
     }
     function refreshState(bytes32 contentHash) public returns (State) {
         Entry storage e = entries[contentHash];
@@ -133,20 +206,20 @@ contract BavStorageLedger is IStorageAttestor {
     }
     /// @notice The never-delete rule, as a view sweep code must consult.
     function sweepAllowed(bytes32 contentHash) external view returns (bool) {
-        return !entries[contentHash].committed;
+        return !entries[contentHash].committed && !everCommitted[contentHash];
     }
+    /// @notice Pre-commit refund of UNEARNED prepay only. Earned time is paid
+    /// for; committed prepay funds retention and is never refunded/deleted.
     function refundUnused(bytes32 contentHash) external nonReentrant {
         Entry storage e = entries[contentHash];
         if (e.payer != msg.sender) revert NotPayer();
-        if (e.committed) revert AlreadyCommitted(); // committed prepay funds retention
-        uint256 amount = e.balance;
-        delete entries[contentHash]; // no stale fields survive a refund
-        if (amount > 0) require(usdc.transfer(msg.sender, amount), "USDC");
+        if (e.committed || everCommitted[contentHash]) revert AlreadyCommitted();
+        uint256 amount = _releaseUncommitted(contentHash, e);
         emit Refunded(contentHash, msg.sender, amount);
     }
     /// @notice Withdraw unearned prepay (committed or not). Earned part
-    /// stays claimable; paidUntil/grace shrink proportionally. This is
-    /// the withdrawal path — no burn, no forever lock.
+    /// stays claimable; paidUntil/grace shrink proportionally and cannot
+    /// cut into the locked year. No burn, no forever lock.
     function withdrawUnearned(bytes32 contentHash, uint256 amount) external nonReentrant {
         Entry storage e = entries[contentHash];
         if (e.payer != msg.sender) revert NotPayer();
@@ -155,20 +228,24 @@ contract BavStorageLedger is IStorageAttestor {
         uint256 remaining = e.vestingAmount - amount;
         uint256 span = e.paidUntil > block.timestamp ? e.paidUntil - block.timestamp : 0;
         uint256 newPaidUntil = remaining == 0 ? block.timestamp
-            : block.timestamp + span * remaining / e.vestingAmount; if (e.committed && newPaidUntil < e.committedAt + 365 days) revert BadAmount(); e.paidUntil = newPaidUntil; // ruling5: first prepaid year locked, excess only withdrawable, no grace-abuse clawback
+            : block.timestamp + span * remaining / e.vestingAmount;
+        if (e.committed && newPaidUntil < e.lockUntil) revert BadAmount();
+        e.paidUntil = newPaidUntil;
         e.graceUntil = e.paidUntil + graceSeconds;
         e.vestingAmount = remaining; e.balance -= amount; e.vestingStart = block.timestamp;
         if (e.committed) e.state = remaining == 0 ? State.Grace : State.Active;
+        else if (remaining == 0) _clearReservation(e);
         require(usdc.transfer(msg.sender, amount), "USDC");
         emit Withdrawn(contentHash, msg.sender, amount, e.paidUntil);
     }
+    /// @notice Earned funds always pay the owner, whoever triggers the claim.
     function claimEarned(bytes32 contentHash) external nonReentrant {
         if (msg.sender != owner && msg.sender != attestor) revert NotAttestor();
         Entry storage e = entries[contentHash]; _settle(e);
         uint256 amount = e.claimable; if (amount == 0) revert BadAmount();
         e.claimable = 0; e.balance -= amount;
-        require(usdc.transfer(msg.sender, amount), "USDC");
-        emit EarnedClaimed(contentHash, msg.sender, amount);
+        require(usdc.transfer(owner, amount), "USDC");
+        emit EarnedClaimed(contentHash, owner, amount);
     }
     function attestStored(bytes32 contentHash, uint256 bytesStored, bytes32 manifestHash, uint256 asOf)
         external returns (bool) {
@@ -176,7 +253,7 @@ contract BavStorageLedger is IStorageAttestor {
         Entry storage e = entries[contentHash];
         if (!e.committed) revert NoEntry();
         if (manifestHash != e.manifestHash || bytesStored != e.bytesStored) revert BadAmount();
-        if (asOf == 0 || asOf > block.timestamp || asOf <= _att[contentHash].asOf) revert BadAmount(); // monotonic: stale attestations rejected
+        if (asOf == 0 || asOf > block.timestamp || asOf <= _att[contentHash].asOf) revert BadAmount(); // monotonic
         _att[contentHash] = Attestation(msg.sender, bytesStored, manifestHash, asOf);
         emit Attested(contentHash, msg.sender, bytesStored, manifestHash);
         return true;
@@ -222,12 +299,11 @@ contract BavProfileIdentity {
         if (msg.sender != pendingVerifier || pendingVerifier == address(0)) revert NotOwner();
         verifier = msg.sender; pendingVerifier = address(0);
     }
-
     function profileDigest(address who, bytes32 nameHash, bytes32 metadataHash, uint256 expiry)
         public view returns (bytes32) {
         return keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
             keccak256(abi.encode("BAV-PROFILE-v2", who, nameHash, metadataHash,
-                block.chainid, address(this), expiry, nonces[who])))); // expiry inclusive; nonce kills replay
+            block.chainid, address(this), expiry, nonces[who])))); // expiry inclusive; nonce kills replay
     }
     function setProfile(bytes32 nameHash, string calldata avatarURI, bytes32 metadataHash,
         uint256 expiry, bytes calldata sig) external {
