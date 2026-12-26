@@ -15,12 +15,12 @@ interface IERC20S {
     function allowance(address o, address s) external view returns (uint256);
 }
 
-/// @notice Mr Redd ruling 3A: storage vesting, unearned withdrawable, committed never-delete, refund pre-commit only (refundUnused reverts once committed).
+/// @notice Mr Redd ruling5 (concluded, supersedes 3A withdrawal): artist prepays 1yr at $0.45/GB/yr at registration before commit/mint (mintReady gate); holders owe NO per-copy storage contract; ongoing storage is pooled from $0.02 send fees. Committed never-delete, refund pre-commit only.
 /// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
 /// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
 /// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
 /// option in any state. Prepay vests linearly: earned part is claimable
-/// by owner/attestor, unearned part is withdrawable by payer any time
+/// by owner/attestor; unearned EXCESS above the locked first prepaid year is withdrawable
 /// (paidUntil shrinks to match) — committed money is never locked forever
 /// and never silently burned.
 contract BavStorageLedger is IStorageAttestor {
@@ -29,7 +29,7 @@ contract BavStorageLedger is IStorageAttestor {
     struct Entry { address payer; uint256 bytesStored; uint256 balance;
         uint256 paidUntil; uint256 graceUntil; bytes32 manifestHash;
         bool committed; State state;
-        uint256 vestingAmount; uint256 vestingStart; uint256 claimable; }
+        uint256 vestingAmount; uint256 vestingStart; uint256 claimable; uint256 committedAt; }
     struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
 
     IERC20S public immutable usdc;
@@ -101,7 +101,7 @@ contract BavStorageLedger is IStorageAttestor {
         uint256 beforeBal = usdc.balanceOf(address(this));
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
         uint256 received = usdc.balanceOf(address(this)) - beforeBal;
-        if (received == 0) revert BadAmount(); // balance-delta: credit only what arrived
+        if (received < amount) revert BadAmount(); // ruling5: full $0.45/GB/yr must arrive, no fee-token underpay // balance-delta: credit only what arrived
         e.balance += received; e.vestingAmount += received;
         e.vestingStart = block.timestamp; // reset: new money must not vest from an old start
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
@@ -120,8 +120,8 @@ contract BavStorageLedger is IStorageAttestor {
         if (e.committed) revert AlreadyCommitted();
         if (manifestHash == bytes32(0) || bytesStored != e.bytesStored) revert BadAmount();
         e.committed = true; e.manifestHash = manifestHash; e.bytesStored = bytesStored;
-        e.state = block.timestamp <= e.paidUntil ? State.Active : State.Grace;
-        emit Committed(contentHash, manifestHash, bytesStored);
+        if (e.paidUntil < block.timestamp + 365 days) revert BadAmount(); e.committedAt = block.timestamp; e.state = State.Active; // ruling5: artist prepays 1yr at registration, before commit/mint
+        emit Committed(contentHash, manifestHash, bytesStored); } function mintReady(bytes32 contentHash) external view returns (bool) { Entry storage e = entries[contentHash]; return e.committed && e.paidUntil >= e.committedAt + 365 days; // ruling5 gate checked before mint; holders owe no per-copy storage
     }
     function refreshState(bytes32 contentHash) public returns (State) {
         Entry storage e = entries[contentHash];
@@ -154,8 +154,8 @@ contract BavStorageLedger is IStorageAttestor {
         if (amount == 0 || amount > e.vestingAmount) revert BadAmount();
         uint256 remaining = e.vestingAmount - amount;
         uint256 span = e.paidUntil > block.timestamp ? e.paidUntil - block.timestamp : 0;
-        e.paidUntil = remaining == 0 ? block.timestamp
-            : block.timestamp + span * remaining / e.vestingAmount;
+        uint256 newPaidUntil = remaining == 0 ? block.timestamp
+            : block.timestamp + span * remaining / e.vestingAmount; if (e.committed && newPaidUntil < e.committedAt + 365 days) revert BadAmount(); e.paidUntil = newPaidUntil; // ruling5: first prepaid year locked, excess only withdrawable, no grace-abuse clawback
         e.graceUntil = e.paidUntil + graceSeconds;
         e.vestingAmount = remaining; e.balance -= amount; e.vestingStart = block.timestamp;
         if (e.committed) e.state = remaining == 0 ? State.Grace : State.Active;
