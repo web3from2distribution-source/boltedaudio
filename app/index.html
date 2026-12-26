@@ -112,7 +112,7 @@
   <nav class="tabs" aria-label="Marketplace sections">
     <button data-tab="market" class="active">Marketplace</button>
     <button data-tab="storefront">Artist storefront</button>
-    <button data-tab="library">My library &amp; player</button>
+    <button data-tab="library">My library &amp; player</button><button data-tab="collection">Collection</button>
     <button data-tab="create">Sell your music</button>
     <button data-tab="campaigns">Commission campaigns</button>
     <button data-tab="howto">How to use</button>
@@ -125,12 +125,12 @@
     </div>
     <p class="note">Pinned copies are locked onto the sales page by their owners. Copies of one track from one seller at one price group into a <b>product slot</b> — shown as "30x copies" — and you choose how many to buy. Fees apply <b>per copy</b> (listed price + send-fee split each), shown exactly before signing, with Polygon gas as a separate line. Slot counts update live as copies sell; a slot disappears at zero.</p>
     <div id="marketGrid" class="grid"></div>
-    <h2 style="margin-top:34px">Your creations</h2>
+    <h2 style="margin-top:34px">Preview only — unpinned creations</h2><p class="note">Store rule: only pinned copies are for sale above. Unpinned creations are preview only here — no retail mint unless pinned; retail buys a pinned copy. Artist mint/batch is in the Collection tab.</p>
     <p class="note">Only tracks created by the connected wallet appear here, where you can mint fresh copies. Other artists' unpinned creations are not listed — a new wallet sees pinned copies for sale above, plus its own creations and library.</p>
     <div id="trackGrid" class="grid"></div>
   </section>
 
-  <section id="tab-storefront" class="panel">
+  <section id="tab-collection" class="panel"><h2>Collection — articles you own</h2><p class="meta">Owned articles only. Pinned copies are for sale in the store; unpinned articles are preview only there and cannot be minted by retail buyers — retail buys a pinned copy. Artist minting/batch is in Your creations below (app batch cap 100 copies at a time; that artist bulk limitation is noted, and retail bulk buying pinned copies has no bulk charge beyond the per-copy price/fee split).</p><div id="collectionGrid" class="grid"></div><h2>Your creations — artist mint</h2><p class="meta">Artist-only mint/batch to create copies you then pin for sale. Unpinned creations show as preview only in the store.</p><div id="collectionCreations" class="grid"></div></section>   <section id="tab-storefront" class="panel">
     <div class="form">
       <h2>Artist storefront</h2>
       <label for="storefrontAddress">Artist wallet address</label>
@@ -1210,7 +1210,7 @@ async function loadMarketplace() {
     if (!current()) return;
     const live = visibleMarketTracks(tracks, forAccount);
     const trackCards = [];
-    for (const track of live) { trackCards.push(await trackCard(track)); if (!current()) return; }
+    for (const track of live) { trackCards.push(await trackCard(track, true)); if (!current()) return; }
     if (trackCards.length) tracksEl.replaceChildren(...trackCards);
     else tracksEl.innerHTML = `<div class="empty">No creations from this wallet yet. Other artists' unpinned creations are not listed; pinned copies for sale are above.</div>`;
   } catch (e) {
@@ -1371,7 +1371,7 @@ async function buySlot(slot, qty, attribution = null) {
   }
 }
 
-async function trackCard(track) {
+async function trackCard(track, previewOnly = false) {
   const el = document.createElement("article");
   el.className = "card";
   el.innerHTML = `${coverHtml(track)}
@@ -1388,7 +1388,7 @@ async function trackCard(track) {
     
     </div>`;
   el.querySelector('[data-act="sample"]').onclick = () => hearSample(track).catch(reportErr);
-  el.querySelector('[data-act="mint"]').onclick = () => mintCopy(track.trackId).catch(reportErr);
+  const mintBtn = el.querySelector('[data-act="mint"]'); if (previewOnly) { mintBtn.textContent = "Preview only — not pinned for sale"; mintBtn.disabled = true; } else mintBtn.onclick = () => mintCopy(track.trackId).catch(reportErr);
   
   return el;
 }
@@ -1421,7 +1421,7 @@ async function mintCopy(trackId) {
     : "mint copies");
   try { requireKeyFile(); }
   catch (e) { throw new Error("Mint blocked before signature (key file): " + errText(e)); }
-  await requireTrackNotFrozen(trackId, "minting");
+  await requireTrackNotFrozen(trackId, "minting"); const mintTrack = await getTrack(trackId); if (!sameAddress(mintTrack.artist, account) && !(isEntryTrack(trackId) && typeof quantity === "undefined")) throw new Error("Retail mint is closed: unpinned works are preview only and there is no mint unless pinned — buy a pinned copy in the store. Artist mint/batch is in the Collection tab.");
   let q;
   try { q = await registry.quoteMint(trackId); }
   catch (e) { throw new Error("Mint blocked before signature (quote/RPC): " + errText(e)); }
@@ -1466,7 +1466,7 @@ async function mintBatch(trackId, quantity) {
   requireReady();
   await ensureAccount(); await requireEntry("mint copies");
   requireKeyFile();
-  await requireTrackNotFrozen(trackId, "minting");
+  await requireTrackNotFrozen(trackId, "minting"); const mintTrack = await getTrack(trackId); if (!sameAddress(mintTrack.artist, account) && !(isEntryTrack(trackId) && typeof quantity === "undefined")) throw new Error("Retail mint is closed: unpinned works are preview only and there is no mint unless pinned — buy a pinned copy in the store. Artist mint/batch is in the Collection tab.");
   if (!Number.isInteger(quantity) || quantity < 10 || quantity > APP_MAX_BATCH)
     throw new Error("Batch quantity must be 10–" + APP_MAX_BATCH + " copies in the app for now.");
   const q = await registry.quoteBatchMint(trackId, quantity);
@@ -2728,7 +2728,7 @@ async function playFile(tokenId) {
   await playPlainUri(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
 }
 
-let libraryLoadSeq = 0;
+async function loadCollection() { const grid = $("collectionGrid"), creations = $("collectionCreations"); if (!registry || !account) { grid.innerHTML = `<div class="empty">Connect your wallet to see articles you own.</div>`; creations.innerHTML = ""; return; } grid.innerHTML = `<div class="empty">Loading your collection…</div>`; try { const balance = Number(await registry.balanceOf(account)); const ids = []; for (let i = 0; i < Math.min(balance, SCAN_LIMIT); i++) ids.push(await registry.tokenOfOwnerByIndex(account, i)); const cards = []; for (const tokenId of dedupeTokenIds(ids)) cards.push(await libraryCard(tokenId)); if (cards.length) grid.replaceChildren(...cards); else grid.innerHTML = `<div class="empty">No owned articles yet. Buy a pinned copy in the store.</div>`; const nextTrack = await registry.nextTrackId(); const allTracks = []; for (let i = 1n; i < nextTrack && allTracks.length < SCAN_LIMIT; i++) allTracks.push(await getTrack(i)); const tracks = visibleMarketTracks(allTracks, account); const creationCards = []; for (const track of tracks) creationCards.push(await trackCard(track)); if (creationCards.length) creations.replaceChildren(...creationCards); else creations.innerHTML = `<div class="empty">No creations yet.</div>`; } catch (e) { grid.innerHTML = `<div class="empty">${esc(e.message || e)}</div>`; } } let libraryLoadSeq = 0;
 async function loadLibrary() {
   const grid = $("libraryGrid");
   // Generation guard: overlapping loads (tab click + refresh + post-send
@@ -2843,7 +2843,7 @@ async function loadStorefront(addressText) {
     for (let i = 1n; i < nextTrack && i <= BigInt(SCAN_LIMIT); i++)
       storefrontTracks.push(await getTrack(i));
     for (const track of visibleStorefrontTracks(storefrontTracks, address, account)) {
-      trackCards.push(await trackCard(track)); trackCount++;
+      trackCards.push(await trackCard(track, true)); trackCount++;
       if (!current()) return;
     }
     const pinnedHere = [];
@@ -3677,7 +3677,7 @@ document.querySelectorAll("nav.tabs button").forEach((btn) => {
     document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.toggle("active", b === btn));
     document.querySelectorAll("section.panel").forEach((s) =>
       s.classList.toggle("active", s.id === "tab-" + btn.dataset.tab));
-    if (btn.dataset.tab === "library") loadLibrary().catch(reportErr);
+    if (btn.dataset.tab === "library") loadLibrary().catch(reportErr); if (btn.dataset.tab === "collection") loadCollection().catch(reportErr);
     if (btn.dataset.tab === "market") refreshEntryGate().catch(() => {});
 loadMarketplace().catch(reportErr);
     if (btn.dataset.tab === "storefront" && account) loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
