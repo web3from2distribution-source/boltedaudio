@@ -10,7 +10,7 @@ Bolted Audio is the first music industry release under the DBPrecept Standard.
 
 ## Status
 
-- **V2 rebuild — NOT deploy-ready, not pushed/deployed in this line.** Rulings 9–40 are implemented locally (server-decrypt/watermark streaming, no admin takedown, explicit label only, unlimited catalog/storage with per-wallet rate limits, duplicate display names with wallet-as-identity). Proof is `npm run proof` at the current commit; do not quote older test counts/sizes from historical sections below. The V1 contracts/deploy kit are legacy. Open policy items: [docs/POLICY-UNDECIDED.md](docs/POLICY-UNDECIDED.md).
+- **V2 rebuild — NOT deploy-ready, not pushed/deployed in this line.** Rulings 1-80 are recorded (see docs/RULINGS-78A-80.md); implementation status varies by ruling (server-decrypt/watermark streaming, no admin takedown, explicit label only, unlimited catalog/storage with per-wallet rate limits, duplicate display names with wallet-as-identity). Proof is `npm run proof` at the current commit; do not quote older test counts/sizes from historical sections below. The V1 contracts/deploy kit are legacy. Open policy items: [docs/POLICY-UNDECIDED.md](docs/POLICY-UNDECIDED.md).
 - **Public release: January 15, 2027.** Minting is not live publicly yet.
 - **Launch catalog:** the platform launches with Mr. Redd's own past music — content he owns the rights to — as the opening catalog.
 - **Unaudited.** No independent security audit yet. Do not use with real funds until it has. See [SECURITY.md](SECURITY.md).
