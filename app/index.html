@@ -183,6 +183,11 @@
       <audio id="audioPlayer" controls controlsList="nodownload" hidden></audio>
       <video id="videoPlayer" controls controlsList="nodownload" disablepictureinpicture hidden playsinline></video>
       <div class="row" style="margin-top:10px">
+        <button class="ghost small" id="shuffleBtn" aria-pressed="false">Shuffle: off</button>
+        <button class="ghost small" id="repeatBtn">Repeat: off</button>
+        <span class="meta" id="sequenceStatus">Living work plays in creator order. Shuffle/repeat change playback only — buyers cannot reorder the work.</span>
+      </div>
+      <div class="row" style="margin-top:10px">
         <button class="ghost small" id="lockPlayerBtn">Stop &amp; lock player</button>
         <span class="meta">Encrypted masters are decrypted and watermarked on the server and streamed to this player — the track key never reaches your browser. No download button, no plain media URL in the page. Stopping, changing track, or locking revokes the temporary playback blob.</span>
       </div>
@@ -233,7 +238,9 @@
       <textarea id="trackDescription" maxlength="200" rows="3" placeholder="Title — artist, and what this release is"></textarea>
       <label for="trackPrice">Price per copy (USDC)</label>
       <input id="trackPrice" type="number" min="0.45" step="0.01" value="0.45">
-      <p class="note">Standard: 1 penny per minute, 45-minute minimum — a 45-minute work is $0.45/copy.</p>
+      <p class="note">Standard: 1 penny per minute, 45-minute minimum — a 45-minute work is $0.45/copy. Living work: you may add or replace parts later; existing owners get additions free and hear the newest sequence, and your price for new buyers must always clear $0.45 and a penny per current minute.</p>
+      <label for="trackMinutes">Work length (minutes, 45 minimum — filled from your master file)</label>
+      <input id="trackMinutes" type="number" min="45" step="1" value="45">
       <label for="mediaType">Media type</label>
       <select id="mediaType">
         <option value="0">MP3</option><option value="1">MP4</option><option value="2">WAV</option>
@@ -431,12 +438,13 @@
         <li>Behind the scenes the app checks entry, ownership, canPlay, key-file line, anchored WOTS pattern, and frozen/delisted state. Basic sync fixes missing/pending/mismatched lines first when it can.</li>
         <li>Approve the wallet signature for the playback stream if asked. That signature proves the wallet; the WOTS line proves the key file; the NFT proves ownership. All three must align.</li>
         <li>Encrypted content is decrypted and watermarked on the server and streamed here; the track key never reaches your browser. Just press Play — no extra step. No download button and no plain master URL are shown.</li>
+        <li>Living work plays its parts in <b>creator order</b>. <b>Shuffle</b> and <b>Repeat</b> (off/all/one) change playback only — buyers cannot reorder the work. Added parts appear automatically for existing owners, free, with the same copy and key line; replaced parts play newest, with the old hash kept in permanent history.</li>
         <li>Stop/lock, change track, switch account, or session expiry revokes the temporary playback blob; re-play re-checks alignment.</li>
         <li>If play refuses, do not regenerate the key file. Read the exact blocker below and fix that one thing.</li>
       </ol>
 
       <h3 style="margin-top:28px">11. Exact fees and minimums</h3>
-      <p class="note"><b>Minimum work:</b> 45 minutes. <b>Minimum price:</b> $0.45 for register price, set price, pin price, and campaign price.
+      <p class="note"><b>Minimum work:</b> 45 minutes. <b>Minimum price:</b> $0.45 and a penny per current minute for register/set/add-part/replace-part price; $0.45 for pin price.
       <b>Guide price:</b> $0.01/minute. <b>Price changes are prospective only:</b> new mints use the new price;
       copies already minted keep the price they were minted at, and pinned copies keep their pin price.
       <b>Register:</b> $0 USDC + gas. <b>Artist mint:</b> $0.01/copy + gas.
@@ -502,9 +510,10 @@
         <li><b>Uploader liable:</b> by registering you state you own or are licensed to sell every right in the master, sample, and cover. The uploader, not Bolted, is liable for a work registered without those rights.</li>
         <li><b>No takedown:</b> a registered track stays up; there is no admin lever that removes it or revokes a copy you own. Rights disputes are between the claimant and the uploader wallet that registered the work. Registration cannot be undone.</li>
         <li><b>Buyer license:</b> holding a copy licenses you to play it inside Bolted and to resell/gift that copy, license passing to the next holder. It is not a download, redistribution, public-performance, or copyright transfer. Streams carry a per-session watermark trace.</li>
+        <li><b>Living work:</b> the creator may add parts (in creator order) or replace a part. Existing owners get additions free and hear the newest sequence with the same copy and key line; replaced hashes stay in permanent history and no part can be silently deleted. Shuffle/repeat change playback only. New-buyer price must clear $0.45 and a penny per current minute; existing owners never pay again when a work grows.</li>
         <li><b>Tax is the artist's:</b> artists and resellers report and pay tax on their Bolted income; Bolted does not withhold on crypto sales and is not the seller. A future fiat provider may have to collect tax information before that window opens.</li>
         <li><b>Refunds:</b> crypto payments settle instantly and are final — no refund or chargeback. Future Stripe/PayPal/Plaid windows escrow proceeds until the dispute window closes; a chargeback in that window refunds from escrow, never from the artist after release.</li>
-        <li><b>Watermark trace:</b> each stream is watermarked; the trace record (wallet, work, time) is kept one year, operator-only, for leak investigation. No listening-history endpoint. The sample is locked at registration — it cannot be swapped after you hear it.</li>
+        <li><b>Watermark trace:</b> each stream is watermarked; the trace record (wallet, work, time) is kept one year, operator-only, for leak investigation. No listening-history endpoint. The creator may update the sample, cover, and tracklist; every change is in permanent public history and the creator pays the added storage — owners are never charged for updates.</li>
         <li><b>Full terms:</b> docs/TERMS.md in the Bolted repository. Using Bolted means accepting them; changes apply prospectively and never revoke an owned copy.</li>
       </ul>
     </div>
@@ -645,7 +654,26 @@ const REGISTRY_ABI_V1 = [
 const REGISTRY_ABI_V2 = [
   "function registerProfile()",
   "function profiles(address) view returns (bool)",
-  "function createTrack(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI) returns (uint256 id)",
+  "function createTrack(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, uint256 durationMinutes) returns (uint256 id)",
+  "function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes) returns (uint256 partIndex)",
+  "function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)",
+  "function setSample(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes)",
+  "function setTracklist(uint256 trackId, string tracklistURI, uint256 storageBytes)",
+  "function tracklistOf(uint256 trackId) view returns (string)",
+  "function sampleHashOf(uint256 trackId) view returns (bytes32)",
+  "function storageBytesOf(uint256 trackId) view returns (uint256)",
+  "function storagePaidOf(uint256 trackId) view returns (uint256)",
+  "function quoteStorage(uint256 storageBytes) view returns (uint256)",
+  "function partCount(uint256 trackId) view returns (uint256)",
+  "function getPart(uint256 trackId, uint256 partIndex) view returns (bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 version, bool explicit)",
+  "function addPartAttested(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig) returns (uint256 partIndex)",
+  "function replacePartAttested(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig)",
+  "function setPartExplicit(uint256 trackId, uint256 partIndex)",
+  "function partExplicitOf(uint256 trackId, uint256 partIndex) view returns (bool)",
+  "function partsPage(uint256 trackId, uint256 cursor, uint256 limit) view returns (bytes32[] hashes, uint8[] mediaTypes, string[] mediaURIs, uint256[] durations, uint256 nextCursor)",
+  "function workMinutes(uint256 trackId) view returns (uint256)",
+  "function workVersion(uint256 trackId) view returns (uint256)",
+  "function priceFloor(uint256 trackId) view returns (uint256)",
   "function setPrice(uint256 trackId, uint256 price)",
   "function setCover(uint256 trackId, string coverURI)",
   "function setExplicit(uint256 trackId, bool explicit)",
@@ -1563,13 +1591,21 @@ async function getTrack(trackId) {
     const t = await registry.getTrack(trackId);
     let explicit = false; // ruling 35B: label only, never a gate
     try { explicit = await registry.explicitOf(trackId); } catch (_) { explicit = false; }
+    let partCount = 1, totalMinutes = null, workVersion = 1;
+    try {
+      [partCount, totalMinutes, workVersion] = await Promise.all([
+        registry.partCount(trackId).then(Number),
+        registry.workMinutes(trackId).then(Number),
+        registry.workVersion(trackId).then(Number)]);
+    } catch (_) { /* older V2 read: single-part fallback */ }
     track = {
       trackId: BigInt(trackId), artist: t.artist,
       mediaType: Math.max(0, Number(t.mediaType) - 1),
       description: "Track " + BigInt(trackId).toString(),
       imageURI: t.coverURI, sampleURI: t.sampleURI,
       mediaURI: t.mediaURI, price: t.price, exists: t.exists,
-      frozen: t.frozen, delisted: t.delisted, explicit
+      frozen: t.frozen, delisted: t.delisted, explicit,
+      partCount, totalMinutes, workVersion
     };
   } else {
     const t = await registry.tracks(trackId);
@@ -1822,7 +1858,7 @@ async function trackCard(track) {
     <h3>${esc(track.description)}</h3>
     ${isEntryTrack(track.trackId) ? `<div class="row"><span class="pill warn">Entry key — ${ENTRY_MINUTES}-minute work, invite-gifted only</span></div>` : ""}
     <div class="meta">${track.trackId.toString()} · ${mediaName(track.mediaType)}<br>
-    Artist: ${esc(await artistLabel(track.artist))}</div>
+    Artist: ${esc(await artistLabel(track.artist))}${track.partCount ? `<br>Living work: ${track.partCount} part(s)${track.totalMinutes ? " · " + track.totalMinutes + " minutes" : ""} · version ${track.workVersion || 1} · plays in creator order` : ""}</div>
     ${track.explicit ? `<div class="row">${explicitBadge(track)}</div>` : ""}
     ${track.frozen ? `<div class="row">${frozenBadge(track)}</div>` : ""}
     <div class="price">${usdcFmt(track.price)} <span class="meta">per copy</span></div>
@@ -2918,6 +2954,7 @@ async function createTrackInner() {
     if (!(dur >= 45 * 60))
       throw new Error("45-minute hard minimum: this work is " + Math.floor(dur / 60) + ":" + String(Math.floor(dur % 60)).padStart(2, "0") + ". Bolted is a long-form house — albums, musicals, film collections. Suggested price at 1 penny/minute: $" + (Math.ceil(dur / 60) / 100).toFixed(2) + "/copy once it reaches 45:00.");
     const suggested = (Math.ceil(dur / 60) / 100).toFixed(2);
+    $("trackMinutes").value = String(Math.ceil(dur / 60));
     if (!$("trackPrice").dataset.touched) $("trackPrice").value = suggested;
   }
   // Validate everything checkable BEFORE encrypting/uploading/signing,
@@ -2925,7 +2962,13 @@ async function createTrackInner() {
   let price;
   try { price = ethers.parseUnits($("trackPrice").value || "0", 6); }
   catch (_) { throw new Error("Per-copy price must be a valid USDC amount ($0.45 or more)."); }
-  if (price < MIN_PRICE_USDC) throw new Error("Exact blocker: minimum price is $0.45 (45 minutes at $0.01/minute).");
+  const durationMinutes = Math.floor(Number($("trackMinutes").value));
+  if (!Number.isSafeInteger(durationMinutes) || durationMinutes < 45)
+    throw new Error("Exact blocker: work length must be at least 45 minutes.");
+  const priceFloor = BigInt(durationMinutes) * 10000n > MIN_PRICE_USDC
+    ? BigInt(durationMinutes) * 10000n : MIN_PRICE_USDC;
+  if (price < priceFloor) throw new Error("Exact blocker: minimum price is " +
+    usdcFmt(priceFloor) + " ($0.45 and a penny per minute for " + durationMinutes + " minutes).");
   for (const [label, uri] of [["Sample URI", sampleURI], ["Master media URI", mediaURI]])
     if (uri && !/^(https:\/\/|ipfs:\/\/)/i.test(uri))
       throw new Error(label + " must start with https:// or ipfs://.");
@@ -2971,7 +3014,7 @@ async function createTrackInner() {
                                            : "PLAIN URI (test only) — public and permanent on-chain"]],
     usdcTotal: 0n, method: "createTrack",
     args: REGISTRY_V2
-      ? [price, contentHash, Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI]
+      ? [price, contentHash, Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI, durationMinutes]
       : [Number($("mediaType").value), contentHash, description,
          imageURI, sampleURI, mediaURI, price]
   });
@@ -3006,6 +3049,19 @@ const MIME_BY_TYPE = ["audio/mpeg", "video/mp4", "audio/wav"];
 const isBoltEnc = (uri) => /\.boltenc($|\?)/i.test(uri || "");
 let currentBlobUrl = null;
 let playerLockTimer = null;
+// Living-work sequence (rulings 1-3): creator order default; shuffle
+// and repeat are playback-only, buyers cannot reorder the work.
+let shuffleOn = false;
+let repeatMode = "off"; // off | all | one
+let sequenceGeneration = 0;
+function sequenceOrderLocal(count) {
+  const order = Array.from({ length: Math.max(0, count || 0) }, (_, i) => i);
+  if (shuffleOn) for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order;
+}
 
 function bytesToBase64(bytes) {
   let out = "";
@@ -3019,7 +3075,8 @@ function base64ToBytes(b64) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
-function stopPlayer(reason) {
+function stopPlayer(reason, keepSequence = false) {
+  if (!keepSequence) sequenceGeneration++;
   if (playerLockTimer) { clearTimeout(playerLockTimer); playerLockTimer = null; }
   for (const el of [$("audioPlayer"), $("videoPlayer")]) {
     try { el.pause(); } catch (_) { /* not playing */ }
@@ -3030,32 +3087,36 @@ function stopPlayer(reason) {
   if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }
   if (reason) $("nowPlaying").textContent = reason;
 }
-function playBlobUrl(url, mediaType, label) {
-  stopPlayer(); // track change: revoke previous blob
+function playBlobUrl(url, mediaType, label, onEnded = null) {
+  stopPlayer(null, true); // part/track change: revoke previous blob
+  const gen = sequenceGeneration;
   currentBlobUrl = url;
   const audio = $("audioPlayer"), video = $("videoPlayer");
   $("nowPlaying").textContent = label;
   const el = Number(mediaType) === 1 ? video : audio;
   el.hidden = false;
   el.src = url;
+  el.onended = onEnded ? () => { if (gen === sequenceGeneration) onEnded(); } : null;
   el.play().catch(() => {});
   document.querySelector('[data-tab="library"]').click();
 }
 /* Plain URIs exist only as test-only masters and public marketing
    samples. Fetch to a blob so the URL is not sitting in the DOM when the
    host allows CORS; fall back to direct playback with an honest warning. */
-async function playPlainUri(uri, mediaType, label) {
+async function playPlainUri(uri, mediaType, label, onEnded = null) {
   try {
     const r = await fetch(mediaUrl(uri));
     if (!r.ok) throw new Error("fetch failed: " + r.status);
     const blob = await r.blob();
-    playBlobUrl(URL.createObjectURL(blob), mediaType, label);
+    playBlobUrl(URL.createObjectURL(blob), mediaType, label, onEnded);
   } catch (_) {
-    stopPlayer();
+    stopPlayer(null, true);
     const el = Number(mediaType) === 1 ? $("videoPlayer") : $("audioPlayer");
     $("nowPlaying").textContent = label;
     el.hidden = false;
     el.src = mediaUrl(uri);
+    const gen = sequenceGeneration;
+    el.onended = onEnded ? () => { if (gen === sequenceGeneration) onEnded(); } : null;
     el.play().catch(() => {});
     document.querySelector('[data-tab="library"]').click();
   }
@@ -3074,8 +3135,8 @@ function sessionExpiryMs(released) {
    spools to disk; a 1.55 GB video never sits in tab memory whole).
    The server verified SHA-256(plaintext) against the bound hash
    before emitting. No key, no ciphertext handling in the browser. */
-async function playStreamed(released, mediaType, label) {
-  stopPlayer();
+async function playStreamed(released, mediaType, label, onEnded = null) {
+  stopPlayer(null, true);
   const expiry = sessionExpiryMs(released);
   if (expiry && expiry <= Date.now())
     throw new Error("playback session already expired — press Play again to re-check alignment.");
@@ -3105,7 +3166,7 @@ async function playStreamed(released, mediaType, label) {
   if (!received) throw new Error("playback stream was empty — refusing to play.");
   const blob = new Blob(blobParts,
     { type: MIME_BY_TYPE[Number(mediaType)] || "application/octet-stream" });
-  playBlobUrl(URL.createObjectURL(blob), mediaType, label);
+  playBlobUrl(URL.createObjectURL(blob), mediaType, label, onEnded);
   if (expiry) {
     playerLockTimer = setTimeout(
       () => stopPlayer("Player locked — playback session expired. Press Play to re-check alignment and unlock again."),
@@ -3218,11 +3279,12 @@ async function playSample(track, data) {
    the NFT's anchored pattern before issuing anything, so calling
    /play without the key file gets no stream. The seed never leaves
    this device; only the one line is presented. */
-async function requestPlayStream(tokenId, line) {
+async function requestPlayStream(tokenId, line, partIndex = 0) {
   if (!KEY_SERVER_URL) throw new Error("key server not configured in this app (KEY_SERVER_URL is empty)");
   const signedBody = await signTypedRequest("play", tokenId, {
     wallet: account,
     tokenId: Number(tokenId),
+    partIndex,
     entryWots: entryWotsPayload(),
     wots: {
       tokenId: line.tokenId,
@@ -3303,28 +3365,57 @@ async function playFile(tokenId) {
     return;
   }
   markLastLock(tokenId, data.trackId, "played/unlocked");
-  // 3) Encrypted masters: present this token's WOTS line to the key
-  //    server, which re-verifies alignment and streams a watermarked
-  //    decryption (ruling 13). Plain media
-  //    plays now that signature + ownership checks passed.
-  if (isBoltEnc(data.mediaURI)) {
-    try {
-      const released = await requestPlayStream(tokenId, line);
-      await playStreamed(released, data.mediaType,
-        data.description + " — .bolt file #" + tokenId.toString());
-      setStatus("Playing .bolt file #" + tokenId.toString() +
-        " — streamed on full alignment (wallet signature + WOTS line vs anchored pattern + ownerOf + canPlay), " +
-        "decrypted and watermarked on the server; the track key never reached this browser. No download, no plain URL.");
-    } catch (e) {
-      stopPlayer("Player locked.");
-      setStatus("Player locked: playback did not unlock for .bolt file #" + tokenId.toString() +
-        " — " + (e.message || e) + ". Both keys must align: your .bolt key file line for this NFT and the NFT still in your wallet.");
+  // 3) Living-work sequence (rulings 1-3): parts play in creator
+  // order; shuffle/repeat are playback-only. Each part gets its own
+  // bound stream session after the same alignment gate. Existing
+  // owners gain added parts automatically — same token, same line.
+  const track = await getTrack(data.trackId);
+  const partCount = REGISTRY_V2 ? (track.partCount || 1) : 1;
+  const order = sequenceOrderLocal(partCount);
+  const gen = ++sequenceGeneration;
+  const playPosition = async (position) => {
+    if (gen !== sequenceGeneration) return;
+    const partIndex = order[position];
+    let mediaURI = data.mediaURI, mediaType = data.mediaType;
+    if (REGISTRY_V2 && partCount > 1) {
+      const part = await registry.getPart(data.trackId, partIndex);
+      mediaURI = part.mediaURI;
+      mediaType = Math.max(0, Number(part.mediaType) - 1);
     }
-    return;
-  }
-  setStatus("Playing .bolt file #" + tokenId.toString() +
-    ". Warning: this master is at a plain URI (test-only registration) — it is public on-chain and not locked content.");
-  await playPlainUri(data.mediaURI, data.mediaType, data.description + " — .bolt file #" + tokenId.toString());
+    const label = data.description + " — part " + (partIndex + 1) + " of " +
+      partCount + " — .bolt file #" + tokenId.toString();
+    $("sequenceStatus").textContent = "Part " + (partIndex + 1) + " of " + partCount +
+      (shuffleOn ? " · shuffle on" : " · creator order") + " · repeat " + repeatMode +
+      (track.totalMinutes ? " · " + track.totalMinutes + " minutes · version " + track.workVersion : "");
+    const advance = () => {
+      if (gen !== sequenceGeneration) return;
+      if (repeatMode === "one") { playPosition(position).catch(reportErr); return; }
+      if (position + 1 < order.length) { playPosition(position + 1).catch(reportErr); return; }
+      if (repeatMode === "all") {
+        // Fresh shuffle each full pass; creator order otherwise.
+        const fresh = sequenceOrderLocal(partCount);
+        order.splice(0, order.length, ...fresh);
+        playPosition(0).catch(reportErr); return;
+      }
+      setStatus("Finished " + data.description + " — all " + partCount + " part(s) played in " +
+        (shuffleOn ? "shuffle" : "creator") + " order.");
+    };
+    if (isBoltEnc(mediaURI)) {
+      try {
+        const released = await requestPlayStream(tokenId, line, partIndex);
+        await playStreamed(released, mediaType, label, advance);
+        setStatus("Playing " + label + " — streamed on full alignment, decrypted and watermarked on the server; the track key never reached this browser.");
+      } catch (e) {
+        stopPlayer("Player locked.");
+        setStatus("Player locked: playback did not unlock for part " + (partIndex + 1) +
+          " — " + (e.message || e));
+      }
+      return;
+    }
+    setStatus("Playing " + label + ". Warning: this master is at a plain URI (test-only registration) — public on-chain, not locked content.");
+    await playPlainUri(mediaURI, mediaType, label, advance);
+  };
+  await playPosition(0);
 }
 
 let libraryLoadSeq = 0;
@@ -3360,6 +3451,109 @@ async function loadLibrary() {
   }
 }
 
+/* Living-work update (rulings 1-4): creator uploads the new part
+   encrypted exactly like a master, then one registry transaction
+   appends it in creator order or replaces a numbered part. Existing
+   owners gain/hear the newest sequence free — same token, same WOTS
+   line, no remint. Replaced hashes stay in permanent history; there
+   is no delete. newPrice is prospective for new buyers only and must
+   clear $0.45 + a penny per current minute. */
+async function updateLivingWork(track, file, mode, partNumber, priceText) {
+  requireReady();
+  if (!REGISTRY_V2)
+    throw new Error("Living-work updates open at the V2 registry flip — the live V1 registry has one file per work.");
+  if (!account || track.artist.toLowerCase() !== account.toLowerCase())
+    throw new Error("Only this work's creator can add or replace parts.");
+  const dur = await mediaDurationSeconds(file);
+  const durationMinutes = Math.max(1, Math.ceil(dur / 60));
+  let newPrice;
+  try { newPrice = ethers.parseUnits(priceText || "0", 6); }
+  catch (_) { throw new Error("New-buyer price must be a valid USDC amount."); }
+  const fresh = await getTrack(track.trackId);
+  let total = (fresh.totalMinutes || 45) + durationMinutes;
+  let partIndex = fresh.partCount || 1;
+  if (mode === "replace") {
+    partIndex = partNumber - 1;
+    if (!Number.isSafeInteger(partIndex) || partIndex < 0 ||
+        partIndex >= (fresh.partCount || 1))
+      throw new Error("Part number must be between 1 and " + (fresh.partCount || 1) + ".");
+    const old = await registry.getPart(track.trackId, partIndex);
+    total = (fresh.totalMinutes || 45) - Number(old.durationMinutes) + durationMinutes;
+    if (total < 45) throw new Error("Replacement would drop the work below 45 minutes — refused.");
+  }
+  const floor = BigInt(total) * 10000n > MIN_PRICE_USDC
+    ? BigInt(total) * 10000n : MIN_PRICE_USDC;
+  if (newPrice < floor)
+    throw new Error("Exact blocker: new-buyer price must be at least " + usdcFmt(floor) +
+      " for " + total + " current minutes. Existing owners pay nothing either way.");
+  const storageBytes = file.size;
+  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
+  const uploaded = await uploadMasterToKeyServer(file, null, null);
+  const mediaType = /\.mp4$/i.test(file.name) || file.type === "video/mp4" ? 2
+    : /\.wav$/i.test(file.name) || file.type.includes("wav") ? 3 : 1;
+  const receipt = await confirmAndSend({
+    title: (mode === "add" ? "Add part — track " : "Replace part " + partNumber + " — track ") +
+      track.trackId.toString(),
+    rows: [["New part", durationMinutes + " minute(s), encrypted (.boltenc)"],
+           ["Work after update", total + " minutes · version " + ((fresh.workVersion || 1) + 1)],
+           ["Existing owners", "get/hear the newest sequence free — same copy, same key line"],
+           ["New-buyer price", usdcFmt(newPrice) + " (floor " + usdcFmt(floor) + ")"],
+           ["Added storage (you pay, 1 year)", usdcFmt(storageQuote) +
+             " for " + storageBytes + " bytes — owners pay nothing"],
+           ["History", mode === "replace"
+             ? "replaced part hash stays in permanent history; no silent deletion"
+             : "appended in creator order"]],
+    usdcTotal: storageQuote,
+    method: mode === "add" ? "addPart" : "replacePart",
+    args: mode === "add"
+      ? [track.trackId, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
+      : [track.trackId, partIndex, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
+  });
+  if (receipt) {
+    trackCache.clear();
+    setStatus("Living work updated — existing owners now hear the newest sequence; new buyers see " +
+      usdcFmt(newPrice) + ".");
+    await loadLibrary(); await loadMarketplace();
+  }
+}
+
+/* Living-work 5B/6B/7A: creator updates sample/tracklist; every
+   change lands in permanent public history and the creator pays
+   one year of added storage. Owners/sample buyers keep access. */
+async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText) {
+  requireReady();
+  if (!REGISTRY_V2)
+    throw new Error("Sample/tracklist updates open at the V2 registry flip.");
+  if (!account || track.artist.toLowerCase() !== account.toLowerCase())
+    throw new Error("Only this work's creator can update sample/tracklist.");
+  const storageBytes = Number(bytesText);
+  if (!Number.isSafeInteger(storageBytes) || storageBytes < 1 || storageBytes > 1e12)
+    throw new Error("Added storage bytes must be a whole number 1..1e12 (the uploaded file size).");
+  if (!uri) throw new Error("Enter the new " + kind + " URI first.");
+  if (kind === "sample" && !/^0x[0-9a-fA-F]{64}$/.test(sampleHash || ""))
+    throw new Error("Sample hash must be the 0x…64-hex hash from the sample upload.");
+  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
+  const receipt = await confirmAndSend({
+    title: (kind === "sample" ? "Update sample — track " : "Update tracklist — track ") +
+      track.trackId.toString(),
+    rows: [["New " + kind + " URI", uri],
+           ["History", "old/new recorded permanently; no silent swap"],
+           ["Added storage (you pay, 1 year)", usdcFmt(storageQuote) +
+             " for " + storageBytes + " bytes — owners pay nothing"]],
+    usdcTotal: storageQuote,
+    method: kind === "sample" ? "setSample" : "setTracklist",
+    args: kind === "sample"
+      ? [track.trackId, uri, sampleHash, storageBytes]
+      : [track.trackId, uri, storageBytes]
+  });
+  if (receipt) {
+    trackCache.clear();
+    setStatus(kind === "sample" ? "Sample updated — history recorded."
+      : "Tracklist updated — history recorded.");
+    await loadLibrary(); await loadMarketplace();
+  }
+}
+
 async function libraryCard(tokenId) {
   const trackId = await regTokenTrack(tokenId);
   const track = await getTrack(trackId);
@@ -3374,7 +3568,7 @@ async function libraryCard(tokenId) {
   el.innerHTML = `${coverHtml(track)}
     <h3>${esc(track.description)}</h3>
     <div class="meta">.bolt file #${tokenId.toString()} · ${mediaName(track.mediaType)}<br>
-    Artist: ${esc(await artistLabel(track.artist))}</div>
+    Artist: ${esc(await artistLabel(track.artist))}${track.partCount ? `<br>Living work: ${track.partCount} part(s)${track.totalMinutes ? " · " + track.totalMinutes + " minutes" : ""} · version ${track.workVersion || 1} · plays in creator order` : ""}</div>
     <div class="row">
       <span class="pill">${playable ? "canPlay ✓" : "cannot play"}</span>
       <span class="pill">${pattern.anchored ? "own WOTS pattern anchored ✓" : "pattern not anchored"}</span>
@@ -3398,8 +3592,46 @@ async function libraryCard(tokenId) {
     const wrap = document.createElement("div");
     wrap.innerHTML = `<label>Replace cover image (your track — picture only, copies keep playing)</label>
       <div class="row"><input class="grow" type="file" data-field="coverFile" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
-      <button class="ghost small" data-act="replaceCover">Replace cover</button></div>`;
+      <button class="ghost small" data-act="replaceCover">Replace cover</button></div>
+      <label>Living work — add a part, or replace a part (existing owners get additions free and hear the newest sequence; no part can be silently deleted)</label>
+      <div class="row"><input class="grow" type="file" data-field="partFile" accept="audio/*,video/mp4,.mp3,.mp4,.wav"></div>
+      <div class="row">
+        <input class="grow" data-field="partIndex" type="number" min="1" step="1" value="1" title="Part number to replace (1 = first part)">
+        <input class="grow" data-field="partPrice" type="number" min="0.45" step="0.01" value="${ethers.formatUnits(track.price, 6)}" title="New price for new buyers (existing owners pay nothing)">
+      </div>
+      <div class="row">
+        <button class="ghost small grow" data-act="addPart">Add part at end</button>
+        <button class="ghost small grow" data-act="replacePart">Replace part #</button>
+      </div>
+      <p class="note">New-buyer price must clear $0.45 and a penny per current minute. Parts play in the order you add them; shuffle/repeat are playback-only. You pay one year of added storage on every update; owners pay nothing.</p>
+      <label>Update sample (history recorded — upload the new sample first, then paste its URI + hash + byte size)</label>
+      <div class="row"><input class="grow" data-field="sampleURI" placeholder="https://…/media/….sample.boltenc"></div>
+      <div class="row"><input class="grow" data-field="sampleHash" placeholder="0x… sample hash">
+      <input class="grow" data-field="sampleBytes" type="number" min="1" step="1" placeholder="bytes"></div>
+      <div class="row"><button class="ghost small grow" data-act="updateSample">Update sample</button></div>
+      <label>Update tracklist (history recorded)</label>
+      <div class="row"><input class="grow" data-field="tracklistURI" placeholder="https://… or ipfs://… tracklist">
+      <input class="grow" data-field="tracklistBytes" type="number" min="1" step="1" placeholder="bytes"></div>
+      <div class="row"><button class="ghost small grow" data-act="updateTracklist">Update tracklist</button></div>`;
     el.appendChild(wrap);
+    const living = (mode) => () => {
+      const f = wrap.querySelector('[data-field="partFile"]').files[0];
+      if (!f) { setStatus("Pick the new part file first."); return; }
+      updateLivingWork(track, f, mode,
+        Number(wrap.querySelector('[data-field="partIndex"]').value),
+        wrap.querySelector('[data-field="partPrice"]').value).catch(reportErr);
+    };
+    wrap.querySelector('[data-act="addPart"]').onclick = living("add");
+    wrap.querySelector('[data-act="replacePart"]').onclick = living("replace");
+    wrap.querySelector('[data-act="updateSample"]').onclick = () =>
+      updateSampleOrTracklist(track, "sample",
+        wrap.querySelector('[data-field="sampleURI"]').value.trim(),
+        wrap.querySelector('[data-field="sampleHash"]').value.trim(),
+        wrap.querySelector('[data-field="sampleBytes"]').value).catch(reportErr);
+    wrap.querySelector('[data-act="updateTracklist"]').onclick = () =>
+      updateSampleOrTracklist(track, "tracklist",
+        wrap.querySelector('[data-field="tracklistURI"]').value.trim(), null,
+        wrap.querySelector('[data-field="tracklistBytes"]').value).catch(reportErr);
     wrap.querySelector('[data-act="replaceCover"]').onclick = () => {
       const f = wrap.querySelector('[data-field="coverFile"]').files[0];
       if (!f) { setStatus("Pick a cover image file first, then Replace cover."); return; }
@@ -4428,6 +4660,15 @@ $("connectBtn").onclick = () => connect(account
 $("switchAccountBtn").onclick = () => switchAccount().catch(reportErr);
 $("loadStorefront").onclick = () => loadStorefront($("storefrontAddress").value.trim()).catch(reportErr);
 $("genKeyFileBtn").onclick = () => newKeyFile().catch(reportErr);
+$("shuffleBtn").onclick = () => {
+  shuffleOn = !shuffleOn;
+  $("shuffleBtn").textContent = "Shuffle: " + (shuffleOn ? "on" : "off");
+  $("shuffleBtn").setAttribute("aria-pressed", String(shuffleOn));
+};
+$("repeatBtn").onclick = () => {
+  repeatMode = repeatMode === "off" ? "all" : repeatMode === "all" ? "one" : "off";
+  $("repeatBtn").textContent = "Repeat: " + repeatMode;
+};
 $("lockPlayerBtn").onclick = () => { stopPlayer("Player locked, playback stopped."); setStatus("Player stopped and locked — playback blob revoked."); };
 $("importKeyFile").onchange = async (ev) => {
   const file = ev.target.files[0];

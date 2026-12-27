@@ -60,3 +60,64 @@ export function escrowRelease({ rail, paidAt, now, disputeWindowSeconds,
     return { release: false, refund: false, reason: "dispute-window-open" };
   return { release: true, refund: false, reason: "dispute-window-closed" };
 }
+
+/**
+ * Living-work rulings 1-4 (Mr. Redd, 2026-12-26).
+ * 1A existing owners gain additions free; 2B creator may replace a
+ * part (newest plays, history kept, no silent deletion); 3A+C parts
+ * play in creator order, shuffle/repeat allowed, buyer cannot
+ * reorder; 4C creator resets prospective price, floor is $0.45 and
+ * one penny per current minute, existing owners never pay again.
+ */
+export const LIVING_MIN_MINUTES = 45;
+export const LIVING_PENNY_USDC = 10_000n; // $0.01 in USDC base units
+export function livingPriceFloor(totalMinutes) {
+  const minutes = BigInt(totalMinutes);
+  const byMinutes = minutes * LIVING_PENNY_USDC;
+  return byMinutes > 450_000n ? byMinutes : 450_000n;
+}
+export function livingPriceOk(price, totalMinutes) {
+  return BigInt(price) >= livingPriceFloor(totalMinutes);
+}
+/** Creator order is the default sequence. Shuffle returns a playback
+ * order only — it never edits the registry order. */
+export function sequenceOrder(partCount, shuffle = false, random = Math.random) {
+  const order = Array.from({ length: Math.max(0, Math.floor(partCount) || 0) },
+    (_, i) => i);
+  if (shuffle) {
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+  }
+  return order;
+}
+/** Next position in a playback order. repeat: "off" | "all" | "one". */
+/** Living-work rulings 5B/6B/7A (Mr. Redd, 2026-12-26): sample and
+ * cover/tracklist may update, every change in public history (5B
+ * supersedes ruling 54 sample-lock); creator pays added storage,
+ * buyers/existing owners never do. Quote = 1 year at $0.05/GB-month,
+ * 1 GB = 1e9 bytes, rounded up, min 1 base unit. */
+export function storageQuoteUsdc(storageBytes) {
+  const bytes = BigInt(storageBytes);
+  if (bytes <= 0n || bytes > 1_000_000_000_000n)
+    throw new Error("storageBytes must be 1..1e12");
+  const amt = (bytes * 600_000n + 999_999_999n) / 1_000_000_000n;
+  return amt === 0n ? 1n : amt;
+}
+/** Ruling 17A notify: owners are notified when workVersion moves. */
+export function shouldNotifyWorkUpdate(seenVersion, currentVersion) {
+  return Number(currentVersion) > Number(seenVersion);
+}
+/** Ruling 18B encrypted offline: offline cache may hold ONLY the
+ * encrypted .boltenc container — never plaintext, never a raw track
+ * key. Playback still needs the bound stream/key ceremony online. */
+export function offlineCacheOk(uri, hasRawKey) {
+  return !hasRawKey && /\.boltenc($|\?)/i.test(String(uri || ""));
+}
+export function nextSequencePosition(position, orderLength, repeat = "off") {
+  if (orderLength <= 0) return -1;
+  if (repeat === "one") return position;
+  if (position + 1 < orderLength) return position + 1;
+  return repeat === "all" ? 0 : -1;
+}

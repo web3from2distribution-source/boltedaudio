@@ -92,6 +92,12 @@ for (const needle of [
     [sel('canPlay(uint256,address)'), coder.encode(['bool'], [true])],
     [sel('hasHeardSample(address,uint256)'), coder.encode(['bool'], [true])],
     [sel('sampleStatus(address,uint256)'), coder.encode(['uint8'], [2])],
+    [sel('partCount(uint256)'), coder.encode(['uint256'], [2n])],
+    [sel('workMinutes(uint256)'), coder.encode(['uint256'], [67n])],
+    [sel('workVersion(uint256)'), coder.encode(['uint256'], [2n])],
+    [sel('getPart(uint256,uint256)'), coder.encode(
+      ['bytes32','uint8','string','uint256','uint256'],
+      ['0x' + '44'.repeat(32), 3, 'https://x/part2.boltenc', 10n, 2n])],
     [sel('collectionPage(address,uint256,uint256)'), coder.encode(
       ['uint256[]','uint256[]','bytes32[]','uint8[]','uint256'],
       [[9n], [7n], ['0x' + '33'.repeat(32)], [0], 1n])],
@@ -117,6 +123,11 @@ for (const needle of [
   const pb = await chain.getPlaybackData(9, artist);
   ok(pb.allowed && pb.trackId === 7n && pb.mediaURI.endsWith('.boltenc'),
     'worker V2 playback composed');
+  ok(t.partCount === 2 && t.totalMinutes === 67 && t.workVersion === 2,
+    'worker living-work sequence meta');
+  const part = await chain.getPart(7, 1);
+  ok(part.mediaType === 2 && part.durationMinutes === 10 &&
+    part.mediaURI.endsWith('part2.boltenc'), 'worker getPart newest sequence');
   ok((await chain.getSamplePlayback(7, artist)).unlocked === true,
     'worker V2 sampleStatus unlocked');
   ok(await chain.tokenOfOwnerByIndex(artist, 0) === 9n,
@@ -136,11 +147,17 @@ for (const needle of [
     canPlay: async () => true,
     hasHeardSample: async (addr, id) => addr === '0xW' && id === 7,
     sampleStatus: async () => 1n,
+    partCount: async () => 2n, workMinutes: async () => 67n,
+    workVersion: async () => 2n,
+    getPart: async () => ({ contentHash: '0x44', mediaType: 3n,
+      mediaURI: 'p2', durationMinutes: 10n, version: 2n }),
     ownerOf: async () => '0xW', tokenWotsPkHash: async () => '0xp',
   }, true);
   const t = await bav.tracks(7);
   ok(t.mediaType === 2 && t.imageURI === 'c' && t.description === '',
     'node V2 track normalized (WAV=2)');
+  ok(t.partCount === 2 && t.totalMinutes === 67, 'node living-work meta');
+  ok((await bav.getPart(7, 1)).mediaURI === 'p2', 'node getPart');
   ok((await bav.profiles('0xW')).exists, 'node V2 profile');
   ok(await bav.fileTrack(9) === 7n, 'node V2 fileTrack');
   ok(await bav.hasHeardSample(7, '0xW'), 'node V2 heard arg order');

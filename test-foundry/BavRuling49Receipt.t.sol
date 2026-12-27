@@ -42,7 +42,7 @@ contract BavRuling49ReceiptTest {
         vm.prank(artist);
         track = reg.createTrack(570000, bytes32(uint256(0x49)), MediaType.MP4,
             "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function hashes(uint n, uint base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -78,7 +78,7 @@ contract BavRuling49ReceiptTest {
         vm.prank(artist);
         uint tr = r2.createTrack(570000, bytes32(uint256(0x50)), MediaType.MP4,
             "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
         uint before = usdc.balanceOf(artist);
         vm.recordLogs();
         vm.prank(artist); r2.mintCopy(tr, 1, 10000, bytes32(uint256(4901)));

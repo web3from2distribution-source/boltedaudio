@@ -24,14 +24,14 @@ ok("52 node media rate-caps per IP",
 ok("52 ciphertext stays public + immutable cache",
   worker.includes('"Cache-Control": "public, max-age=31536000, immutable"'));
 
-// 54: sample locks at registration, history before, both servers.
-ok("54 worker sample lock + history table",
-  worker.includes("sample is locked at registration") &&
+// 5B: sample updates with history, both servers (54 lock superseded).
+ok("5B worker sample update + history table",
+  !worker.includes("sample is locked at registration") &&
   worker.includes("bav_sample_history"));
-ok("54 node sample lock + history",
-  node.includes("sample is locked at registration") &&
+ok("5B node sample update + history",
+  !node.includes("sample is locked at registration") &&
   node.includes("sampleHistory"));
-ok("54 schema sample history", schema.includes("bav_sample_history"));
+ok("5B schema sample history", schema.includes("bav_sample_history"));
 
 // 70: watermark trace only, 1-year, operator-only, no history endpoint.
 ok("70 worker trace table + prune",
@@ -45,8 +45,8 @@ ok("70 schema trace table", schema.includes("bav_watermark_traces"));
 ok("70 disclosed terms + app + policy",
   terms.includes("kept one year") && app.includes("kept one year") &&
   policy.includes("70 DECIDED"));
-ok("52/54 disclosed policy",
-  policy.includes("52 DECIDED") && policy.includes("54 DECIDED"));
+ok("52/5B disclosed policy",
+  policy.includes("52 DECIDED") && policy.includes("54 SUPERSEDED by living-work 5B"));
 ok("no stale storage-payment gate in schema",
   !schema.includes("requires credit_usdc") &&
   schema.includes("no storage-payment gate"));

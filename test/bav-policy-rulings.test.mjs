@@ -61,3 +61,34 @@ ok("43A unknown rail never releases",
     disputeWindowSeconds: 0, chargeback: false }).release === false);
 
 console.log(`bav-policy-rulings: ${passed} passed`);
+
+// Living-work rulings 1-4 policy helpers.
+{
+  const { livingPriceFloor, livingPriceOk, sequenceOrder,
+    nextSequencePosition, storageQuoteUsdc, shouldNotifyWorkUpdate,
+    offlineCacheOk } =
+    await import("../app/bav-policy.mjs");
+  assert.equal(livingPriceFloor(45), 450_000n, "45min floor $0.45");
+  assert.equal(livingPriceFloor(57), 570_000n, "57min floor $0.57");
+  assert.equal(livingPriceFloor(67), 670_000n, "grown work floor follows minutes");
+  assert.ok(livingPriceOk(2_000_000n, 67), "creator may price above floor");
+  assert.ok(!livingPriceOk(669_999n, 67), "below penny floor refused");
+  assert.deepEqual(sequenceOrder(4), [0, 1, 2, 3], "creator order default");
+  const shuffled = sequenceOrder(4, true, () => 0);
+  assert.deepEqual([...shuffled].sort(), [0, 1, 2, 3], "shuffle is permutation only");
+  assert.equal(nextSequencePosition(0, 3, "off"), 1);
+  assert.equal(nextSequencePosition(2, 3, "off"), -1, "repeat off ends");
+  assert.equal(nextSequencePosition(2, 3, "all"), 0, "repeat all wraps");
+  assert.equal(nextSequencePosition(1, 3, "one"), 1, "repeat one stays");
+  // 7A storage quote: 1yr at $0.05/GB-month, ceil, min 1.
+  assert.equal(storageQuoteUsdc(1), 1n, "min 1 base unit");
+  assert.equal(storageQuoteUsdc(1_000_000_000), 600_000n, "1GB yr $0.60");
+  assert.equal(storageQuoteUsdc(500_000_000), 300_000n, "0.5GB yr $0.30");
+  assert.throws(() => storageQuoteUsdc(0), "zero bytes refused");
+  assert.ok(shouldNotifyWorkUpdate(2, 3), "17A version move notifies");
+  assert.ok(!shouldNotifyWorkUpdate(3, 3), "17A same version silent");
+  assert.ok(offlineCacheOk("https://x/a.boltenc", false), "18B encrypted cache");
+  assert.ok(!offlineCacheOk("https://x/a.mp3", false), "18B plaintext refused");
+  assert.ok(!offlineCacheOk("https://x/a.boltenc", true), "18B raw key refused");
+  console.log("living-work policy ok");
+}

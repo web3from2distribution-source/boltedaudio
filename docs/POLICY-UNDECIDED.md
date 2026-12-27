@@ -44,9 +44,15 @@ owned playback never revoked (10A).
 - 52 DECIDED: public ciphertext `/media` stays public (content-
   addressed, useless without server-held key, URI permanence/export),
   per-IP egress rate cap + immutable cache. Covers public as before.
-- 54 DECIDED: sample locks at registration; pre-registration fixes
-  recorded in sample history. Registered sample replacement refused
-  Worker + Node; V1 URI swap fails closed against the record.
+- 54 SUPERSEDED by living-work 5B (2026-12-26): sample may update
+  after registration; every change in sample history + on-chain
+  SampleChanged. 6B cover/tracklist same. 7A creator pays added
+  storage (1yr at $0.05/GB-month on-chain quote); buyers/owners
+  never pay for updates. Cover replacement stays uncharged
+  (presentation fix, allowed while frozen, 9A). Declared
+  storageBytes/duration must be attestor/worker-verified against
+  actual stored bytes before signing. Storage-ledger in/out/grace
+  still open.
 - 58 Host binding: set PUBLIC_BASE_URL at deploy (documented in
   wrangler.toml); custom domain choice is the operator's.
 - Entry gate activation: ENTRY_REQUIRED flip at deploy (any BAV NFT;
@@ -67,3 +73,13 @@ owned playback never revoked (10A).
   D1 records incl. watermark traces above, storage_events bookkeeping.
 - Single-operator custody of server key (18A per-artist envelope +
   rotation implemented; KMS/threshold is a later decision).
+
+
+## Living work (rulings 1-4, 2026-12-26)
+Creator may append parts in creator order or replace a part; existing
+owners gain additions free and hear the newest sequence (same token/WOTS
+line). Replaced hashes stay in permanent PartReplaced history and remain
+claimed in trackByContent; there is no delete. Shuffle/repeat are
+playback-only. Prospective price floor: $0.45 and a penny per current
+minute (createTrack now takes durationMinutes; attestation digests bind
+it). Deploy/app/worker/node ABIs must flip together with this ABI.

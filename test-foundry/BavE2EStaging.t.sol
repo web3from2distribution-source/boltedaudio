@@ -26,7 +26,7 @@ contract BavE2EStagingTest {
         // represented by its plaintext hash + .boltenc URIs at registration.
         vm.prank(artist);
         uint track=reg.createTrack(570000,keccak256("57min-workpiece-plaintext"),MediaType.MP4,
-          "https://cdn.example/master.boltenc","https://cdn.example/sample.boltenc","https://cdn.example/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png");
+          "https://cdn.example/master.boltenc","https://cdn.example/sample.boltenc","https://cdn.example/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png", 57);
         require(track==1,"registered track 1");
         reg.setEntryGate(track);
         require(reg.canEnter(artist)&&!reg.canEnter(fan),"creator bypass, non-holder denied");

@@ -32,7 +32,7 @@ contract BavRuling12PriceTest {
         vm.prank(artist);
         track = reg.createTrack(570_000, bytes32(uint256(0x12)), MediaType.MP3,
             "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -79,7 +79,7 @@ contract BavRuling12PriceTest {
         vm.prank(artist); vm.expectRevert(); reg.setPrice(999, 450_000); // missing
         vm.prank(artist); vm.expectRevert(); reg.createTrack(449_999, bytes32(uint256(0x13)),
             MediaType.MP3, "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         // Pin below $0.45 floor reverts even though pin fee is $0.01.
         vm.prank(artist); reg.mintCopy(track, 1, 10_000, bytes32(uint256(1401)));
         vm.prank(artist); vm.expectRevert(); reg.pinForSale(1, 449_999);

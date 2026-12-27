@@ -23,9 +23,8 @@ import "./BavRestLibs.sol";
 /// collection key file. Creator entry bypass is entry-only (Mr. Redd set
 /// sole bypass); it never bypasses canPlay/download for a copy. Stork apart.
 /// Decisions named D-* in docs/DECISIONS.md; defaults below are the package
-/// defaults, not owner-approved policy.
+/// defaults, not S.owner-approved policy.
 
-interface IRouterRegistry { function registry() external view returns (address); }
 interface IERC20 {
     function transferFrom(address f, address t, uint256 a) external returns (bool);
     function transfer(address t, uint256 a) external returns (bool);
@@ -64,20 +63,21 @@ contract BoltedAudioValueRegistryV2 {
     IERC20 public immutable usdc;
     address public immutable treasury;
     uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
-    address public owner;
-    address public pendingOwner; // two-step transfer; use a multisig owner
-    address public commissionRouter; // initial set, then timelocked rotation
-    address public pendingRouter;
-    uint256 public routerEta;
+    function owner() external view returns (address) { return S.owner; }
+    function pendingOwner() external view returns (address) { return S.pendingOwner; }
+    function commissionRouter() external view returns (address) { return S.commissionRouter; }
+    function pendingRouter() external view returns (address) { return S.pendingRouter; }
+    function routerEta() external view returns (uint256) { return S.routerEta; }
     uint256 public constant ROUTER_DELAY = 2 days;
-    address public bindingAttestor;  // D-BINDING; 0 = unattested allowed, labelled
-    address public pendingBindingAttestor; uint256 public bindingAttestorEta;
-    uint256 public pendingOwnerEta;
+    function bindingAttestor() external view returns (address) { return S.bindingAttestor; }
+    function pendingBindingAttestor() external view returns (address) { return S.pendingBindingAttestor; }
+    function bindingAttestorEta() external view returns (uint256) { return S.bindingAttestorEta; }
+    function pendingOwnerEta() external view returns (uint256) { return S.pendingOwnerEta; }
     uint256 public constant GOVERNANCE_WINDOW = 7 days;
-    bool public paused;
-    uint256 public entryTrackId; // 0 = gate dormant (app must label ungated)
-    uint256 public nextTokenId = 1;
-    uint256 public nextTrackId = 1;
+    function paused() external view returns (bool) { return S.paused; }
+    function entryTrackId() external view returns (uint256) { return S.entryTrackId; }
+    function nextTokenId() external view returns (uint256) { return S.nextTokenId; }
+    function nextTrackId() external view returns (uint256) { return S.nextTrackId; }
     BavState internal S; // all mappings; libraries DELEGATECALL with S
     bool private _lock;
     // Explicit getters preserving the old public-mapping ABI.
@@ -157,6 +157,34 @@ contract BoltedAudioValueRegistryV2 {
     event RemedyAppeal(uint256 indexed trackId, address indexed who, bytes32 appealHash);
     event EntryGateSet(uint256 indexed trackId, address indexed creator);
     event SlotConsentSet(address indexed seller, uint256 indexed trackId, uint256 price, uint256 maxBps, uint256 qty, uint256 expiry);
+    event SampleChanged(uint256 indexed trackId, address indexed creator,
+        bytes32 oldSampleHash, bytes32 newSampleHash, string newSampleURI,
+        uint256 workVersion);
+    event TracklistChanged(uint256 indexed trackId, address indexed creator,
+        bytes32 oldTracklistHash, bytes32 newTracklistHash,
+        string newTracklistURI, uint256 workVersion);
+    event PartExplicitSet(uint256 indexed trackId, uint256 indexed partIndex,
+        address indexed creator);
+    event WorkUpdated(uint256 indexed trackId, address indexed creator,
+        bytes32 indexed action, uint256 workVersion);
+    event V1GenesisClaimed(uint256 indexed v1TrackId, uint256 indexed trackId,
+        address indexed creator);
+    event CreatorTransferProposed(uint256 indexed trackId,
+        address indexed from, address indexed to);
+    event CreatorTransferred(uint256 indexed trackId,
+        address indexed from, address indexed to);
+    event StoragePaid(uint256 indexed trackId, address indexed creator,
+        bytes32 indexed action, uint256 storageBytes, uint256 amount,
+        uint256 totalStorageBytes, uint256 totalStoragePaid);
+    event PartAdded(uint256 indexed trackId, uint256 indexed partIndex,
+        address indexed creator, bytes32 contentHash, MediaType mediaType,
+        string mediaURI, uint256 durationMinutes, uint256 totalMinutes,
+        uint256 workVersion, uint256 price);
+    event PartReplaced(uint256 indexed trackId, uint256 indexed partIndex,
+        address indexed creator, bytes32 oldContentHash, bytes32 newContentHash,
+        MediaType mediaType, string mediaURI, uint256 oldDurationMinutes,
+        uint256 newDurationMinutes, uint256 totalMinutes,
+        uint256 workVersion, uint256 price);
 
     error NotOwner(); error PausedErr(); error Frozen(); error Delisted(); error BadQty();
     error BadPrice(); error NotTokenOwner(); error NotPinned(); error MaxTotal();
@@ -168,9 +196,12 @@ contract BoltedAudioValueRegistryV2 {
     error SelfTransfer(); error DuplicateToken(); error BadBps(); error EntryGateSetAlready();
     error Timelock(); error SelfDealing(); error SameCover(); error BadIntent();
     error DuplicateContent(); error Takedown(); error NoSellerConsent();
+    error BadDuration(); error BadPart();
+    error SameSample(); error SameTracklist(); error BadStorage(); error BadContentHash();
+    error ExplicitLocked();
 
-    modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
-    modifier notPaused() { if (paused) revert PausedErr(); _; }
+    modifier onlyOwner() { if (msg.sender != S.owner) revert NotOwner(); _; }
+    modifier notPaused() { if (S.paused) revert PausedErr(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
     constructor(address usdc_, address treasury_, FeeSchedule memory fees_, uint256 minPinPrice_) {
@@ -182,7 +213,8 @@ contract BoltedAudioValueRegistryV2 {
         usdc = IERC20(usdc_); treasury = treasury_;
         S.fees = BavFees(fees_.mintFee, fees_.sampleFee, fees_.pinFee,
             fees_.sendArtistFee, fees_.sendTreasuryFee);
-        minPinPrice = minPinPrice_; owner = msg.sender;
+        minPinPrice = minPinPrice_; S.owner = msg.sender;
+        S.nextTokenId = 1; S.nextTrackId = 1;
     }
 
     // ---- quotes + receipts (layout 1,2,3) ----
@@ -192,11 +224,8 @@ contract BoltedAudioValueRegistryV2 {
     }
     function quoteMintReceipt(address minter, uint256 trackId, uint256 qty, uint256 expiry)
         public view returns (QuoteReceipt memory q, bytes32 quoteHash) {
-        BavTrack storage t = S.tracks[trackId];
-        (uint256 a, uint256 tr, uint256 total) = quoteMint(minter, trackId, qty);
-        q = QuoteReceipt(address(this), block.chainid, minter, trackId, qty, t.price,
-            a, tr, total, FEE_VERSION, nextTokenId, expiry);
-        quoteHash = QuoteLib.hashQuote(q);
+        return BavCoreLib.quoteMintReceipt(S, address(this), FEE_VERSION,
+            S.nextTokenId, MIN_BULK, MAX_BATCH, minter, trackId, qty, expiry);
     }
     /// @notice Send quote, ruling 24B: this ONE total is the fee for a
     /// single sendCopy AND for a whole sendBatch/sendBatchAndAnchor of
@@ -206,11 +235,7 @@ contract BoltedAudioValueRegistryV2 {
     /// delist waives non-artist holders only, mirroring _sendQuote).
     function quoteTransfer(address sender, uint256 trackId)
         public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
-        BavTrack storage t = _track(trackId);
-        if (sender == address(0)) revert ZeroAddr();
-        if (paused || t.frozen || (t.delisted && sender != t.artist)) return (0, 0, 0);
-        artistAmt = S.fees.sendArtistFee; // no self-dealing waiver; artist-sender leg routes to treasury
-        treasuryAmt = S.fees.sendTreasuryFee; total = artistAmt + treasuryAmt;
+        return BavCoreLib.quoteTransfer(S, S.paused, sender, trackId);
     }
     function quoteBuyPinned(address buyer, uint256 tokenId)
         public view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
@@ -233,38 +258,44 @@ contract BoltedAudioValueRegistryV2 {
         if (h == bytes32(0)) revert NoWotsSignature();
     }
     // ---- track creation with truth validation (layout 19,20,22) ----
+    /// Living work: durationMinutes is the genesis part length (>=45);
+    /// price must clear $0.45 and a penny per minute (ruling 4C).
     function createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
-        string calldata mediaURI, string calldata sampleURI, string calldata coverURI)
-        external notPaused returns (uint256 id) {
-        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, false);
+        string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+        uint256 durationMinutes) external notPaused returns (uint256 id) {
+        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI,
+            coverURI, durationMinutes, false);
     }
     /// @notice Attested path: server that stored the ciphertext signs the
     /// binding (EIP-191 over bindingHash+chain+registry+expiry). Required
-    /// once bindingAttestor is set (D-BINDING); until then tracks are
+    /// once S.bindingAttestor is set (D-BINDING); until then tracks are
     /// created unattested and MUST be labelled so in catalog/UI.
     function createTrackAttested(uint256 price, bytes32 contentHash, MediaType mediaType,
         string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
-        uint256 expiry, bytes calldata sig) external notPaused returns (uint256 id) {
-        BavCoreLib.verifyAttestation(S, bindingAttestor, price, contentHash,
-            mediaType, mediaURI, sampleURI, coverURI, expiry, sig);
-        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, true);
+        uint256 durationMinutes, uint256 expiry, bytes calldata sig)
+        external notPaused returns (uint256 id) {
+        BavCoreLib.verifyAttestation(S, S.bindingAttestor, price, contentHash,
+            mediaType, mediaURI, sampleURI, coverURI, durationMinutes, expiry, sig);
+        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI,
+            coverURI, durationMinutes, true);
     }
     function _createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
-        string calldata mediaURI, string calldata sampleURI, string calldata coverURI, bool attested)
-        internal returns (uint256 id) {
-        id = BavCoreLib.createTrack(S, nextTrackId, bindingAttestor != address(0),
+        string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+        uint256 durationMinutes, bool attested) internal returns (uint256 id) {
+        id = BavCoreLib.createTrack(S, S.nextTrackId, S.bindingAttestor != address(0),
             MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, price, contentHash, mediaType,
-            mediaURI, sampleURI, coverURI, attested);
-        nextTrackId = id + 1;
+            mediaURI, sampleURI, coverURI, durationMinutes, attested);
+        S.nextTrackId = id + 1;
     }
     /// Ruling 21A: rights-attested creation (attestor signs rights hash).
     function createTrackRightsAttested(uint256 price, bytes32 contentHash, bytes32 rightsHash,
         MediaType mediaType, string calldata mediaURI, string calldata sampleURI,
-        string calldata coverURI, uint256 expiry, bytes calldata sig)
-        external notPaused returns (uint256 id) {
-        BavCoreLib.verifyRightsAttestation(S, bindingAttestor, price, contentHash, rightsHash,
-            mediaType, mediaURI, sampleURI, coverURI, expiry, sig);
-        id = _createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, true);
+        string calldata coverURI, uint256 durationMinutes, uint256 expiry,
+        bytes calldata sig) external notPaused returns (uint256 id) {
+        BavCoreLib.verifyRightsAttestation(S, S.bindingAttestor, price, contentHash, rightsHash,
+            mediaType, mediaURI, sampleURI, coverURI, durationMinutes, expiry, sig);
+        id = _createTrack(price, contentHash, mediaType, mediaURI, sampleURI,
+            coverURI, durationMinutes, true);
         S.rightsHash[id] = rightsHash;
     }
     /// Ruling 19A seller consent for router slot settlement. Seller sets
@@ -275,61 +306,217 @@ contract BoltedAudioValueRegistryV2 {
     }
     function recordSlotConsent(address seller, uint256 trackId, uint256 price,
         uint256 maxBps, uint256 qty, uint256 expiry) external {
-        if (msg.sender != commissionRouter) revert NotRouter();
+        if (msg.sender != S.commissionRouter) revert NotRouter();
         _recordSlotConsent(seller, trackId, price, maxBps, qty, expiry);
     }
     function _recordSlotConsent(address seller, uint256 trackId, uint256 price,
         uint256 maxBps, uint256 qty, uint256 expiry) internal {
-        _track(trackId);
-        if (maxBps > 5_000 || qty > type(uint32).max || price < minPinPrice) revert BadBps();
-        S.slotConsent[keccak256(abi.encode(seller, trackId, price))] =
-            BavSlotConsent(uint64(expiry), uint16(maxBps), uint32(qty));
-        emit SlotConsentSet(seller, trackId, price, maxBps, qty, expiry);
+        BavCoreLib.recordSlotConsent(S, minPinPrice, seller, trackId, price,
+            maxBps, qty, expiry);
     }
     function revokeSlotConsent(uint256 trackId, uint256 price) external {
-        delete S.slotConsent[keccak256(abi.encode(msg.sender, trackId, price))];
-        emit SlotConsentSet(msg.sender, trackId, price, 0, 0, 0);
+        BavCoreLib.revokeSlotConsent(S, trackId, price);
     }
     /// Ruling 34B (Mr. Redd, 2026-12-25): NO admin takedown. A track
-    /// stays up; no owner lever removes commerce/play (sabotage surface
+    /// stays up; no S.owner lever removes commerce/play (sabotage surface
     /// rejected). Uploader bears rights liability (21A attestation).
     /// Ruling 35B: explicit is a LABEL ONLY — artist-set, no age gate,
     /// no commerce/play restriction.
     event TrackExplicitSet(uint256 indexed trackId, bool explicit);
     function setExplicit(uint256 trackId, bool explicit) external {
-        _requireArtistTrack(trackId).explicit = explicit;
-        emit TrackExplicitSet(trackId, explicit);
+        BavCoreLib.setExplicit(S, trackId, explicit);
     }
-    /// Ruling 42A: multisig owner + timelocks. Initial attestor wiring
+    /// Ruling 11C: per-part explicit label (on only, work follows).
+    function setPartExplicit(uint256 trackId, uint256 partIndex) external {
+        BavCoreLib.setPartExplicit(S, trackId, partIndex);
+    }
+    function partExplicitOf(uint256 trackId, uint256 partIndex)
+        external view returns (bool) {
+        if (partIndex >= S.parts[trackId].length) revert BadPart();
+        return S.parts[trackId][partIndex].explicit;
+    }
+    /// Ruling 42A: multisig S.owner + timelocks. Initial attestor wiring
     /// instant at deploy; rotation proposed publicly, executed after
     /// ROUTER_DELAY. Treasury/USDC/fees are immutable; pause/freeze are
     /// emergency-only and never revoke owned playback (10A/34B).
     event BindingAttestorProposed(address indexed attestor, uint256 eta);
     function setBindingAttestor(address a) external onlyOwner {
-        if (a == address(0)) revert ZeroAddr();
-        if (bindingAttestor == address(0)) { bindingAttestor = a; return; }
-        pendingBindingAttestor = a;
-        bindingAttestorEta = block.timestamp + ROUTER_DELAY;
-        emit BindingAttestorProposed(a, bindingAttestorEta);
+        BavCoreLib.setBindingAttestor(S, ROUTER_DELAY, a);
     }
     function executeBindingAttestorRotation() external onlyOwner {
-        if (bindingAttestorEta == 0 || block.timestamp < bindingAttestorEta)
-            revert Timelock();
-        bindingAttestor = pendingBindingAttestor;
-        pendingBindingAttestor = address(0); bindingAttestorEta = 0;
+        BavCoreLib.executeBindingAttestorRotation(S);
     }
     /// Ruling 12A (Mr. Redd, 2026-12-25): creator-set, prospective only.
     /// New mints use new price; existing copies keep tokenMintPrice and
     /// any pin price. Outstanding quotes die via receipt price binding.
     function setPrice(uint256 trackId, uint256 price) external {
-        BavTrack storage t = _requireArtistTrack(trackId);
-        if (price < MIN_WORK_PRICE) revert BadPrice();
-        emit TrackPriceChanged(trackId, t.price, price);
-        t.price = price;
+        BavCoreLib.setPrice(S, MIN_WORK_PRICE, trackId, price);
+    }
+    /// Living-work rulings 1-4 (Mr. Redd, 2026-12-26): creator appends
+    /// parts in creator order (existing owners gain them free, same
+    /// token/WOTS line) or replaces a part (newest plays, old hash in
+    /// permanent history, no delete). newPrice is prospective only and
+    /// must clear the penny-per-minute floor for the new total.
+    /// Ruling 12A: once S.bindingAttestor is set, every part needs its
+    /// attestation (plain paths revert); until then unattested parts
+    /// mirror unattested genesis and must be labelled so.
+    function addPart(uint256 trackId, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, uint256 durationMinutes, uint256 newPrice,
+        uint256 storageBytes) external notPaused nonReentrant
+        returns (uint256 partIndex) {
+        if (S.bindingAttestor != address(0)) revert BadAttestation();
+        return _addPart(trackId, contentHash, mediaType, mediaURI,
+            durationMinutes, newPrice, storageBytes);
+    }
+    function addPartAttested(uint256 trackId, bytes32 contentHash,
+        MediaType mediaType, string calldata mediaURI,
+        uint256 durationMinutes, uint256 newPrice, uint256 storageBytes,
+        uint256 expiry, bytes calldata sig) external notPaused nonReentrant
+        returns (uint256 partIndex) {
+        BavCoreLib.verifyPartAttestation(S, S.bindingAttestor, trackId,
+            type(uint256).max, contentHash, mediaType, mediaURI,
+            durationMinutes, storageBytes, expiry, sig);
+        return _addPart(trackId, contentHash, mediaType, mediaURI,
+            durationMinutes, newPrice, storageBytes);
+    }
+    function _addPart(uint256 trackId, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, uint256 durationMinutes, uint256 newPrice,
+        uint256 storageBytes) internal returns (uint256 partIndex) {
+        return BavTradeLib.addPart(S, IBavUsdc(address(usdc)), treasury,
+            MIN_WORK_PRICE, trackId, contentHash, mediaType, mediaURI,
+            durationMinutes, newPrice, storageBytes);
+    }
+    function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash,
+        MediaType mediaType, string calldata mediaURI, uint256 durationMinutes,
+        uint256 newPrice, uint256 storageBytes) external notPaused nonReentrant {
+        if (S.bindingAttestor != address(0)) revert BadAttestation();
+        _replacePart(trackId, partIndex, contentHash, mediaType, mediaURI,
+            durationMinutes, newPrice, storageBytes);
+    }
+    function replacePartAttested(uint256 trackId, uint256 partIndex,
+        bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+        uint256 durationMinutes, uint256 newPrice, uint256 storageBytes,
+        uint256 expiry, bytes calldata sig) external notPaused nonReentrant {
+        BavCoreLib.verifyPartAttestation(S, S.bindingAttestor, trackId,
+            partIndex, contentHash, mediaType, mediaURI, durationMinutes,
+            storageBytes, expiry, sig);
+        _replacePart(trackId, partIndex, contentHash, mediaType, mediaURI,
+            durationMinutes, newPrice, storageBytes);
+    }
+    function _replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash,
+        MediaType mediaType, string calldata mediaURI, uint256 durationMinutes,
+        uint256 newPrice, uint256 storageBytes) internal {
+        BavTradeLib.replacePart(S, IBavUsdc(address(usdc)), treasury,
+            MIN_WORK_PRICE, trackId, partIndex, contentHash, mediaType,
+            mediaURI, durationMinutes, newPrice, storageBytes);
+    }
+    /// Ruling 5B (Mr. Redd, 2026-12-26): sample updates with public
+    /// history; supersedes ruling 54 sample-lock. Creator pays added
+    /// storage (7A). Owners/sample buyers keep access.
+    function setSample(uint256 trackId, string calldata sampleURI,
+        bytes32 sampleHash, uint256 storageBytes)
+        external notPaused nonReentrant {
+        BavCoreLib.setSample(S, IBavUsdc(address(usdc)), treasury, trackId,
+            sampleURI, sampleHash, storageBytes);
+    }
+    /// Ruling 6B: tracklist updates with public history (cover: 9A).
+    function setTracklist(uint256 trackId, string calldata tracklistURI,
+        uint256 storageBytes) external notPaused nonReentrant {
+        BavCoreLib.setTracklist(S, IBavUsdc(address(usdc)), treasury,
+            trackId, tracklistURI, storageBytes);
+    }
+    function tracklistOf(uint256 trackId) external view returns (string memory) {
+        return S.tracks[trackId].tracklistURI;
+    }
+    function sampleHashOf(uint256 trackId) external view returns (bytes32) {
+        return S.tracks[trackId].sampleHash;
+    }
+    function storageBytesOf(uint256 trackId) external view returns (uint256) {
+        return S.trackStorageBytes[trackId];
+    }
+    function storagePaidOf(uint256 trackId) external view returns (uint256) {
+        return S.trackStoragePaid[trackId];
+    }
+    /// Ruling 7A quote: one year at $0.05/GB-month, rounded up.
+    function quoteStorage(uint256 storageBytes) external pure returns (uint256) {
+        return BavCoreLib.quoteStorage(storageBytes);
+    }
+    /// Ruling 16A: a V1 work migrates as the genesis part (part 0) of
+    /// a living V2 work; each V1 id claims exactly once. Attested path
+    /// required once S.bindingAttestor is set (12A).
+    function claimV1Genesis(uint256 v1TrackId, uint256 price,
+        bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+        string calldata sampleURI, string calldata coverURI,
+        uint256 durationMinutes) external notPaused returns (uint256 id) {
+        if (S.bindingAttestor != address(0)) revert BadAttestation();
+        id = _claimV1Genesis(v1TrackId, price, contentHash, mediaType,
+            mediaURI, sampleURI, coverURI, durationMinutes, false);
+    }
+    function claimV1GenesisAttested(uint256 v1TrackId, uint256 price,
+        bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+        string calldata sampleURI, string calldata coverURI,
+        uint256 durationMinutes, uint256 expiry, bytes calldata sig)
+        external notPaused returns (uint256 id) {
+        id = BavCoreLib.claimV1GenesisAttested(S, S.nextTrackId, S.bindingAttestor,
+            MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, v1TrackId, price, contentHash,
+            mediaType, mediaURI, sampleURI, coverURI, durationMinutes, expiry, sig);
+        S.nextTrackId = id + 1;
+    }
+    function _claimV1Genesis(uint256 v1TrackId, uint256 price,
+        bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+        string calldata sampleURI, string calldata coverURI,
+        uint256 durationMinutes, bool attested) internal returns (uint256 id) {
+        id = BavCoreLib.claimV1Genesis(S, S.nextTrackId,
+            S.bindingAttestor != address(0), MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
+            v1TrackId, price, contentHash, mediaType, mediaURI, sampleURI,
+            coverURI, durationMinutes, attested);
+        S.nextTrackId = id + 1;
+    }
+    function v1GenesisOf(uint256 v1TrackId) external view returns (uint256) {
+        return S.v1Genesis[v1TrackId];
+    }
+    /// Ruling 19C: creator rights transfer by propose + accept (the
+    /// accepting address may be a multisig). No instant/silent handover;
+    /// owners, tokens, WOTS lines, history are untouched.
+    function proposeCreatorTransfer(uint256 trackId, address to) external {
+        BavCoreLib.proposeCreatorTransfer(S, trackId, to);
+    }
+    function acceptCreatorTransfer(uint256 trackId) external {
+        BavCoreLib.acceptCreatorTransfer(S, trackId);
+    }
+    function cancelCreatorTransfer(uint256 trackId) external {
+        BavCoreLib.cancelCreatorTransfer(S, trackId);
+    }
+    function pendingCreatorOf(uint256 trackId) external view returns (address) {
+        return S.pendingCreator[trackId];
+    }
+    function partCount(uint256 trackId) external view returns (uint256) {
+        return S.parts[trackId].length;
+    }
+    function getPart(uint256 trackId, uint256 partIndex) external view
+        returns (bytes32 contentHash, MediaType mediaType, string memory mediaURI,
+            uint256 durationMinutes, uint256 version, bool explicit) {
+        return BavCoreLib.getPart(S, trackId, partIndex);
+    }
+    /// Bounded sequence page (creator order); never unbounded.
+    function partsPage(uint256 trackId, uint256 cursor, uint256 limit)
+        external view returns (bytes32[] memory hashes, uint8[] memory mediaTypes,
+            string[] memory mediaURIs, uint256[] memory durations,
+            uint256 nextCursor) {
+        return BavCoreLib.partsPage(S, MAX_PAGE, trackId, cursor, limit);
+    }
+    function workMinutes(uint256 trackId) external view returns (uint256) {
+        return S.totalMinutes[trackId];
+    }
+    function workVersion(uint256 trackId) external view returns (uint256) {
+        return S.workVersion[trackId];
+    }
+    function priceFloor(uint256 trackId) external view returns (uint256) {
+        return BavCoreLib.priceFloor(S, trackId, MIN_WORK_PRICE);
     }
     /// Ruling 9A (Mr. Redd, 2026-12-25): cover is presentation only,
     /// never rights or unlock. Artist may fix cover art any time —
-    /// including while paused/frozen/delisted (e.g. a rights-issue fix) —
+    /// including while S.paused/frozen/delisted (e.g. a rights-issue fix) —
     /// and ONLY coverURI changes: contentHash, media/sample URIs, price,
     /// binding, pins, tokens, anchors, canPlay/canEnter are untouched.
     /// Every change appends immutable CoverChanged history (old/new
@@ -339,18 +526,13 @@ contract BoltedAudioValueRegistryV2 {
     /// createTrack (all variants) and here; arbitrary external/ipfs/
     /// data URIs revert in ValidationLib.requireCoverURI.
     function setCover(uint256 trackId, string calldata coverURI) external {
-        BavCoreLib.setCover(S, trackId, coverURI);
+        BavTradeLib.setCover(S, trackId, coverURI);
     }
     function delistTrack(uint256 trackId, bool delisted) external {
-        BavTrack storage t = _requireArtistTrack(trackId);
-        if (delisted && !t.delisted) S.delistedAt[trackId] = block.timestamp;
-        if (!delisted && t.delisted
-            && block.timestamp < S.delistedAt[trackId] + RELIST_COOLDOWN) revert Timelock();
-        t.delisted = delisted;
-        emit TrackDelisted(trackId, delisted);
+        BavCoreLib.delistTrack(S, RELIST_COOLDOWN, trackId, delisted);
     }
     // Catalog truth views (layout 21): chain is source, indexer must match.
-    function trackCount() external view returns (uint256) { return nextTrackId - 1; }
+    function trackCount() external view returns (uint256) { return S.nextTrackId - 1; }
     function getTrack(uint256 id) external view returns (address artist, uint256 price,
         bytes32 contentHash, MediaType mediaType, string memory mediaURI, string memory sampleURI,
         string memory coverURI, bytes32 bindingHash, bool attested, bool frozen, bool delisted, bool exists) {
@@ -387,35 +569,29 @@ contract BoltedAudioValueRegistryV2 {
     }
     function mintWithQuote(QuoteReceipt calldata q, bytes32 quoteHash, bytes32[] calldata wotsPkHashes)
         external notPaused nonReentrant {
-        if (q.minter != msg.sender) revert QuoteLib.QuoteMismatch();
-        (QuoteReceipt memory fresh, ) = quoteMintReceipt(msg.sender, q.trackId, q.qty, q.expiry);
-        if (QuoteLib.verify(q, fresh, quoteHash) != quoteHash) revert QuoteLib.QuoteMismatch();
-        if (q.qty != 1 && (q.qty < MIN_BULK || q.qty > MAX_BATCH)) revert BadQty();
+        BavCoreLib.verifyMintQuote(S, address(this), FEE_VERSION, S.nextTokenId,
+            MIN_BULK, MAX_BATCH, q, quoteHash);
         _mint(q.trackId, q.qty, q.expectedFirstTokenId, q.total, wotsPkHashes, quoteHash);
     }
     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
         bytes32[] memory hashes, bytes32 quoteHash) internal {
-        nextTokenId = BavCoreLib.mint(S, IBavUsdc(address(usdc)), treasury, nextTokenId,
+        S.nextTokenId = BavTradeLib.mint(S, IBavUsdc(address(usdc)), treasury, S.nextTokenId,
             MIN_BULK, MAX_BATCH, trackId, qty, expectedFirst, maxTotal, hashes, quoteHash);
     }
 
     /// @notice Explicit result codes; artist/repeat are named, never silent.
     function hearSample(uint256 trackId) external notPaused nonReentrant returns (uint8 code) {
-        return BavCoreLib.hearSample(S, IBavUsdc(address(usdc)), trackId);
+        return BavTradeLib.hearSample(S, IBavUsdc(address(usdc)), trackId);
     }
     function sampleStatus(address who, uint256 trackId) external view returns (uint8) {
-        if (who == S.tracks[trackId].artist) return 1;
-        return S.heard[who][trackId] ? 2 : 0;
+        return BavCoreLib.sampleStatus(S, who, trackId);
     }
 
     // ---- pin / buy (layout 24) ----
     function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
-        BavCoreLib.pinForSale(S, IBavUsdc(address(usdc)), treasury, minPinPrice, tokenId, price);
+        BavTradeLib.pinForSale(S, IBavUsdc(address(usdc)), treasury, minPinPrice, tokenId, price);
     }
-    function unpinFromSale(uint256 tokenId) external { // exit: always allowed
-        if (S.pins[tokenId].seller != msg.sender) revert NotTokenOwner();
-        BavMoveLib.removePin(S, tokenId); emit Unpinned(tokenId);
-    }
+    function unpinFromSale(uint256 tokenId) external { BavCoreLib.unpinFromSale(S, tokenId); }
     function buyPinned(uint256 tokenId, uint256 maxTotal) external notPaused nonReentrant {
         _buyPinned(tokenId, maxTotal, bytes32(0));
     }
@@ -427,11 +603,11 @@ contract BoltedAudioValueRegistryV2 {
         _buyPinned(tokenId, maxTotal, wotsPkHash);
     }
     function _buyPinned(uint256 tokenId, uint256 maxTotal, bytes32 anchor) internal {
-        BavCoreLib.buyPinned(S, IBavUsdc(address(usdc)), treasury, tokenId, maxTotal, anchor);
+        BavTradeLib.buyPinned(S, IBavUsdc(address(usdc)), treasury, tokenId, maxTotal, anchor);
     }
 
     // ---- send/gift: exit transfers survive pause/freeze (layout 25) ----
-    /// @notice D-PAUSED-EXIT: while paused or track frozen/delisted, owner
+    /// @notice D-PAUSED-EXIT: while S.paused or track frozen/delisted, S.owner
     /// exit send is allowed and send fees are waived (exitWaived=true).
     /// Normal sends keep the canonical fee split. Plain ERC-721 stays blocked.
     function sendCopy(uint256 tokenId, address to) external nonReentrant {
@@ -447,7 +623,7 @@ contract BoltedAudioValueRegistryV2 {
         _sendCopy(tokenId, to, recipientPkHash);
     }
     function _sendCopy(uint256 tokenId, address to, bytes32 anchor) internal {
-        BavCoreLib.sendCopy(S, IBavUsdc(address(usdc)), treasury, paused, tokenId, to, anchor);
+        BavTradeLib.sendCopy(S, IBavUsdc(address(usdc)), treasury, S.paused, tokenId, to, anchor);
     }
     /// @notice Ruling 24B: flat batch fee — one send fee total for the
     /// batch (quoteTransfer), however many copies (<=100 operational).
@@ -460,7 +636,7 @@ contract BoltedAudioValueRegistryV2 {
         _sendBatch(tokenIds, to, recipientPkHashes);
     }
     function _sendBatch(uint256[] calldata tokenIds, address to, bytes32[] memory anchors) internal {
-        BavCoreLib.sendBatch(S, IBavUsdc(address(usdc)), treasury, paused,
+        BavTradeLib.sendBatch(S, IBavUsdc(address(usdc)), treasury, S.paused,
             MAX_OPERATIONAL_BATCH, tokenIds, to, anchors);
     }
     function transferFrom(address, address, uint256) external pure { revert PlainTransferBlocked(); }
@@ -468,7 +644,7 @@ contract BoltedAudioValueRegistryV2 {
     // ---- anchor / re-anchor / revoke / recovery (layout 9,10) ----
     function anchorTokenWots(uint256 tokenId, bytes32 pkHash) external {
         _requireTokenOwner(tokenId);
-        BavMoveLib.anchor(S, tokenId, pkHash); // paused: recovery is an exit right
+        BavMoveLib.anchor(S, tokenId, pkHash);
     }
     /// Anchor proof-of-possession is LOCAL ONLY (Exodus re-review item 8):
     /// the app verifies the loaded line recovers to pkHash for the exact
@@ -476,18 +652,18 @@ contract BoltedAudioValueRegistryV2 {
     /// anchorTokenWots/anchorBatch. The standing WOTS signature itself is
     /// NEVER sent on-chain: public calldata would publish the unlock line
     /// and any second-digest use would weaken the one-time pattern. Plain
-    /// anchoring is owner-only; a wrong pkHash can only self-lock that
+    /// anchoring is S.owner-only; a wrong pkHash can only self-lock that
     /// copy (re-anchor/revoke heals it) and cannot steal playback, which
     /// still needs the real line + fresh wallet signature at key release.
     function anchorBatch(uint256[] calldata tokenIds, bytes32[] calldata pkHashes) external {
-        BavCoreLib.anchorBatch(S, MAX_OPERATIONAL_BATCH, tokenIds, pkHashes);
+        BavTradeLib.anchorBatch(S, MAX_OPERATIONAL_BATCH, tokenIds, pkHashes);
     }
-    /// @notice Revocation ceremony step: owner clears a compromised/lost line.
+    /// @notice Revocation ceremony step: S.owner clears a compromised/lost line.
     /// Recovery = revoke + anchorBatch with a freshly generated seed/pattern
     /// set + reprint (app design docs/KEYFILE_RECOVERY.md). Old line then
     /// fails canPlay/key-release because the anchor no longer matches.
     function revokeAnchor(uint256 tokenId) external {
-        BavCoreLib.revokeAnchor(S, tokenId);
+        BavTradeLib.revokeAnchor(S, tokenId);
     }
     /// @notice Explicit play-gate reason. 0=OK 2=NO_PROFILE 3=NOT_OWNER
     /// 4=PENDING_KEY 7=NO_TOKEN 8=REVOKED. Paid-playback remedy (Exodus
@@ -503,32 +679,28 @@ contract BoltedAudioValueRegistryV2 {
     }
 
     // ---- entry gate / masterkeys (layout 11, contract side) ----
-    /// @notice Set-once gate activation. entryTrackId records the invite
+    /// @notice Set-once gate activation. S.entryTrackId records the invite
     /// work/creator for display+bypass, but ENTRY IS ANY BAV NFT: owning
     /// at least one anchored copy of ANY work enters (mass-invite, easily
     /// accessible). Dormant (0) until set; app/server label dormant ungated.
     /// Transfer zeroes anchor; recipient re-anchors. Creator sole bypass.
     function setEntryGate(uint256 trackId) external onlyOwner {
-        if (entryTrackId != 0) revert EntryGateSetAlready();
-        entryTrackId = trackId;
-        emit EntryGateSet(trackId, _track(trackId).artist);
+        BavCoreLib.setEntryGate(S, trackId);
     }
     function entryCreator() public view returns (address) {
-        return entryTrackId == 0 ? address(0) : S.tracks[entryTrackId].artist;
+        return S.entryTrackId == 0 ? address(0) : S.tracks[S.entryTrackId].artist;
     }
     /// @notice Representative anchored entry token held by `who`, else 0.
     /// O(1): reads the maintained anchored set, never scans holder tokens.
     function entryKeyToken(address who) public view returns (uint256) {
-        if (entryTrackId == 0) return 0;
-        uint256[] storage a = S.anchoredAny[who]; // any BAV NFT enters
-        return a.length == 0 ? 0 : a[0];
+        return BavCoreLib.entryKeyToken(S, S.entryTrackId, who);
     }
     function hasEntryKey(address who) public view returns (bool) { return entryKeyToken(who) != 0; }
     /// @notice 0=HOLDER_OK 1=CREATOR_OK 2=DORMANT_UNGATED 3=NO_PROFILE
     /// 4=NON_HOLDER 5=HOLDER_NO_ANCHOR. Pause/freeze/delist never revoke
     /// a paid entry key (same remedy as canPlay); codes 6/7 retired. O(1).
     function entryStatus(address who) public view returns (uint8) {
-        return BavMoveLib.entryStatus(S, who, entryTrackId, entryCreator());
+        return BavMoveLib.entryStatus(S, who, S.entryTrackId, entryCreator());
     }
     function canEnter(address who) public view returns (bool) {
         uint8 st = entryStatus(who);
@@ -561,40 +733,20 @@ contract BoltedAudioValueRegistryV2 {
     /// requires the buyer's own signed intent (below), so even a rogue
     /// router cannot force a purchase against a buyer's USDC allowance.
     function setCommissionRouter(address router) external onlyOwner {
-        if (router == address(0) || router.code.length == 0) revert ZeroAddr();
-        // Router must be bound to THIS registry (deploy-kit medium): a
-        // campaigns contract for another registry can never settle here.
-        try IRouterRegistry(router).registry() returns (address bound) {
-            if (bound != address(this)) revert ZeroAddr();
-        } catch { revert ZeroAddr(); }
-        if (commissionRouter == address(0)) {
-            commissionRouter = router; emit CommissionRouterSet(router); return;
-        }
-        pendingRouter = router; routerEta = block.timestamp + ROUTER_DELAY;
-        emit RouterProposed(router, routerEta);
+        BavCoreLib.setCommissionRouter(S, ROUTER_DELAY, address(this), router);
     }
     function executeRouterRotation() external onlyOwner {
-        if (pendingRouter == address(0) || block.timestamp < routerEta
-            || block.timestamp > routerEta + GOVERNANCE_WINDOW) revert Timelock();
-        commissionRouter = pendingRouter; pendingRouter = address(0); routerEta = 0;
-        emit CommissionRouterSet(commissionRouter);
+        BavCoreLib.executeRouterRotation(S, GOVERNANCE_WINDOW);
     }
     function cancelRouterRotation() external onlyOwner {
-        pendingRouter = address(0); routerEta = 0;
+        S.pendingRouter = address(0); S.routerEta = 0;
     }
     /// Old router keeps settling during ROUTER_DELAY (named behaviour);
     /// proposal expires GOVERNANCE_WINDOW after eta if not executed.
     function proposeOwner(address next) external onlyOwner {
-        if (next == address(0)) revert ZeroAddr();
-        pendingOwner = next; pendingOwnerEta = block.timestamp + GOVERNANCE_WINDOW;
-        emit OwnerProposed(next);
+        BavCoreLib.proposeOwner(S, GOVERNANCE_WINDOW, next);
     }
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner || block.timestamp > pendingOwnerEta)
-            revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); pendingOwnerEta = 0;
-        emit OwnerAccepted(owner);
-    }
+    function acceptOwnership() external { BavCoreLib.acceptOwnership(S); }
     /// @notice Buyer intent digest: the exact bytes32 the buyer signs
     /// (EIP-191 signMessage over this digest). Binds registry, chain,
     /// buyer, seller, track, qty, price, affiliate, commission, maxTotal,
@@ -604,7 +756,7 @@ contract BoltedAudioValueRegistryV2 {
     function slotIntentDigest(address buyer, address seller, uint256 trackId, uint256 qty,
         uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal,
         bytes32[] memory anchors, uint256 expiry) public view returns (bytes32) {
-        return BavCoreLib.slotIntentDigest(address(this), S.slotIntentNonce[buyer], buyer, seller,
+        return BavTradeLib.slotIntentDigest(address(this), S.slotIntentNonce[buyer], buyer, seller,
             trackId, qty, pricePerCopy, affiliate, commissionBps, maxTotal, anchors, expiry);
     }
     // Deprecated pre-intent selectors: always revert (intent required).
@@ -635,23 +787,22 @@ contract BoltedAudioValueRegistryV2 {
         uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal,
         bytes32[] memory anchors, uint256 expiry, bytes calldata buyerSig)
         internal returns (uint256 total) {
-        return BavCoreLib.settle(S, IBavUsdc(address(usdc)), treasury, commissionRouter,
-            paused, minPinPrice, MAX_OPERATIONAL_BATCH, buyer, seller, trackId, qty,
+        return BavTradeLib.settle(S, IBavUsdc(address(usdc)), treasury, S.commissionRouter,
+            S.paused, minPinPrice, MAX_OPERATIONAL_BATCH, buyer, seller, trackId, qty,
             pricePerCopy, affiliate, commissionBps, maxTotal, anchors, expiry, buyerSig);
     }
 
     function setPaused(bool p, bytes32 reasonHash) external onlyOwner {
-        paused = p; emit Paused(p, reasonHash);
+        S.paused = p; emit Paused(p, reasonHash);
     }
     function freezeTrack(uint256 trackId, bool f, bytes32 reasonHash) external onlyOwner {
-        _track(trackId).frozen = f; emit TrackFrozen(trackId, f, reasonHash);
+        BavCoreLib.freezeTrack(S, trackId, f, reasonHash);
     }
     function appealRemedy(uint256 trackId, bytes32 appealHash) external {
-        _track(trackId);
-        emit RemedyAppeal(trackId, msg.sender, appealHash); // D-REMEDY: notice/appeal record
+        BavCoreLib.appealRemedy(S, trackId, appealHash);
     }
     function cancelOwnerProposal() external onlyOwner {
-        pendingOwner = address(0); pendingOwnerEta = 0;
+        S.pendingOwner = address(0); S.pendingOwnerEta = 0;
     }
     /// Renounce is deliberately impossible: governance must transfer to a
     /// named successor (multisig recommended), never vanish.

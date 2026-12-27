@@ -39,7 +39,7 @@ contract BavContractGapsTest {
         vm.prank(artist);
         track = reg.createTrack(570_000, bytes32(uint256(0x7A4C)), MediaType.MP4,
             "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -271,23 +271,23 @@ contract BavContractGapsTest {
         uint256 pk = 0xA77E57;
         reg.setBindingAttestor(vm.addr(pk));
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1, bytes32(uint256(1)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png"); // unattested blocked
+            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45); // unattested blocked
         bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist, bytes32(uint256(77)),
             keccak256(bytes("https://cdn.example/a.boltenc")), uint8(MediaType.MP3)));
         uint256 expiry = block.timestamp + 600;
         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
-            keccak256(abi.encode(bh, uint256(450_000), keccak256(bytes("https://cdn.example/s.boltenc")),
+            keccak256(abi.encode(bh, uint256(450_000), 45, keccak256(bytes("https://cdn.example/s.boltenc")),
                 keccak256(bytes("https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")), block.chainid, address(reg), expiry))));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
         bytes memory sig = abi.encodePacked(r, s, v);
         vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(999_000, bytes32(uint256(77)),
-            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", expiry, sig);
+            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, expiry, sig);
         vm.prank(artist);
         uint256 id = reg.createTrackAttested(450_000, bytes32(uint256(77)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", expiry, sig);
+            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, expiry, sig);
         require(id == 2, "attested track created");
         vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(450_000, bytes32(uint256(77)),
-            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", expiry, sig);
+            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, expiry, sig);
     }
 
     // ---- identity 48C: signed wallet profile, duplicates, no badge ----
@@ -320,7 +320,7 @@ contract BavContractGapsTest {
         uint256 qty = qtyRaw % 2 == 0 ? 1 : bound(qtyRaw, 10, 100);
         vm.prank(artist);
         uint256 id = reg.createTrack(price, bytes32(uint256(0xF00D)), MediaType.WAV,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         (uint256 a, uint256 t, uint256 tot) = reg.quoteMint(artist, id, qty);
         require(a == 0 && t == 10_000 * qty && tot == t, "artist quote identity");
         (a, t, tot) = reg.quoteMint(fan, id, qty);
@@ -364,7 +364,7 @@ contract BavHandler {
         usdc.mint(address(this), 100_000_000);
         usdc.approve(address(reg), type(uint256).max);
         track = reg.createTrack(570_000, bytes32(uint256(0xBEEF)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function mint(uint256 qtyRaw) external {
         uint256 qty = qtyRaw % 2 == 0 ? 1 : 10 + (qtyRaw % 20);

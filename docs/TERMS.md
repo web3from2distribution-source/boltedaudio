@@ -54,13 +54,21 @@ stream breaches these terms. The trace record (watermark id, wallet,
 work, time) is kept one year for leak investigation, operator-only;
 there is no listening-history product or endpoint. Encrypted masters
 are public ciphertext (useless without the server-held key); the
-sample is locked at registration and cannot be swapped after. A paid sample is a preview license to
+sample may be updated by the creator; every sample, cover, and tracklist change is recorded in permanent public history, and the creator pays the added storage (existing owners and sample buyers are never charged for updates). A paid sample is a preview license to
 listen inside Bolted only. Explicit is a label only (ruling 35B).
 
 ## 5. Prices, fees, reserve
-- Artist-set price, minimum $0.45, no price cap (ruling 46B). Price
-  changes are prospective: existing copies keep the price paid
-  (ruling 12A).
+- Artist-set price, minimum $0.45 and one penny per current minute,
+  no price cap (rulings 46B, living-work 4C). Price changes are
+  prospective: existing copies keep the price paid (ruling 12A) and
+  are never charged again when a work grows.
+- **Living work (rulings 1-4):** the creator may add parts to a
+  registered work (appended in creator order) and may replace a part.
+  Existing owners gain additions free and hear the newest sequence
+  with the same copy and key line. A replaced part's hash stays in
+  permanent on-chain history; no part can be silently deleted, and
+  there is no delete function. Parts play in creator order; shuffle
+  and repeat are playback-only and do not reorder the work.
 - Platform fees are on top of price and shown as separate lines;
   network gas is separate again and never blended. Receipts show the
   exact breakdown of every amount moved (ruling 49A).

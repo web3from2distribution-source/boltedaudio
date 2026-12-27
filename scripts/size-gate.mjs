@@ -2,7 +2,7 @@
 // with margin; fail CI otherwise. Reads Foundry artifacts.
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 const LIMIT = 24576, MIN_MARGIN = 0;
-const targets = ["BoltedAudioValueRegistryV2","BoltedCommissionCampaignsV2","BavStorageLedger","BavProfileIdentity"];
+const targets = ["BoltedAudioValueRegistryV2","BoltedCommissionCampaignsV2","BavStorageLedger","BavProfileIdentity","QuoteLib","ValidationLib","BavMoveLib","BavCoreLib","BavTradeLib"];
 let fail = false;
 for (const name of targets) {
   let found = null;

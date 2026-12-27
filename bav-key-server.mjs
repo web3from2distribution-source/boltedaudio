@@ -638,7 +638,11 @@ export const ABI_V2 = [
   "function canPlay(uint256,address) view returns (bool)",
   "function tokenWotsPkHash(uint256) view returns (bytes32)",
   "function hasHeardSample(address,uint256) view returns (bool)",
-  "function sampleStatus(address,uint256) view returns (uint8)"
+  "function sampleStatus(address,uint256) view returns (uint8)",
+  "function partCount(uint256) view returns (uint256)",
+  "function getPart(uint256,uint256) view returns (bytes32 contentHash,uint8 mediaType,string mediaURI,uint256 durationMinutes,uint256 version)",
+  "function workMinutes(uint256) view returns (uint256)",
+  "function workVersion(uint256) view returns (uint256)"
 ];
 export function normalizeBav(contract, registryV2 = false) {
   if (!registryV2) return contract;
@@ -647,7 +651,10 @@ export function normalizeBav(contract, registryV2 = false) {
     return { artist: t.artist, price: t.price, contentHash: t.contentHash,
       mediaType: Math.max(0, Number(t.mediaType) - 1), description: "",
       mediaURI: t.mediaURI, sampleURI: t.sampleURI, imageURI: t.coverURI,
-      frozen: t.frozen, delisted: t.delisted, exists: t.exists };
+      frozen: t.frozen, delisted: t.delisted, exists: t.exists,
+      partCount: Number(await contract.partCount(id)),
+      totalMinutes: Number(await contract.workMinutes(id)),
+      workVersion: Number(await contract.workVersion(id)) };
   };
   return {
     tracks,
@@ -665,6 +672,13 @@ export function normalizeBav(contract, registryV2 = false) {
       return { allowed, trackId, mediaType: t.mediaType,
         contentHash: t.contentHash, imageURI: t.imageURI,
         mediaURI: t.mediaURI, description: "" };
+    },
+    getPart: async (id, index) => {
+      const p = await contract.getPart(id, index);
+      return { contentHash: p.contentHash,
+        mediaType: Math.max(0, Number(p.mediaType) - 1),
+        mediaURI: p.mediaURI, durationMinutes: Number(p.durationMinutes),
+        version: Number(p.version) };
     },
     getSamplePlayback: async (id, addr) => {
       const [status, t] = await Promise.all(
@@ -716,7 +730,8 @@ export function createRoutes({
   bav, registry, dataDir = "./bav-data",
   pinataJwt, pinataGateway = "https://gateway.pinata.cloud",
   publicBaseUrl = "", sessionSecret, sessionTtlSeconds = 600,
-  maxUploadBytes = 100e6, pinFn, serverKeyJson, serverKeyPath
+  maxUploadBytes = 100e6, pinFn, serverKeyJson, serverKeyPath,
+  registryV2 = false
 }) {
   if (!/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? "")))
     throw new Error("BAV_ADDRESS must be the registry address (fail-closed)");
@@ -1050,11 +1065,9 @@ export function createRoutes({
       }
       // Re-upload by the same artist keeps the existing ciphertext + key:
       // copies already sold must stay decryptable, so the key never rotates.
-      // 54: sample locks at registration (Worker parity); pre-
-      // registration fixes append to record.sampleHistory.
-      if (sample && record.sampleHash &&
-          !eq(record.sampleHash, sample.sampleHash) && Number(trackId) !== 0)
-        throw new Error("sample is locked at registration — a registered track's sample cannot be replaced");
+      // 5B (supersedes 54 sample-lock, Worker parity): sample may be
+      // replaced; changes append to record.sampleHistory, creator
+      // records setSample on-chain and pays added storage (7A).
       if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
         record.sampleHistory = [...(record.sampleHistory ?? []), {
           oldSampleHash: record.sampleHash ?? null,
@@ -1079,7 +1092,9 @@ export function createRoutes({
         alreadyStored,
         nextStep: Number(trackId) === 0
           ? "register with createTrack(mediaType, contentHash, description, imageURI, sampleURI, mediaURI, price)"
-          : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)"
+          : (registryV2
+              ? "record a changed sample with setSample(trackId, sampleURI, sampleHash, storageBytes) and pay added storage (7A); cover via setCover"
+              : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)")
       } };
     },
 
@@ -1115,7 +1130,16 @@ export function createRoutes({
       // server issued (artist URI swap fails), the stored ciphertext and
       // wrapped key must match their recorded hashes. The player verifies
       // SHA-256(decrypted) == on-chain contentHash before playing.
-      const contentHash = String(data.contentHash).toLowerCase();
+      let track0;
+      try { track0 = await bav.tracks(trackId); } catch { fail(); }
+      const partIndex = b.partIndex === undefined ? 0 : Number(b.partIndex);
+      const partCount = track0.partCount ?? 1;
+      if (!Number.isSafeInteger(partIndex) || partIndex < 0 || partIndex >= partCount) fail();
+      let part = null;
+      if (bav.getPart) { try { part = await bav.getPart(trackId, partIndex); } catch { fail(); } }
+      const contentHash = String(part?.contentHash ?? data.contentHash).toLowerCase();
+      const mediaURI = part?.mediaURI ?? data.mediaURI;
+      const mediaType = part?.mediaType ?? Number(data.mediaType);
       const record = readRecord(contentHash);
       if (!record || !eq(record.contentHash, contentHash)) fail();
       // Artist binding: the track's on-chain artist must be the artist who
@@ -1125,21 +1149,23 @@ export function createRoutes({
       let track;
       try { track = await bav.tracks(trackId); } catch { fail(); }
       if (!track.exists || !eq(track.artist, record.artist)) fail();
-      if (!eq(track.contentHash, contentHash)) fail();
-      if (!uriMatchesIssued(data.mediaURI, record.mediaURI)) fail();
+      if (!uriMatchesIssued(mediaURI, record.mediaURI)) fail();
       try { unwrapStoredKey(contentHash, record, false).fill(0); }
       catch { fail(); }
       return { json: {
         stream: true, watermark: true,
-        mediaURI: data.mediaURI,
+        mediaURI,
         contentHash,
         trackId: Number(trackId),
         tokenId: Number(b.tokenId),
-        mediaType: Number(data.mediaType),
+        mediaType,
+        partIndex, partCount,
+        totalMinutes: track.totalMinutes ?? null,
+        workVersion: track.workVersion ?? 1,
         format: "boltenc-v1",
         ...makeSession("play", b.wallet, b.tokenId, {
           stream: true, sample: false, contentHash,
-          trackId: Number(trackId), mediaType: Number(data.mediaType) })
+          trackId: Number(trackId), mediaType })
       } };
     },
 
@@ -1312,7 +1338,8 @@ function main() {
       if (!Number.isInteger(n) || n < 1 || n > 2e9)
         throw new Error("MAX_UPLOAD_BYTES invalid (fail-closed)");
       return n; })(),
-    serverKeyJson: SERVER_KEY_JSON, serverKeyPath: SERVER_KEY_PATH
+    serverKeyJson: SERVER_KEY_JSON, serverKeyPath: SERVER_KEY_PATH,
+    registryV2
   });
 
   http.createServer(async (req, res) => {

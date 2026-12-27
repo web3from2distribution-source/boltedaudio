@@ -37,7 +37,7 @@ contract BavRestTest {
         vm.prank(fan); usdc.approve(address(reg),type(uint256).max);
         vm.prank(artist); usdc.approve(address(ledger),type(uint256).max);
         vm.prank(artist); track=reg.createTrack(450_000,bytes32(uint256(1)),MediaType.MP3,
-            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
     }
     function hashes(uint256 n,uint256 base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n); for(uint256 i=0;i<n;i++) h[i]=bytes32(base+i); }
@@ -81,13 +81,13 @@ contract BavRestTest {
     // 19 URI/hash/media/cover truth, direct-call bypass fails
     function testTrackTruth() public {
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(2)),MediaType.MP3,
-            "https://cdn.example/plain.mp3","","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/plain.mp3","","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(0),MediaType.MP4,
-            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(3)),MediaType.None,
-            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         vm.prank(artist); vm.expectRevert(); reg.createTrack(1,bytes32(uint256(4)),MediaType.WAV,
-            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","");
+            "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","", 45);
     }
     // 24 pin floor + campaign seller/inventory + unified expiry
     function testPinFloorCampaignExpiry() public {
@@ -146,7 +146,7 @@ contract BavRestTest {
     // Exact $0.57 workpiece cases: artist1 $0.01, fan1 $0.58, artist10 $0.10, fan10 $5.80
     function testExact57QuoteCases() public {
         vm.prank(artist); uint256 t57=reg.createTrack(570_000,bytes32(uint256(57)),MediaType.MP4,
-            "https://cdn.example/v.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/v.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
         (uint256 a,uint256 t,uint256 tot)=reg.quoteMint(artist,t57,1);
         require(a==0&&t==10_000&&tot==10_000,"artist1 $0.01");
         (a,t,tot)=reg.quoteMint(fan,t57,1);

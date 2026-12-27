@@ -38,7 +38,7 @@ contract BavLoopholeFixesTest {
             vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
         }
         vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);

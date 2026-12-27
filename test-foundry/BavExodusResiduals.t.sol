@@ -28,11 +28,11 @@ contract BavExodusResidualsTest {
         vm.prank(artist);
         entryTrack = reg.createTrack(570_000, bytes32(uint256(0xE1)), MediaType.MP4,
             "https://cdn.example/e.boltenc", "https://cdn.example/es.boltenc",
-            "https://cdn.example/cover/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png");
+            "https://cdn.example/cover/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png", 57);
         vm.prank(artist);
         otherTrack = reg.createTrack(570_000, bytes32(uint256(0xE2)), MediaType.MP3,
             "https://cdn.example/o.boltenc", "https://cdn.example/os.boltenc",
-            "https://cdn.example/cover/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.png");
+            "https://cdn.example/cover/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.png", 57);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);

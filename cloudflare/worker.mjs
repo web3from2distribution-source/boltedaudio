@@ -755,7 +755,8 @@ for (const sig of [
   "tokenOfOwnerByIndex(address,uint256)",
   // Ruling 50A V2 shapes (REGISTRY_V2="1" at flip, same commit as
   // BAV_ADDRESS change; V1 shapes retire then).
-  "getTrack(uint256)", "tokenTrack(uint256)",
+  "getTrack(uint256)", "tokenTrack(uint256)", "partCount(uint256)",
+  "getPart(uint256,uint256)", "workMinutes(uint256)", "workVersion(uint256)",
   "hasHeardSample(address,uint256)", "sampleStatus(address,uint256)",
   "collectionPage(address,uint256,uint256)"
 ]) SELECTORS[sig] = toHex(keccak_256(enc.encode(sig)).subarray(0, 4));
@@ -868,19 +869,35 @@ export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
   // V2 has no description/profile name: "" (wallet identity, 48C).
   async function tracks(id) {
     if (registryV2) {
-      const { b, words: w } = await call("getTrack(uint256)", encUint(id));
+      const [{ b, words: w }, pc, wm, wv] = await Promise.all([
+        call("getTrack(uint256)", encUint(id)),
+        call("partCount(uint256)", encUint(id)),
+        call("workMinutes(uint256)", encUint(id)),
+        call("workVersion(uint256)", encUint(id))]);
       return { artist: asAddr(w[0]), price: asUint(w[1]),
         contentHash: asHash(w[2]),
         mediaType: Math.max(0, Number(asUint(w[3])) - 1),
         description: "", mediaURI: asString(b, w[4]),
         sampleURI: asString(b, w[5]), imageURI: asString(b, w[6]),
-        frozen: asBool(w[9]), delisted: asBool(w[10]), exists: asBool(w[11]) };
+        frozen: asBool(w[9]), delisted: asBool(w[10]), exists: asBool(w[11]),
+        partCount: Number(asUint(pc.words[0])),
+        totalMinutes: Number(asUint(wm.words[0])),
+        workVersion: Number(asUint(wv.words[0])) };
     }
     const { b, words: w } = await call("tracks(uint256)", encUint(id));
     return { artist: asAddr(w[0]), mediaType: Number(asUint(w[1])),
       contentHash: asHash(w[2]), description: asString(b, w[3]),
       imageURI: asString(b, w[4]), sampleURI: asString(b, w[5]),
       mediaURI: asString(b, w[6]), price: asUint(w[7]), exists: asBool(w[8]) };
+  }
+  async function getPart(id, index) {
+    if (!registryV2) return null;
+    const { b, words: w } = await call("getPart(uint256,uint256)",
+      encUint(id) + encUint(index));
+    return { contentHash: asHash(w[0]),
+      mediaType: Math.max(0, Number(asUint(w[1])) - 1),
+      mediaURI: asString(b, w[2]), durationMinutes: Number(asUint(w[3])),
+      version: Number(asUint(w[4])) };
   }
   async function fileTrack(id) {
     const { words: w } = await call(
@@ -892,7 +909,7 @@ export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
     return asBool(w[0]);
   }
   return {
-    tracks, fileTrack, canPlay,
+    tracks, fileTrack, canPlay, getPart,
     async profiles(addr) {
       if (registryV2) {
         const { words: w } = await call("profiles(address)", encAddr(addr));
@@ -923,7 +940,9 @@ export function createChain({ rpcUrl, rpcUrls, registry, fetchFn = fetch,
         const [t, allowed] = await Promise.all([tracks(trackId), canPlay(id, addr)]);
         return { allowed, trackId, mediaType: t.mediaType,
           contentHash: t.contentHash, imageURI: t.imageURI,
-          mediaURI: t.mediaURI, description: t.description };
+          mediaURI: t.mediaURI, description: t.description,
+          partCount: t.partCount ?? 1, totalMinutes: t.totalMinutes ?? null,
+          workVersion: t.workVersion ?? 1 };
       }
       const { b, words: w } = await call("getPlaybackData(uint256,address)", encUint(id) + encAddr(addr));
       return { allowed: asBool(w[0]), trackId: asUint(w[1]),
@@ -1202,8 +1221,7 @@ export function createRoutes({
           wallet TEXT NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL)`,
         `CREATE INDEX IF NOT EXISTS idx_bav_rate ON bav_rate_events
           (wallet, kind, created_at)`,
-        // 54: pre-registration sample fixes keep immutable history;
-        // once registered the sample hash locks (no bait-and-switch).
+        // 5B: every sample change keeps immutable history.
         `CREATE TABLE IF NOT EXISTS bav_sample_history (
           id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
           old_sample_hash TEXT, new_sample_hash TEXT NOT NULL,
@@ -2196,10 +2214,10 @@ export function createRoutes({
   // Calldata binding: sponsorship covers exactly one call shape —
   // V1 createTrack(uint8,bytes32,string,string,string,string,uint256)
   // or, after the 50A flip, V2
-  // createTrack(uint256,bytes32,uint8,string,string,string) — to the
+  // createTrack(uint256,bytes32,uint8,string,string,string,uint256) — to the
   // registry, value 0, contentHash argument == bound contentHash.
   const CREATE_TRACK_SELECTOR = toHex(keccak_256(enc.encode(registryV2
-    ? "createTrack(uint256,bytes32,uint8,string,string,string)"
+    ? "createTrack(uint256,bytes32,uint8,string,string,string,uint256)"
     : "createTrack(uint8,bytes32,string,string,string,string,uint256)"))
     .subarray(0, 4));
   function checkSponsorCalldata(b, contentHash) {
@@ -2215,10 +2233,15 @@ export function createRoutes({
         !/^0x[0-9a-fA-F]+$/.test(b.calldata) || b.calldata.length % 2)
       fail();
     const data = fromHex(b.calldata);
-    if (data.length < 4 + (registryV2 ? 6 : 7) * 32) fail();
+    if (data.length < 4 + 7 * 32) fail();
     if (!eq(toHex(data.subarray(0, 4)), CREATE_TRACK_SELECTOR)) fail();
     // word 1 = contentHash (bytes32) in both generations
     if (!eq(toHex(data.subarray(4 + 32, 4 + 64)), contentHash)) fail();
+    if (registryV2) { // ruling 4C: sponsored registration clears floor
+      const price = BigInt(toHex(data.subarray(4, 36)));
+      const minutes = BigInt(toHex(data.subarray(4 + 6 * 32, 4 + 7 * 32)));
+      if (minutes < 45n || price < 450000n || price < minutes * 10000n) fail();
+    }
     return sha256Hex(data);
   }
 
@@ -2615,14 +2638,9 @@ export function createRoutes({
         if (sample && priorRecord?.sampleKeyHash &&
             eq(sample.keyHash, priorRecord.sampleKeyHash))
           throw new Error("sample key must differ from the previous sample key — encrypt under a fresh key");
-        // 54: sample locks at registration. Before registration the
-        // artist may fix the sample (history recorded below); after
-        // registration a different sampleHash is refused, so paid
-        // sample buyers and copy buyers keep the preview they heard.
-        if (sample && priorRecord?.sampleHash &&
-            !eq(priorRecord.sampleHash, sample.sampleHash) &&
-            Number(trackId) !== 0)
-          throw new Error("sample is locked at registration — a registered track's sample cannot be replaced");
+        // 5B (supersedes 54 sample-lock): registered sample may be
+        // replaced; history below + on-chain SampleChanged record
+        // old/new hash. Creator setSample + pays storage (7A).
 
         // Ruling 27A storage payment gate, before any commit
         // write: projected total = stored + newly stored master /
@@ -2758,9 +2776,11 @@ export function createRoutes({
           storageCreditMicroUsdc: await storageCreditMicroUsdc(b.wallet),
           nextStep: Number(trackId) === 0
             ? (registryV2
-              ? "register with createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI)"
+              ? "register with createTrack(price, contentHash, mediaType, mediaURI, sampleURI, coverURI, durationMinutes)"
               : "register with createTrack(mediaType, contentHash, description, imageURI, sampleURI, mediaURI, price)")
-            : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)"
+            : (registryV2
+              ? "record a changed sample with setSample(trackId, sampleURI, sampleHash, storageBytes) and pay added storage (7A); cover via setCover"
+              : "if these URIs differ from the track's, record them with updateTrackURIs(trackId, imageURI, sampleURI, mediaURI)")
         } };
       } catch (e) {
         for (const [role, token] of claimsHeld)
@@ -2798,17 +2818,31 @@ export function createRoutes({
         registry, wallet: b.wallet, tokenId: b.tokenId,
         trackId, anchoredPkHash, line: b.wots
       });
-      const contentHash = String(data.contentHash).toLowerCase();
-      const record = await readRecord(contentHash);
-      if (!record || !eq(record.contentHash, contentHash))
-        fail("the locked media is still syncing to the key server — wait a minute and try again");
       let track;
       try { track = await bav.tracks(trackId); }
       catch { fail("the chain read failed or is still syncing — wait a minute and try again"); }
-      if (!track.exists || !eq(track.artist, record.artist) ||
-          !eq(track.contentHash, contentHash) ||
-          !uriMatchesIssued(data.mediaURI, record.mediaURI))
+      if (!track.exists)
         fail("the track's registered media does not match the key server record");
+      // Living work rulings 1-3: creator-order sequence; the requested
+      // part is read fresh from chain, existing owners need no new
+      // mint/fee/key line. Default part 0 keeps old clients working.
+      const partIndex = b.partIndex === undefined ? 0 : Number(b.partIndex);
+      const partCount = track.partCount ?? 1;
+      if (!Number.isSafeInteger(partIndex) || partIndex < 0 || partIndex >= partCount)
+        fail("that part is not in this work's sequence");
+      let part = null;
+      if (registryV2) {
+        try { part = await bav.getPart(trackId, partIndex); }
+        catch { fail("the chain read failed or is still syncing — wait a minute and try again"); }
+      }
+      const contentHash = String(part?.contentHash ?? data.contentHash).toLowerCase();
+      const mediaURI = part?.mediaURI ?? data.mediaURI;
+      const mediaType = part?.mediaType ?? Number(data.mediaType);
+      const record = await readRecord(contentHash);
+      if (!record || !eq(record.contentHash, contentHash) ||
+          !eq(track.artist, record.artist) ||
+          !uriMatchesIssued(mediaURI, record.mediaURI))
+        fail("the locked media is still syncing to the key server — wait a minute and try again");
       // Ruling 13: prove the stored key/manifest align now, then
       // issue ONLY a bound stream session — never the raw key.
       let prepared;
@@ -2817,15 +2851,18 @@ export function createRoutes({
       prepared.key.fill(0);
       return { json: {
         stream: true, watermark: true,
-        mediaURI: data.mediaURI,
+        mediaURI,
         contentHash,
         trackId: Number(trackId),
         tokenId: Number(b.tokenId),
-        mediaType: Number(data.mediaType),
+        mediaType,
+        partIndex, partCount,
+        totalMinutes: track.totalMinutes ?? null,
+        workVersion: track.workVersion ?? 1,
         format: prepared.format,
         ...makeSession("play", b.wallet, b.tokenId, {
           stream: true, sample: false, contentHash,
-          trackId: Number(trackId), mediaType: Number(data.mediaType) })
+          trackId: Number(trackId), mediaType })
       } };
     },
 

@@ -19,7 +19,7 @@ contract BavExodusReconsideredTest {
         address[3] memory who=[artist,fan,other];
         for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     function testKeyStatesPendingRevokedAnchored() public {
@@ -58,9 +58,9 @@ contract BavExodusReconsideredTest {
     }
     function testCreatorEdgesMinPriceOtherCreatorQtyBounds() public {
         vm.prank(other); vm.expectRevert(); reg.createTrack(449999,bytes32(uint256(0xF)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         vm.prank(other); uint free=reg.createTrack(450000,bytes32(uint256(0xF)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
         (uint a,uint t,uint tot)=reg.quoteMint(other,free,1);
         require(a==0&&t==10000&&tot==10000,"min-price creator $0.01 gross");
         (a,t,tot)=reg.quoteMint(fan,free,1);
@@ -79,7 +79,7 @@ contract BavExodusReconsideredTest {
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
         vm.prank(artist); usdc.approve(address(r2),type(uint256).max);
         vm.prank(artist); uint tr=r2.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
         uint before=usdc.balanceOf(artist);
         vm.prank(artist); r2.mintCopy(tr,1,10000,bytes32(uint256(401)));
         require(usdc.balanceOf(artist)==before,"treasury==creator: no leg moved, none reported paid");

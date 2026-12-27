@@ -25,7 +25,7 @@ contract BavRereviewTest {
           vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);
           vm.prank(who[i]);usdc.approve(address(ledger),type(uint256).max);}
         vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}

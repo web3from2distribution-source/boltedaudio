@@ -31,7 +31,7 @@ contract BavRulings1011Test {
           vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max); }
         vm.prank(artist); track = reg.createTrack(570000, bytes32(uint256(0x7A4C)),
           MediaType.MP4, "https://cdn.example/vid.boltenc",
-          "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+          "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
     // 10A: pause + freeze + delist ALL at once still cannot revoke an
     // owned+anchored copy's playback or entry; only new commerce stops.

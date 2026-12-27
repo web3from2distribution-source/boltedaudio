@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS bav_reservations (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (content_hash, role));
 
--- 54: pre-registration sample fixes (sample locks at registration).
+-- 5B: every sample change recorded (54 sample-lock superseded).
 CREATE TABLE IF NOT EXISTS bav_sample_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT, content_hash TEXT NOT NULL,
   old_sample_hash TEXT, new_sample_hash TEXT NOT NULL,

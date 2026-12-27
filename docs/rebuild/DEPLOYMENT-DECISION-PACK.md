@@ -7,7 +7,7 @@ Nothing here authorizes push/deploy/gas. Exact deploy word still required.
 > SUPERSEDED IN PART 2026-12-25 (rulings): 41C no campaigns — never
 > deploy/wire CampaignsV2 or setCommissionRouter at launch; entry =
 > any anchored BAV NFT (named track = invite work only); libraries
-> QuoteLib/ValidationLib/BavMoveLib/BavCoreLib are EXTERNAL and must
+> QuoteLib/ValidationLib/BavMoveLib/BavCoreLib/BavTradeLib are EXTERNAL and must
 > deploy/link before RegistryV2. Current directions:
 > deploy/V2-DEPLOYMENT-DIRECTIONS.md. Items below conflicting with
 > this banner are stale.

@@ -14,7 +14,8 @@ reverts/fails. Deploy and link in this order:
 2. `ValidationLib` (same file)
 3. `BavMoveLib` (same file; links ValidationLib)
 4. `BavCoreLib` (same file; links BavMoveLib + ValidationLib)
-5. `BoltedAudioValueRegistryV2` (links BavCoreLib, BavMoveLib, QuoteLib)
+5. `BavTradeLib` (same file; links BavMoveLib + ValidationLib; split so every library fits EIP-170)
+6. `BoltedAudioValueRegistryV2` (links BavCoreLib, BavTradeLib, BavMoveLib, QuoteLib)
    Constructor: `(usdc, treasury, FeeSchedule, minPinPrice)` =
    - usdc `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359` (native Polygon USDC)
    - treasury `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27` (pay wallet)
@@ -65,3 +66,18 @@ reverts/fails. Deploy and link in this order:
 - Storage ledger in/out + price/grace ruling if in.
 - Fiat windows (Stripe/PayPal/Plaid) not wired — crypto-only at launch
   unless separately built; terms already disclose escrow rule (43A/65A).
+
+
+## Living work (rulings 1-7, 2026-12-26)
+Creator may append parts in creator order or replace a part; existing
+owners gain additions free and hear the newest sequence (same token/WOTS
+line). Replaced hashes stay in permanent PartReplaced history and remain
+claimed in trackByContent; there is no delete. Shuffle/repeat are
+playback-only. Prospective price floor: $0.45 and a penny per current
+minute (createTrack now takes durationMinutes; attestation digests bind
+it). Deploy/app/worker/node ABIs must flip together with this ABI.
+Sample (5B) and cover/tracklist (6B) update with permanent public
+history; 54 sample-lock superseded. Creator pays added storage (7A):
+addPart/replacePart/setSample/setTracklist take storageBytes and pull
+one year at $0.05/GB-month to treasury; owners never pay. Attestor/
+worker must verify declared bytes/duration against stored media.

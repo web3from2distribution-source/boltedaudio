@@ -38,20 +38,20 @@ contract BavRulings44To48Test {
     function test45SampleMandatory46NoPriceCap() public {
         vm.prank(artist); vm.expectRevert();
         reg.createTrack(450000,bytes32(uint256(1)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","",cover);
+          "https://cdn.example/a.boltenc","",cover, 45);
         vm.prank(artist); vm.expectRevert();
         reg.createTrack(449999,bytes32(uint256(2)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover);
+          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 45);
         vm.prank(artist);
         uint id=reg.createTrack(1000000000000,bytes32(uint256(3)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover);
+          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 57);
         require(id==1,"no price cap above 45c floor");
     }
     function test47RegenerateAnchorAndAnyNftEntry() public {
         vm.prank(artist); uint t1=reg.createTrack(570000,bytes32(uint256(11)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover);
+          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 57);
         vm.prank(artist); uint t2=reg.createTrack(570000,bytes32(uint256(12)),MediaType.MP3,
-          "https://cdn.example/b.boltenc","https://cdn.example/s2.boltenc",cover);
+          "https://cdn.example/b.boltenc","https://cdn.example/s2.boltenc",cover, 57);
         reg.setEntryGate(t1);
         vm.prank(fan); reg.mintCopy(t2,1,10000000,bytes32(uint256(777))); // other work, not entry track
         require(reg.canEnter(fan)&&reg.entryKeyToken(fan)==1,"any BAV NFT enters");

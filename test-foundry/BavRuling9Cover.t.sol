@@ -37,7 +37,7 @@ contract BavRuling9CoverTest {
         }
         vm.prank(artist);
         track = reg.createTrack(570_000, bytes32(uint256(0x9)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", COVER0);
+            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", COVER0, 57);
     }
     function _hash(string memory uri) internal pure returns (bytes32) {
         return keccak256(bytes(uri));
@@ -49,7 +49,7 @@ contract BavRuling9CoverTest {
         emit CoverChanged(2, artist, bytes32(0), _hash(COVER1), COVER1);
         vm.prank(artist);
         uint256 t2 = reg.createTrack(570_000, bytes32(uint256(0x99)), MediaType.MP3,
-            "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc", COVER1);
+            "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc", COVER1, 57);
         require(t2 == 2, "second track");
 
         // Chain: each change names the exact previous cover hash.

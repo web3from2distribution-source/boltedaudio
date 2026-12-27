@@ -31,7 +31,7 @@ contract BavBatchCeilingTest {
         vm.prank(artist);
         track = reg.createTrack(570000, bytes32(uint256(0xBA7C)), MediaType.MP4,
             "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
     }
 
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {

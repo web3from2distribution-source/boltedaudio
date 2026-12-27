@@ -56,8 +56,18 @@ const needles = [
   'bolt-key-file-v4|', 'verifyKeyFileLines(keyFile);',
   'normalizeKeyFile(keyFile, { reprint: true })',
   // Ruling 13 D+watermark: server decrypts/streams, no raw key browser.
-  'async function playStreamed(released, mediaType, label)',
-  'async function requestPlayStream(tokenId, line)',
+  'async function playStreamed(released, mediaType, label, onEnded = null)',
+  'async function requestPlayStream(tokenId, line, partIndex = 0)',
+  // Living-work rulings 1-7.
+  'function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)',
+  'function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)',
+  'function setSample(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes)',
+  'function setTracklist(uint256 trackId, string tracklistURI, uint256 storageBytes)',
+  'Added storage (you pay, 1 year)', 'owners pay nothing',
+  'uint256 durationMinutes) returns (uint256 id)',
+  'existing owners get additions free and hear the newest sequence',
+  'no part can be silently deleted', 'id="shuffleBtn"', 'id="repeatBtn"',
+  'buyers cannot reorder the work', 'async function updateLivingWork(track, file, mode, partNumber, priceText)',
   'decrypted and watermarked on the server',
   'the track key never reached this browser',
   'refusing playback: server sent a raw key (ruling 13 violation)',
@@ -121,6 +131,9 @@ console.log(`app-basic-auto: ${needles.length + goneList.length} assertions pass
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function setPrice(uint256 trackId, uint256 price)'));
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function setCover(uint256 trackId, string coverURI)'));
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function registerProfile()'), 'V2 profile is registerProfile(), no createAccount');
+  assert.ok(has(abis.REGISTRY_ABI_V2, 'function addPart('), 'V2 living addPart');
+  assert.ok(has(abis.REGISTRY_ABI_V2, 'function replacePart('), 'V2 living replacePart');
+  assert.ok(!has(abis.REGISTRY_ABI_V1, 'function addPart('), 'V1 no living parts');
   assert.equal(abis.REGISTRY_ABI, abis.REGISTRY_ABI_V1, 'flag off selects V1 registry ABI');
   assert.equal(abis.CAMPAIGNS_ABI, abis.CAMPAIGNS_ABI_V1, 'flag off selects V1 campaigns ABI');
   console.log('ABI split behavioral: V1/V2 generation-true + parseable');
