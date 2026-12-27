@@ -252,8 +252,8 @@ contract BavContractGapsTest {
         vm.prank(fan); vm.expectRevert(); ledger.prepay(ch, 1000, 1); // stranger top-up
         vm.prank(artist); vm.expectRevert(); ledger.prepay(ch, 2000, 1); // size mismatch
         uint256 b = usdc.balanceOf(artist);
-        vm.prank(artist); ledger.refundUnused(ch);
-        require(usdc.balanceOf(artist) - b == 1000, "pre-commit refund exact");
+        vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch);
+        require(usdc.balanceOf(artist) == b, "pre-commit amount non-refundable");
         vm.prank(artist); ledger.prepay(ch, 1000, 1);
         ledger.setAttestor(address(this));
         vm.expectRevert(); ledger.markCommitted(ch, bytes32(0), 1000);

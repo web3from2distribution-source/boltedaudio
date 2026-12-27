@@ -63,7 +63,7 @@ contract BavRulings1011Test {
         require(ledger.unearnedOf(ch) == 0, "fully vested at expiry");
         uint256 b = usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this)) - b == 1000, "earned claimed in full");
+        require(usdc.balanceOf(address(this)) - b == 10_000, "earned claimed in full");
         vm.expectRevert(); ledger.claimEarned(ch); // no double claim
     }
 }

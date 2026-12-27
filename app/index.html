@@ -144,7 +144,7 @@
     <div class="row">
       <h2 class="grow">Pinned for sale</h2>
     </div>
-    <p class="note">Pinned copies are locked onto the sales page by their owners. Copies of one track from one seller at one price group into a <b>product slot</b> — shown as "30x copies" — and you choose how many to buy. Fees apply <b>per copy</b> (listed price + send-fee split each), shown exactly before signing, with Polygon gas as a separate line. Slot counts update live as copies sell; a slot disappears at zero.</p>
+    <p class="note">Pinned copies are listed individually by their owners. Buy one copy at a time; the exact price and send-fee split are shown before signing, with Polygon gas as a separate line.</p>
     <div id="marketGrid" class="grid"></div>
     <h2 style="margin-top:34px">Your creations</h2>
     <p class="note">Only tracks created by the connected wallet appear here, where you can mint fresh copies. Other artists' unpinned creations are not listed — a new wallet sees pinned copies for sale above, plus its own creations and library.</p>
@@ -162,12 +162,10 @@
       <div id="storefrontProfile" class="meta" style="margin-top:14px"></div>
     </div>
     <h3>Creations</h3>
-    <p class="note">Creations show only on your own storefront. On another artist's storefront, only their pinned listings and pinned commission slots are shown.</p>
+    <p class="note">Creations show only on your own storefront. On another artist's storefront, only their pinned listings are shown.</p>
     <div id="storefrontTracks" class="grid"></div>
     <h3>Pinned listings</h3>
-    <p class="note">Their own product slots, plus commission slots they have pinned to this
-    profile as an affiliate — badged, with the rate shown. Purchases from a pinned commission
-    slot pay the profile owner automatically, out of the seller's proceeds.</p>
+    <p class="note">Only this wallet's own pinned copies are listed here. Bolted Audio does not run affiliate campaigns.</p>
     <div id="storefrontListings" class="grid"></div>
   </section>
 
@@ -190,8 +188,8 @@
     <div class="card" style="margin-bottom:16px">
       <h3>.bolt key file — WOTS content unlock</h3>
       <p class="note">One key file for your whole library: <b>one WOTS signature line per .bolt file you own</b>
-      (100 NFTs = 100 lines in 1 file). <b>Each NFT is programmed with its own independent WOTS pattern</b>,
-      anchored on-chain against its tokenId at mint — the pattern belongs to the NFT, not the app.
+      (100 NFTs = 100 lines in 1 file). <b>Each NFT has its own independent WOTS pattern</b>,
+      anchored on-chain for that tokenId — the pattern belongs to the NFT, not the app.
       This file only prints and reads the signature line for each token's pattern. When an NFT moves,
       its anchored pattern is cleared on-chain and the new owner anchors their own.
       Upload it here, the same way a WOTS file is uploaded in Stork Wallet —
@@ -490,7 +488,7 @@
 
       <h3 style="margin-top:28px">14. Wallet reserve — above 0.50 USDC and 3 POL</h3>
       <ul>
-        <li><b>Reserve stays in your wallet:</b> Bolted holds none of your tokens. Keep <b>above 0.50 USDC</b> and <b>3 POL</b> in the connected wallet so yearly storage fees and normal operations can auto-pay when due.</li>
+        <li><b>Reserve stays in your wallet:</b> Bolted holds none of your tokens. Keep <b>above 0.50 USDC</b> and <b>3 POL</b> in the connected wallet for ordinary app transactions. Storage accounting is not a payment gate or auto-charge.</li>
         <li><b>Exact minimum:</b> at exactly 0.50 USDC or exactly 3 POL (neither below), <b>one more Bolted transaction</b> is allowed. After it, a mandatory top-up message shows and <b>all app functions lock</b> until you top up above both minimums.</li>
         <li><b>Below minimum:</b> app functions lock immediately. <b>Swapping in MetaMask stays fully functional</b> while locked — top up there, then reconnect/refresh.</li>
         <li><b>No commission campaigns:</b> resale and P2P deals are the commission sale. Buy copies to resell; there is no affiliate campaign system.</li>
@@ -536,23 +534,23 @@
    Set this to the deployed BoltedAudioValueRegistry address on Polygon.
    Zero address = not yet deployed: the app shows the test-beta banner and
    disables every transaction. Never point this at an unverified contract. */
-const CONTRACT_ADDRESS = "0x1Fe1A0F7cA892bCd1Ab12ba9BDe25E461F499dfd";
+const CONTRACT_ADDRESS = "0x0000000000000000000000000000000000000000";
 /* BoltedCommissionCampaigns address (commission campaigns + product-slot
    checkout). Zero = not deployed: campaign/slot-quantity checkout stays
    disabled; single-copy buyPinned still works once the registry is set. */
-const CAMPAIGNS_ADDRESS = "0x463F0d4129BF920C6841d1B9Ae924a9f02Ef9d63";
+const CAMPAIGNS_ADDRESS = "0x0000000000000000000000000000000000000000";
 /* BAV key server base URL (bav-key-server.mjs). Empty = not configured:
    encrypted masters cannot unlock until this points at the deployed
    server. The server releases a track key only when the wallet signature,
    the token's WOTS line, ownership, and canPlay all align. */
-const KEY_SERVER_URL = "https://bav-key-server.web3from2distribution.workers.dev";
+const KEY_SERVER_URL = "";
 /* Optional pinned key-server wrapping-key fingerprint (SHA-256 of the
    hybrid public key, from GET /server-key). Set this at deploy time:
    uploads then refuse any legacy (no-keyId) server key that does not
    match it exactly. Per-artist keys (ruling 18A, keyId present) are
    different keys by design and are bound by the v3 wrap label instead.
    Empty = trust-on-first-use with the fingerprint displayed at upload. */
-const EXPECTED_SERVER_KEY_FINGERPRINT = "0x1292d1592c54ab41299c99be3a46db6d984c5898ae7684e5888149e8877abeb5";
+const EXPECTED_SERVER_KEY_FINGERPRINT = "";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
 const POLYGON_CHAIN_ID = 137;
 /* Ruling 50A retire V1 at flip: V2 registry is NOT deployed yet, so
@@ -3490,8 +3488,8 @@ async function loadStorefront(addressText) {
 
 /* ---------- WOTS content unlock: the .bolt key file ----------
    Spec: docs/wots-content-unlock.md. WOTS signs, AES encrypts.
-   Each NFT is programmed with its OWN independent WOTS pattern,
-   anchored on-chain per tokenId at mint (tokenWotsPkHash); transfers
+   Each NFT has its OWN independent WOTS pattern,
+   anchored on-chain per tokenId; transfers
    clear it and the new owner anchors theirs. The pattern belongs to
    the NFT — this app only prints/reads the signature line for it.
    One line per owned NFT (100 NFTs = 100 lines in 1 file). Uploaded

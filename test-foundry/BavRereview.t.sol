@@ -48,21 +48,21 @@ contract BavRereviewTest {
         bytes32 ch=bytes32(uint256(999));
         vm.prank(artist); ledger.prepay(ch,1000,1);
         ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
-        require(ledger.unearnedOf(ch)==1000,"zero vesting all unearned");
+        require(ledger.unearnedOf(ch)==10_000,"zero vesting all unearned");
         vm.warp(block.timestamp+365 days);
         require(ledger.unearnedOf(ch)==0,"full vesting none unearned");
         uint b=usdc.balanceOf(address(this)); ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this))-b==1000,"earned full claim");
+        require(usdc.balanceOf(address(this))-b==10_000,"earned full claim");
         vm.expectRevert(); ledger.claimEarned(ch); // double claim
         bytes32 ch2=bytes32(uint256(1000));
         vm.prank(artist); ledger.prepay(ch2,1000,1);
         vm.warp(block.timestamp+182 days);
         vm.prank(artist); ledger.prepay(ch2,1000,1); // top-up re-spreads, conserved
         uint un=ledger.unearnedOf(ch2);
-        require(un>1400&&un<=2000,"topup unearned conserved bounded");
+        require(un>14_000&&un<=20_000,"topup unearned conserved bounded");
         b=usdc.balanceOf(artist);
-        vm.prank(artist); ledger.withdrawUnearned(ch2,un);
-        require(usdc.balanceOf(artist)-b==un,"topup withdraw exact");
+        vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch2,un);
+        require(usdc.balanceOf(artist)==b,"topup non-refundable");
         require(!ledger.sweepAllowed(ch),"committed never delete after claim");
     }
     // Pin pagination bounded + exact; paused exit fee waiver deliberate.
