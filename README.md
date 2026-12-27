@@ -1,3 +1,5 @@
+> **Rulings 1-80 / NOT_DEPLOYED (2026-12-27):** 78A plain source public scrutiny only, ESTP9 separate. 79 dbprecept first. 80 grants/fintech HELD - no submit/outreach. Tim EVM replaces Luna (historical Luna mentions are history only); no Tim release. Hezuendama held as a later separate app. See `docs/RULINGS-78A-80.md`. This banner does not claim deployment readiness.
+
 # Bolted Audio
 
 **Your work. Your price. Locked to your buyers.**
@@ -8,7 +10,7 @@ Bolted Audio is the first music industry release under the DBPrecept Standard.
 
 ## Status
 
-- **V2 rebuild, local only — NOT deploy-ready, not pushed/deployed in this line.** Rulings 9–40 are implemented locally (server-decrypt/watermark streaming, no admin takedown, explicit label only, unlimited catalog/storage with per-wallet rate limits, duplicate display names with wallet-as-identity). Proof is `npm run proof` at the current commit; do not quote older test counts/sizes from historical sections below. The V1 contracts/deploy kit are legacy. Open policy items: [docs/POLICY-UNDECIDED.md](docs/POLICY-UNDECIDED.md).
+- **V2 rebuild — NOT deploy-ready, not pushed/deployed in this line.** Rulings 9–40 are implemented locally (server-decrypt/watermark streaming, no admin takedown, explicit label only, unlimited catalog/storage with per-wallet rate limits, duplicate display names with wallet-as-identity). Proof is `npm run proof` at the current commit; do not quote older test counts/sizes from historical sections below. The V1 contracts/deploy kit are legacy. Open policy items: [docs/POLICY-UNDECIDED.md](docs/POLICY-UNDECIDED.md).
 - **Public release: January 15, 2027.** Minting is not live publicly yet.
 - **Launch catalog:** the platform launches with Mr. Redd's own past music — content he owns the rights to — as the opening catalog.
 - **Unaudited.** No independent security audit yet. Do not use with real funds until it has. See [SECURITY.md](SECURITY.md).
@@ -135,6 +137,6 @@ Proprietary — All Rights Reserved. See [LICENSE](LICENSE). Copyright © 2026 O
 - Business: [LinkedIn](https://www.linkedin.com/in/arshad-redd-5b894041a/)
 - Community: [X / Twitter](https://x.com/web3from2build)
 
-## Size correction (merged HEAD)
 
-Older size/optimizer numbers above are stale and superseded. At the merged Luna+Exodus HEAD, RegistryV2 measures 19,100 bytes (5,476 B EIP-170 margin) with external libraries; re-measure at final HEAD before any deploy and do not deploy on stale numbers.
+## Size correction (2026-12-27, measured)
+Registry deployed size 22,366 bytes; campaigns 10,578 bytes (Hardhat artifacts, solc 0.8.24, cancun, viaIR, optimizer 200). Earlier 19,100-byte correction was stale and is superseded. NOT_DEPLOYED.
