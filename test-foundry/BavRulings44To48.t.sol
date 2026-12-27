@@ -28,7 +28,10 @@ contract BavRulings44To48Test {
         vm.warp(block.timestamp+7 days+1);
         uint before=usdc.balanceOf(guest);
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        require(usdc.balanceOf(guest)>before,"expired squat refunded unearned");
+        require(usdc.balanceOf(guest)==before,"expired claim has no refund");
+        uint payeeBefore=usdc.balanceOf(address(this));
+        ledger.claimEarned(ch);
+        require(usdc.balanceOf(address(this))-payeeBefore==10_000,"expired funds retained");
         ledger.setAttestor(guest);
         vm.prank(guest); ledger.markCommitted(ch,bytes32(uint256(0xAA)),1000);
         require(ledger.claimExpiresAt(ch)==0,"verified claim permanent");

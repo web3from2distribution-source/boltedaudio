@@ -114,12 +114,11 @@ contract BavRestTest {
         vm.prank(fan); reg.anchorTokenWots(1,bytes32(uint256(77)));
         vm.prank(fan); vm.expectRevert(); reg.mintCopy(track,11,1_000_000,bytes32(uint256(78)));
     }
-    // 5 storage grace / never-delete / refund only pre-commit
+    // 5 storage grace / never-delete / no refunds
     function testStorageNeverDelete() public {
         bytes32 ch=bytes32(uint256(123));
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        vm.prank(artist); ledger.refundUnused(ch);
-        vm.prank(artist); ledger.prepay(ch,1000,1);
+        vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch);
         ledger.setAttestor(address(this));
         ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         require(!ledger.sweepAllowed(ch),"committed never sweep");

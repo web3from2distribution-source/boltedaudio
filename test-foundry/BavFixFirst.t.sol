@@ -51,21 +51,21 @@ contract BavFixFirstTest {
         require(reg.canPlay(1,fan)&&reg.canEnter(fan),"delisted paid key preserved");
         vm.prank(guest); vm.expectRevert(); reg.mintCopy(track,2,580000,bytes32(uint256(102)));
     }
-    // Storage vesting: withdraw unearned, claim earned, nothing locked/burned.
-    function testStorageWithdrawClaim() public {
+    // Storage vesting claims earned amounts, never refunds prepayments.
+    function testStorageNonRefundableClaim() public {
         bytes32 ch=bytes32(uint256(777));
-        vm.prank(artist); ledger.prepay(ch,1000,1); // 1000 base units, 1y
+        vm.prank(artist); ledger.prepay(ch,1000,1); // $0.01 minimum, 1y
         ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         vm.warp(block.timestamp+182 days);
         uint256 un=ledger.unearnedOf(ch);
-        require(un>490&&un<510,"half unearned");
+        require(un>4_900&&un<5_100,"half unearned");
         uint256 b=usdc.balanceOf(artist);
-        vm.prank(artist); ledger.withdrawUnearned(ch,un);
-        require(usdc.balanceOf(artist)-b==un,"unearned withdrawn committed");
+        vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,un);
+        require(usdc.balanceOf(artist)==b,"non-refundable prepayment");
         vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,1);
         b=usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this))-b==1000-un,"earned claimed exact remainder");
+        require(usdc.balanceOf(address(this))-b==10_000-un,"earned claimed exact remainder");
         require(!ledger.sweepAllowed(ch),"never delete still");
     }
     // Governance: two-step owner, timelocked router rotation.
@@ -159,8 +159,8 @@ contract BavFixFirstTest {
         ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(6)),1000);
         vm.warp(block.timestamp+(warpRaw%400)*1 days);
         uint256 un=ledger.unearnedOf(ch);
-        require(un<=1000,"unearned bounded");
-        if(un>0){uint b=usdc.balanceOf(artist);vm.prank(artist);ledger.withdrawUnearned(ch,un);
-            require(usdc.balanceOf(artist)-b==un,"fuzz withdraw exact");}
+        require(un<=10_000,"unearned bounded");
+        if(un>0){uint b=usdc.balanceOf(artist);vm.prank(artist);vm.expectRevert();
+            ledger.withdrawUnearned(ch,un);require(usdc.balanceOf(artist)==b,"fuzz no refund");}
     }
 }

@@ -82,15 +82,17 @@ contract BavRulings17To22Test {
         vm.prank(artist); ledger.prepay(ch, 365, 1); // renewal tranche
         require(ledger.trancheCount(ch) == 2, "two tranches");
         uint256 un = ledger.unearnedOf(ch);
-        // tranche1 ~183 left, tranche2 365 untouched: ~548, not diluted ~730*...
-        require(un > 540 && un < 556, "renewal does not dilute vesting");
+        // First tranche has about half unearned; the renewal is a fresh $0.01 minimum.
+        require(un > 14_800 && un < 15_200, "renewal is separately vested");
         uint256 bP = usdc.balanceOf(payee); uint256 bG = usdc.balanceOf(guest);
         vm.prank(guest); ledger.claimEarned(ch); // attestor calls
         require(usdc.balanceOf(payee) > bP, "earned pays fixed payee");
         require(usdc.balanceOf(guest) == bG, "caller cannot steal earned");
         uint256 un2 = ledger.unearnedOf(ch);
-        vm.prank(artist); ledger.withdrawUnearned(ch, un2);
-        require(ledger.unearnedOf(ch) == 0, "unearned fully withdrawable");
+        uint256 bA = usdc.balanceOf(artist);
+        vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch, un2);
+        require(usdc.balanceOf(artist) == bA && ledger.unearnedOf(ch) == un2,
+            "unearned amount is non-refundable");
     }
 
     // 21A uniqueness/rights; 34B NO admin takedown (track stays up);

@@ -42,14 +42,14 @@ contract BavRulings7_8_41_43Test {
         // Keeper cannot pull 100 years against the allowance at once.
         vm.prank(keeper); vm.expectRevert(); ledger.autoRenew(ch, 100);
         vm.prank(keeper); ledger.autoRenew(ch, 1);
-        require(usdc.balanceOf(artist) == balBefore - 1000, "exact quote pulled at due");
+        require(usdc.balanceOf(artist) == balBefore - 10_000, "exact quote pulled at due");
         (, , , uint256 paidUntil, , , , , , , ) = ledger.entries(ch);
         require(paidUntil > block.timestamp + 364 days, "renewed a year");
         // Reserve floor: drain artist to exactly floor+quote -> revert.
         vm.warp(paidUntil + 1);
         uint256 bal = usdc.balanceOf(artist);
-        vm.prank(artist); usdc.transfer(treasury, bal - 501_000);
-        // balance 501_000, quote 1000 -> post-pay 500_000 = floor, not above
+        vm.prank(artist); usdc.transfer(treasury, bal - 510_000);
+        // balance 510_000, quote 10_000 -> post-pay 500_000 = floor, not above
         vm.prank(keeper); vm.expectRevert(); ledger.autoRenew(ch, 1);
         // Top up 1 unit above -> auto-pay succeeds, floor preserved.
         usdc.mint(artist, 1);
@@ -82,7 +82,7 @@ contract BavRulings7_8_41_43Test {
         ledger.setEarnedPayee(address(0xD2)); // rotation
         require(ledger.earnedPayee() == address(0xD1), "payee not instant");
         ledger.setPricing(2, 30 days);
-        require(ledger.pricePerByteYear() == 1, "pricing not instant");
+        require(ledger.pricePerMbYear() == 1, "pricing not instant");
         vm.expectRevert(); ledger.executePricing();
         vm.warp(block.timestamp + 2 days);
         ledger.executeAttestorRotation();
@@ -90,7 +90,7 @@ contract BavRulings7_8_41_43Test {
         ledger.executePricing();
         require(ledger.attestor() == address(0xC2), "attestor rotated");
         require(ledger.earnedPayee() == address(0xD2), "payee rotated");
-        require(ledger.pricePerByteYear() == 2 && ledger.graceSeconds() == 30 days,
+        require(ledger.pricePerMbYear() == 2 && ledger.graceSeconds() == 30 days,
             "pricing executed after delay");
     }
 }
