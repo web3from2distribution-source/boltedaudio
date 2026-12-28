@@ -55,7 +55,7 @@ owned playback never revoked (10A).
   (presentation fix, allowed while frozen, 9A). Declared
   storageBytes/duration must be attestor/worker-verified against
   actual stored bytes before signing. Storage-ledger in/out/grace
-  ruled 2026-12-27 (90 days, locked on-chain); ledger in/out open.
+  ruled 2026-12-27 (90 days, locked on-chain); ledger deploys with BAV (ruled 2026-12-27).
 - 58 Host binding: set PUBLIC_BASE_URL at deploy (documented in
   wrangler.toml); custom domain choice is the operator's.
 - Entry gate activation: ENTRY_REQUIRED flip at deploy (any BAV NFT;
@@ -120,14 +120,13 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     90 days (7776000s), constructor/setPricing reject other values;
     Active->Grace->ExportOnly, never delete. Owner ruled 2-of-3
     multisig; Safe/signer addresses TBD placeholders only.
-    Ledger deploy in/out remains Mr. Redd's separate word.
+    Ledger deploys with BAV (ruled 2026-12-27).
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
     in the one-commit V2 flip (values in V2 directions).
   - Fiat escrow policy + fail-closed /fiatCheckout stub built
     (escrowState, operator dispute windows) and ruled dormant for
     crypto-only launch 2026-12-27; provider is post-launch only.
-- Still open (genuine blockers): attestor wallet/secret, storage-
-  ledger in/out, multisig Safe/signer addresses,
+- Still open (genuine blockers): attestor wallet/secret, multisig Safe/signer addresses,
   browser staging, deploy word. Fiat provider is not a blocker. (Exodus review excluded by
   Mr. Redd 2026-12-27 for current BAV sequence.)

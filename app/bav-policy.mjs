@@ -164,6 +164,7 @@ export const STORAGE_GRACE_DAYS = 90;
 export const STORAGE_GRACE_SECONDS = 90 * 86400;
 export const OWNER_MULTISIG_THRESHOLD = 2;
 export const OWNER_MULTISIG_SIGNERS = 3;
+export const STORAGE_LEDGER_DEPLOY_WITH_BAV = true; // ruled 2026-12-27
 export function storageStateAt(paidUntil, now) {
   if (now <= paidUntil) return "Active";
   if (now <= paidUntil + STORAGE_GRACE_SECONDS) return "Grace";

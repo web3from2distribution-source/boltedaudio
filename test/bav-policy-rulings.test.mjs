@@ -3,7 +3,7 @@ import assert from "node:assert";
 import fs from "node:fs";
 import { reserveState, reserveClearsLastTx, escrowRelease, escrowState,
   FIAT_DISPUTE_WINDOWS, FIAT_WINDOWS_WIRED,
-  LAUNCH_PAYMENT_MODE, FIAT_LAUNCH_BLOCKER,
+  LAUNCH_PAYMENT_MODE, FIAT_LAUNCH_BLOCKER, STORAGE_LEDGER_DEPLOY_WITH_BAV,
   CAMPAIGNS_ENABLED, RESERVE_USDC_MIN, RESERVE_POL_MIN }
   from "../app/bav-policy.mjs";
 
@@ -83,6 +83,7 @@ ok("crypto-only launch ruled: fiat dormant, not a blocker",
   fs.readFileSync("app/index.html","utf8")
     .includes("crypto-only at launch"));
 
+ok("storage ledger deploys with BAV ruled", STORAGE_LEDGER_DEPLOY_WITH_BAV===true && fs.readFileSync("deploy/V2-DEPLOYMENT-DIRECTIONS.md","utf8").includes("DEPLOYS WITH BAV"));
 console.log(`bav-policy-rulings: ${passed} passed`);
 
 // Living-work rulings 1-4 policy helpers.

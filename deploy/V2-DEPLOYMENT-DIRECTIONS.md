@@ -22,17 +22,16 @@ reverts/fails. Deploy and link in this order:
    - FeeSchedule `(10000,10000,10000,10000,10000)` — constructor rejects
      any other values
    - minPinPrice `450000` ($0.45) — constructor rejects any other floor
-6. Optional, separate word only: `BavStorageLedger(usdc, 450,
+7. Storage ledger DEPLOYS WITH BAV (ruled 2026-12-27): `BavStorageLedger(usdc, 450,
    7776000)` and `BavProfileIdentity()`. Ledger price is ruled
    by 76: 450 micro-USDC per decimal MB-year = $0.45/GB-year,
    $0.01/year minimum, prospective rate, prepayments non-refundable.
    Unified 2026-12-27: registry quoteStorage (living-work 7A
    creator charge) is also $0.45/GB-year — one storage rate.
    Grace RULED 2026-12-27: 90 days = 7776000, locked on-chain
-   (constructor/setPricing reject any other grace). Ledger deploy
-   in/out is still Mr. Redd's separate word. Worker storage bookkeeping
+   (constructor/setPricing reject any other grace). Ledger is in the deploy set; no separate word needed. Worker storage bookkeeping
    (first GB free) is BAVIB-side accounting, never a gate (39B).
-7. DO NOT deploy/wire campaigns: ruling 41C — no commission campaigns,
+8. DO NOT deploy/wire campaigns: ruling 41C — no commission campaigns,
    resale/P2P is the manual commission sale. Never call
    `setCommissionRouter` at launch. `BoltedCommissionCampaignsV2` stays
    undeployed/unwired.
@@ -79,7 +78,6 @@ Single-key owner is never the final state.
 ## Hard blockers before deploy word
 - Push merged line to GitHub main (App write access) + CI green there.
 - Browser staging pass (upload/mint/play/gift) on the exact commit.
-- Storage ledger in/out (price $0.45 + 90-day grace ruled).
 - 2-of-3 multisig Safe address + 3 signer addresses (TBD).
 - Fiat is NOT a launch blocker: crypto-only launch ruled
   2026-12-27. Fiat windows (Stripe/PayPal/Plaid) stay unwired/dormant
