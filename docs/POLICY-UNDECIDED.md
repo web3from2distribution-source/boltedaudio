@@ -1,5 +1,11 @@
 # BAV policy items still undecided (Mr. Redd's call)
 
+Settled 2026-12-27 rulings ledger (storage $0.45, 90-day grace,
+2-of-3 multisig, crypto-only launch, ledger deploys with BAV,
+control panel for every Clearing House app, no Exodus review in
+current sequence, deploy blockers): see
+docs/RULINGS-LEDGER-2026-12-27.md.
+
 Implemented decisions are NOT reopened here: no admin takedown (34B),
 explicit label only (35B), unlimited catalog + no storage limit/gate
 with per-wallet rate limits (27-revised/39B), duplicate display names
