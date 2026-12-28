@@ -10,7 +10,8 @@ owned playback never revoked (10A).
 ## Rulings 41–50 (medium, policy)
 - 41 DECIDED 41C: no commission campaigns; resale/P2P is the manual
   commission sale. App never wires the campaigns router.
-- 42 DECIDED 42A: multisig owner + timelocks (router/attestor/payee/
+- 42 DECIDED 42A + 2026-12-27: 2-of-3 multisig owner (Safe/signers
+  TBD placeholders in deploy/owner-config.json) + timelocks (router/attestor/payee/
   pricing rotations delayed + public; treasury/USDC/fees immutable;
   pause/freeze emergency-only, never revoke owned playback).
 - 43 DECIDED 43A: crypto instant; Stripe/PayPal/Plaid/card proceeds
@@ -52,7 +53,7 @@ owned playback never revoked (10A).
   (presentation fix, allowed while frozen, 9A). Declared
   storageBytes/duration must be attestor/worker-verified against
   actual stored bytes before signing. Storage-ledger in/out/grace
-  still open.
+  ruled 2026-12-27 (90 days, locked on-chain); ledger in/out open.
 - 58 Host binding: set PUBLIC_BASE_URL at deploy (documented in
   wrangler.toml); custom domain choice is the operator's.
 - Entry gate activation: ENTRY_REQUIRED flip at deploy (any BAV NFT;
@@ -113,8 +114,11 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     micro-USDC per decimal MB-year = $0.45/GB-year, $0.01/year
     minimum, prospective rate, prepayments non-refundable.
     Unified 2026-12-27: registry quoteStorage (living-work 7A
-    creator charge) is also $0.45/GB-year. Ledger deploy in/out +
-    grace remain Mr. Redd's ruling (90 days prepared).
+    creator charge) is also $0.45/GB-year. Grace ruled 2026-12-27:
+    90 days (7776000s), constructor/setPricing reject other values;
+    Active->Grace->ExportOnly, never delete. Owner ruled 2-of-3
+    multisig; Safe/signer addresses TBD placeholders only.
+    Ledger deploy in/out remains Mr. Redd's separate word.
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
     in the one-commit V2 flip (values in V2 directions).
@@ -122,5 +126,6 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     (escrowState, operator dispute windows); provider account/
     integration remains external, crypto-only until then.
 - Still open (genuine blockers): attestor wallet/secret, storage-
-  ledger in/out + grace, multisig owner/signers, fiat provider,
-  Exodus exact-code re-review, browser staging, deploy word.
+  ledger in/out, multisig Safe/signer addresses, fiat provider,
+  browser staging, deploy word. (Exodus review excluded by
+  Mr. Redd 2026-12-27 for current BAV sequence.)

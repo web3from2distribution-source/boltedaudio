@@ -151,3 +151,17 @@ export function nextSequencePosition(position, orderLength, repeat = "off") {
   if (position + 1 < orderLength) return position + 1;
   return repeat === "all" ? 0 : -1;
 }
+
+/** Mr. Redd 2026-12-27: storage grace 90 days after paidUntil
+ * (Active -> Grace -> ExportOnly, never delete committed media);
+ * platform owner is a 2-of-3 multisig. Signer addresses are TBD
+ * placeholders in deploy/owner-config.json — never invented here. */
+export const STORAGE_GRACE_DAYS = 90;
+export const STORAGE_GRACE_SECONDS = 90 * 86400;
+export const OWNER_MULTISIG_THRESHOLD = 2;
+export const OWNER_MULTISIG_SIGNERS = 3;
+export function storageStateAt(paidUntil, now) {
+  if (now <= paidUntil) return "Active";
+  if (now <= paidUntil + STORAGE_GRACE_SECONDS) return "Grace";
+  return "ExportOnly";
+}

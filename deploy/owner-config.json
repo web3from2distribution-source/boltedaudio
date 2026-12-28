@@ -1,0 +1,22 @@
+{
+  "ruling": "Mr. Redd 2026-12-27: 90-day storage grace + 2-of-3 multisig owner",
+  "storageGraceDays": 90,
+  "storageGraceSeconds": 7776000,
+  "ownerMultisig": {
+    "threshold": 2,
+    "signerCount": 3,
+    "safeAddress": "TBD_BY_MR_REDD",
+    "signers": [
+      "TBD_SIGNER_1",
+      "TBD_SIGNER_2",
+      "TBD_SIGNER_3"
+    ],
+    "appliesTo": [
+      "BoltedAudioValueRegistryV2 owner",
+      "BavStorageLedger owner",
+      "BavProfileIdentity owner"
+    ],
+    "handoff": "Deploy with deployer, wire attestor/entry, then proposeOwner(safeAddress) on each contract and acceptOwnership from the Safe (2-of-3). Verify owner()==safeAddress on all three before app/Worker flip. Never deploy/flip with a single-key owner as final state."
+  },
+  "status": "PLACEHOLDERS ONLY - no signer/Safe addresses chosen yet; no signup/deploy authorized by this file"
+}

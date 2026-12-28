@@ -40,7 +40,8 @@ contract BavStorageLedger is IStorageAttestor {
     uint256 public constant BYTES_PER_MB = 1_000_000;
     uint256 public constant MIN_STORAGE_USDC_PER_YEAR = 10_000; // $0.01, tax included
     bool public constant STORAGE_PRICE_INCLUDES_TAX = true;
-    uint256 public graceSeconds;     // D-STORAGE-GRACE, e.g. 90 days
+    uint256 public constant STORAGE_GRACE_SECONDS = 90 days; // Mr. Redd 2026-12-27
+    uint256 public graceSeconds;     // locked to STORAGE_GRACE_SECONDS
     mapping(bytes32 => Entry) public entries;
     mapping(bytes32 => Tranche[]) internal _tranches;
     address public earnedPayee; // ruling 20A fixed payee, never first caller
@@ -84,11 +85,12 @@ contract BavStorageLedger is IStorageAttestor {
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
     constructor(address usdc_, uint256 pricePerMbYear_, uint256 graceSeconds_) {
-        if (usdc_ == address(0) || pricePerMbYear_ == 0 || graceSeconds_ == 0) revert ZeroAddr();
+        if (usdc_ == address(0) || pricePerMbYear_ == 0 || graceSeconds_ != STORAGE_GRACE_SECONDS) revert ZeroAddr();
         usdc = IERC20S(usdc_); owner = msg.sender; earnedPayee = msg.sender;
         pricePerMbYear = pricePerMbYear_; graceSeconds = graceSeconds_;
     }
-    /// Ruling 42A governance: owner is a multisig; initial wiring is
+    /// Ruling 42A + 2026-12-27: owner is a 2-of-3 multisig (config
+    /// placeholders in deploy/owner-config.json; signers TBD by Mr. Redd); initial wiring is
     /// instant at deploy, every later rotation is timelocked + public.
     function setAttestor(address a) external onlyOwner {
         if (a == address(0)) revert ZeroAddr();
@@ -150,7 +152,7 @@ contract BavStorageLedger is IStorageAttestor {
     }
     /// Pricing changes are timelocked (42A): propose, wait, execute.
     function setPricing(uint256 p, uint256 g) external onlyOwner {
-        if (p == 0 || g == 0) revert BadAmount();
+        if (p == 0 || g != STORAGE_GRACE_SECONDS) revert BadAmount(); // grace ruled 90d, not governable
         pendingPricePerMbYear = p; pendingGraceSeconds = g;
         pricingEta = block.timestamp + GOVERNANCE_DELAY;
         emit GovernanceProposed("pricing", msg.sender, pricingEta);

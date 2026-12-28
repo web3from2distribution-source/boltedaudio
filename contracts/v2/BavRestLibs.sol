@@ -646,7 +646,7 @@ library BavCoreLib {
     /// $0.45/GB-year, 1 GB = 1e9 bytes, rounded up, min 1 base
     /// unit. One year of added storage, paid by the creator to
     /// treasury at update time — same rate as the storage ledger
-    /// (ruling 76). Ledger in/out + grace ruling stays open;
+    /// (ruling 76). Grace ruled 90d (ledger contract); ledger in/out open;
     /// this charge never touches buyers or existing owners.
     function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();
@@ -1138,7 +1138,7 @@ library BavTradeLib {
     /// $0.45/GB-year, 1 GB = 1e9 bytes, rounded up, min 1 base
     /// unit. One year of added storage, paid by the creator to
     /// treasury at update time — same rate as the storage ledger
-    /// (ruling 76). Ledger in/out + grace ruling stays open;
+    /// (ruling 76). Grace ruled 90d (ledger contract); ledger in/out open;
     /// this charge never touches buyers or existing owners.
     function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();

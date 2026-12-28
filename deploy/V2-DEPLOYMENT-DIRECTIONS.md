@@ -23,20 +23,27 @@ reverts/fails. Deploy and link in this order:
      any other values
    - minPinPrice `450000` ($0.45) — constructor rejects any other floor
 6. Optional, separate word only: `BavStorageLedger(usdc, 450,
-   graceSeconds)` and `BavProfileIdentity()`. Ledger price is ruled
+   7776000)` and `BavProfileIdentity()`. Ledger price is ruled
    by 76: 450 micro-USDC per decimal MB-year = $0.45/GB-year,
    $0.01/year minimum, prospective rate, prepayments non-refundable.
    Unified 2026-12-27: registry quoteStorage (living-work 7A
    creator charge) is also $0.45/GB-year — one storage rate.
-   Grace is NOT yet ruled (prepared value 90 days = 7776000);
-   ledger in/out is Mr. Redd's word. Worker storage bookkeeping
+   Grace RULED 2026-12-27: 90 days = 7776000, locked on-chain
+   (constructor/setPricing reject any other grace). Ledger deploy
+   in/out is still Mr. Redd's separate word. Worker storage bookkeeping
    (first GB free) is BAVIB-side accounting, never a gate (39B).
 7. DO NOT deploy/wire campaigns: ruling 41C — no commission campaigns,
    resale/P2P is the manual commission sale. Never call
    `setCommissionRouter` at launch. `BoltedCommissionCampaignsV2` stays
    undeployed/unwired.
 
-## Wiring after registry deploy (owner = deployer; multisig recommended)
+## Wiring after registry deploy (owner = 2-of-3 multisig, ruled 2026-12-27)
+Owner config: deploy/owner-config.json — threshold 2, signers 3,
+Safe/signers TBD placeholders (Mr. Redd chooses; none invented).
+Deploy/wire with deployer, then proposeOwner(Safe) + Safe
+acceptOwnership (2-of-3) on registry, storage ledger, and profile
+identity; verify owner()==Safe on all three BEFORE app/Worker flip.
+Single-key owner is never the final state.
 1. Generate a fresh attestor wallet offline; `wrangler secret put
    ATTESTOR_PRIVATE_KEY` on the Worker; `setBindingAttestor(
    attestorWallet)` — initial set instant; later rotation
@@ -71,9 +78,9 @@ reverts/fails. Deploy and link in this order:
 
 ## Hard blockers before deploy word
 - Push merged line to GitHub main (App write access) + CI green there.
-- Exodus re-review of merged line.
 - Browser staging pass (upload/mint/play/gift) on the exact commit.
-- Storage ledger in/out + price/grace ruling if in.
+- Storage ledger in/out (price $0.45 + 90-day grace ruled).
+- 2-of-3 multisig Safe address + 3 signer addresses (TBD).
 - Fiat windows (Stripe/PayPal/Plaid) not wired — crypto-only at launch
   unless separately built; escrow policy + fail-closed stub built,
   terms disclose escrow rule (43A/65A). Provider account external.

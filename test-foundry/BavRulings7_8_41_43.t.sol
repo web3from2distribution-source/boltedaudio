@@ -81,7 +81,8 @@ contract BavRulings7_8_41_43Test {
         ledger.setEarnedPayee(address(0xD1)); // deploy wiring
         ledger.setEarnedPayee(address(0xD2)); // rotation
         require(ledger.earnedPayee() == address(0xD1), "payee not instant");
-        ledger.setPricing(2, 30 days);
+        vm.expectRevert(); ledger.setPricing(2, 30 days); // grace locked 90d
+        ledger.setPricing(2, 90 days);
         require(ledger.pricePerMbYear() == 1, "pricing not instant");
         vm.expectRevert(); ledger.executePricing();
         vm.warp(block.timestamp + 2 days);
@@ -90,7 +91,7 @@ contract BavRulings7_8_41_43Test {
         ledger.executePricing();
         require(ledger.attestor() == address(0xC2), "attestor rotated");
         require(ledger.earnedPayee() == address(0xD2), "payee rotated");
-        require(ledger.pricePerMbYear() == 2 && ledger.graceSeconds() == 30 days,
+        require(ledger.pricePerMbYear() == 2 && ledger.graceSeconds() == 90 days,
             "pricing executed after delay");
     }
 }

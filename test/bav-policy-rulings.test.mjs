@@ -79,7 +79,8 @@ console.log(`bav-policy-rulings: ${passed} passed`);
 {
   const { livingPriceFloor, livingPriceOk, sequenceOrder,
     nextSequencePosition, storageQuoteUsdc, shouldNotifyWorkUpdate,
-    offlineCacheOk } =
+    offlineCacheOk, STORAGE_GRACE_DAYS, STORAGE_GRACE_SECONDS,
+    OWNER_MULTISIG_THRESHOLD, OWNER_MULTISIG_SIGNERS, storageStateAt } =
     await import("../app/bav-policy.mjs");
   assert.equal(livingPriceFloor(45), 450_000n, "45min floor $0.45");
   assert.equal(livingPriceFloor(57), 570_000n, "57min floor $0.57");
@@ -103,5 +104,13 @@ console.log(`bav-policy-rulings: ${passed} passed`);
   assert.ok(offlineCacheOk("https://x/a.boltenc", false), "18B encrypted cache");
   assert.ok(!offlineCacheOk("https://x/a.mp3", false), "18B plaintext refused");
   assert.ok(!offlineCacheOk("https://x/a.boltenc", true), "18B raw key refused");
+  assert.equal(STORAGE_GRACE_DAYS,90); assert.equal(STORAGE_GRACE_SECONDS,7776000);
+  assert.equal(OWNER_MULTISIG_THRESHOLD,2); assert.equal(OWNER_MULTISIG_SIGNERS,3);
+  assert.equal(storageStateAt(1000,1000),"Active");
+  assert.equal(storageStateAt(1000,1000+7776000),"Grace");
+  assert.equal(storageStateAt(1000,1001+7776000),"ExportOnly");
+  const cfg=JSON.parse(fs.readFileSync(new URL("../deploy/owner-config.json",import.meta.url),"utf8"));
+  assert.equal(cfg.ownerMultisig.threshold,2); assert.equal(cfg.ownerMultisig.signers.length,3);
+  assert.ok(cfg.ownerMultisig.signers.every(x=>x.startsWith("TBD")),"no invented signers");
   console.log("living-work policy ok");
 }

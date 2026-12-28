@@ -785,6 +785,6 @@ contract BoltedAudioValueRegistryV2 {
         S.pendingOwner = address(0); S.pendingOwnerEta = 0;
     }
     /// Renounce is deliberately impossible: governance must transfer to a
-    /// named successor (multisig recommended), never vanish.
+    /// named successor (2-of-3 multisig ruled 2026-12-27), never vanish.
     function renounceOwnership() external pure { revert NotOwner(); }
 }

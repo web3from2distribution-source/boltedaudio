@@ -123,9 +123,11 @@ contract BavRestTest {
         ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         require(!ledger.sweepAllowed(ch),"committed never sweep");
         vm.prank(artist); vm.expectRevert(); ledger.refundUnused(ch);
-        vm.warp(block.timestamp+400 days);
-        require(ledger.refreshState(ch)==BavStorageLedger.State.Grace,"grace");
-        vm.warp(block.timestamp+200 days);
+        uint256 paidUntil=block.timestamp+365 days;
+        require(ledger.graceSeconds()==90 days && ledger.STORAGE_GRACE_SECONDS()==7776000,"grace 90d locked");
+        vm.warp(paidUntil+90 days);
+        require(ledger.refreshState(ch)==BavStorageLedger.State.Grace,"grace last second");
+        vm.warp(paidUntil+90 days+1);
         require(ledger.refreshState(ch)==BavStorageLedger.State.ExportOnly,"export only, not deleted");
         require(!ledger.sweepAllowed(ch),"still never delete");
     }
