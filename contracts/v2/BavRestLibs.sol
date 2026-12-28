@@ -642,14 +642,15 @@ library BavCoreLib {
             t.price = newPrice; // prospective only; existing owners pay nothing
         }
     }
-    /// Ruling 7A quote: $0.05/GB-month (worker rate) x 12 months,
-    /// 1 GB = 1e9 bytes, rounded up, min 1 base unit. One year of
-    /// added storage, paid by the creator to treasury at update time.
-    /// The separate storage-ledger in/out + grace ruling stays open;
+    /// Ruling 7A quote, unified by Mr. Redd 2026-12-27:
+    /// $0.45/GB-year, 1 GB = 1e9 bytes, rounded up, min 1 base
+    /// unit. One year of added storage, paid by the creator to
+    /// treasury at update time — same rate as the storage ledger
+    /// (ruling 76). Ledger in/out + grace ruling stays open;
     /// this charge never touches buyers or existing owners.
     function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();
-        uint256 amt = (storageBytes * 600_000 + 1e9 - 1) / 1e9;
+        uint256 amt = (storageBytes * 450_000 + 1e9 - 1) / 1e9;
         return amt == 0 ? 1 : amt;
     }
     // Self-leg: treasury == creator moves 0 (49A); bytes still recorded.
@@ -1133,14 +1134,15 @@ library BavTradeLib {
             t.price = newPrice; // prospective only; existing owners pay nothing
         }
     }
-    /// Ruling 7A quote: $0.05/GB-month (worker rate) x 12 months,
-    /// 1 GB = 1e9 bytes, rounded up, min 1 base unit. One year of
-    /// added storage, paid by the creator to treasury at update time.
-    /// The separate storage-ledger in/out + grace ruling stays open;
+    /// Ruling 7A quote, unified by Mr. Redd 2026-12-27:
+    /// $0.45/GB-year, 1 GB = 1e9 bytes, rounded up, min 1 base
+    /// unit. One year of added storage, paid by the creator to
+    /// treasury at update time — same rate as the storage ledger
+    /// (ruling 76). Ledger in/out + grace ruling stays open;
     /// this charge never touches buyers or existing owners.
     function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();
-        uint256 amt = (storageBytes * 600_000 + 1e9 - 1) / 1e9;
+        uint256 amt = (storageBytes * 450_000 + 1e9 - 1) / 1e9;
         return amt == 0 ? 1 : amt;
     }
     // Self-leg: treasury == creator moves 0 (49A); bytes still recorded.

@@ -125,13 +125,14 @@ export function sequenceOrder(partCount, shuffle = false, random = Math.random) 
 /** Living-work rulings 5B/6B/7A (Mr. Redd, 2026-12-26): sample and
  * cover/tracklist may update, every change in public history (5B
  * supersedes ruling 54 sample-lock); creator pays added storage,
- * buyers/existing owners never do. Quote = 1 year at $0.05/GB-month,
+ * buyers/existing owners never do. Quote = 1 year at unified $0.45/GB-year
+ * (Mr. Redd 2026-12-27; same as storage ledger ruling 76),
  * 1 GB = 1e9 bytes, rounded up, min 1 base unit. */
 export function storageQuoteUsdc(storageBytes) {
   const bytes = BigInt(storageBytes);
   if (bytes <= 0n || bytes > 1_000_000_000_000n)
     throw new Error("storageBytes must be 1..1e12");
-  const amt = (bytes * 600_000n + 999_999_999n) / 1_000_000_000n;
+  const amt = (bytes * 450_000n + 999_999_999n) / 1_000_000_000n;
   return amt === 0n ? 1n : amt;
 }
 /** Ruling 17A notify: owners are notified when workVersion moves. */

@@ -47,7 +47,7 @@ owned playback never revoked (10A).
 - 54 SUPERSEDED by living-work 5B (2026-12-26): sample may update
   after registration; every change in sample history + on-chain
   SampleChanged. 6B cover/tracklist same. 7A creator pays added
-  storage (1yr at $0.05/GB-month on-chain quote); buyers/owners
+  storage (1yr at unified $0.45/GB-year on-chain quote); buyers/owners
   never pay for updates. Cover replacement stays uncharged
   (presentation fix, allowed while frozen, 9A). Declared
   storageBytes/duration must be attestor/worker-verified against
@@ -112,8 +112,8 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     over the local scaled-quote repair): pricePerMbYear = 450
     micro-USDC per decimal MB-year = $0.45/GB-year, $0.01/year
     minimum, prospective rate, prepayments non-refundable.
-    Divergence to rule: registry quoteStorage (living-work 7A
-    creator charge) remains $0.60/GB-year. Ledger deploy in/out +
+    Unified 2026-12-27: registry quoteStorage (living-work 7A
+    creator charge) is also $0.45/GB-year. Ledger deploy in/out +
     grace remain Mr. Redd's ruling (90 days prepared).
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only

@@ -157,7 +157,7 @@ contract BavLivingWorkTest {
         // 5B: sample update, same URI path, new hash binds new preview.
         vm.prank(artist);
         reg.setSample(track, "https://cdn.example/s.boltenc",
-            bytes32(uint256(77)), 1_000_000_000); // 1 GB -> $0.60/yr
+            bytes32(uint256(77)), 1_000_000_000); // 1 GB -> $0.45/yr unified
         require(reg.sampleHashOf(track) == bytes32(uint256(77)), "sample hash");
         require(reg.workVersion(track) == 2, "sample version");
         // 6B: tracklist update with history; cover already 9A.
@@ -166,14 +166,14 @@ contract BavLivingWorkTest {
         require(keccak256(bytes(reg.tracklistOf(track)))
             == keccak256(bytes("https://cdn.example/list.txt")), "tracklist");
         require(reg.workVersion(track) == 3, "tracklist version");
-        // 7A: creator paid 600_000 + 600; fan/owner paid nothing.
+        // 7A: creator paid 450_000 + 450; fan/owner paid nothing.
         require(usdc.balanceOf(fan) == fanBefore, "owner pays no storage");
-        require(artistBefore - usdc.balanceOf(artist) == 600_600, "creator pays");
-        require(usdc.balanceOf(treasury) - treasuryBefore == 600_600, "treasury got it");
+        require(artistBefore - usdc.balanceOf(artist) == 450_450, "creator pays");
+        require(usdc.balanceOf(treasury) - treasuryBefore == 450_450, "treasury got it");
         require(reg.storageBytesOf(track) == 1_001_000_000, "bytes recorded");
-        require(reg.storagePaidOf(track) == 600_600, "paid recorded");
+        require(reg.storagePaidOf(track) == 450_450, "paid recorded");
         require(reg.quoteStorage(1) == 1, "quote min 1");
-        require(reg.quoteStorage(1_000_000_000) == 600_000, "quote 1GB yr");
+        require(reg.quoteStorage(1_000_000_000) == 450_000, "quote 1GB yr");
         // Guards: non-creator, same sample, same tracklist, zero bytes.
         vm.prank(fan); vm.expectRevert();
         reg.setSample(track, "https://cdn.example/s2.boltenc", bytes32(uint256(78)), 1);
@@ -193,8 +193,8 @@ contract BavLivingWorkTest {
         vm.prank(artist);
         reg.addPart(track, bytes32(uint256(2)), MediaType.MP3,
             "https://cdn.example/b.boltenc", 10, 670_000, 500_000_000);
-        require(artistBefore - usdc.balanceOf(artist) == 300_000, "0.5GB yr $0.30");
-        require(reg.storagePaidOf(track) == 300_000, "recorded");
+        require(artistBefore - usdc.balanceOf(artist) == 225_000, "0.5GB yr $0.225");
+        require(reg.storagePaidOf(track) == 225_000, "recorded");
     }
 
     // 8A same WOTS / 9A recipient future / 10A entry permanent:

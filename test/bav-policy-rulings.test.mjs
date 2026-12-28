@@ -93,10 +93,10 @@ console.log(`bav-policy-rulings: ${passed} passed`);
   assert.equal(nextSequencePosition(2, 3, "off"), -1, "repeat off ends");
   assert.equal(nextSequencePosition(2, 3, "all"), 0, "repeat all wraps");
   assert.equal(nextSequencePosition(1, 3, "one"), 1, "repeat one stays");
-  // 7A storage quote: 1yr at $0.05/GB-month, ceil, min 1.
+  // 7A storage quote: 1yr at unified $0.45/GB-year, ceil, min 1.
   assert.equal(storageQuoteUsdc(1), 1n, "min 1 base unit");
-  assert.equal(storageQuoteUsdc(1_000_000_000), 600_000n, "1GB yr $0.60");
-  assert.equal(storageQuoteUsdc(500_000_000), 300_000n, "0.5GB yr $0.30");
+  assert.equal(storageQuoteUsdc(1_000_000_000), 450_000n, "1GB yr $0.45");
+  assert.equal(storageQuoteUsdc(500_000_000), 225_000n, "0.5GB yr $0.225");
   assert.throws(() => storageQuoteUsdc(0), "zero bytes refused");
   assert.ok(shouldNotifyWorkUpdate(2, 3), "17A version move notifies");
   assert.ok(!shouldNotifyWorkUpdate(3, 3), "17A same version silent");

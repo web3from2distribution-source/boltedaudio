@@ -1207,6 +1207,9 @@ export function r2AsKv(bucket){return{
  async put(key,value){await bucket.put(key,value);},
  async delete(key){await bucket.delete(key);}
 };}
+// BAVIB-side bookkeeping only (first GB free, monthly) — NOT the
+// registry living-work 7A charge, unified at $0.45/GB-year
+// 2026-12-27 (quoteStorage in BavRestLibs; app mirrors it).
 export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
 export const STORAGE_FREE_BYTES = 1_000_000_000; // first GB free
 export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;} // 100GB=$4.95

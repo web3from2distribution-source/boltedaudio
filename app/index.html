@@ -3557,7 +3557,7 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
     partMethod = mode === "add" ? "addPartAttested" : "replacePartAttested";
     partTail = [att.expiry, att.signature];
   }
-  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
+  const storageQuote = (BigInt(storageBytes) * 450000n + 999999999n) / 1000000000n || 1n;
   const receipt = await confirmAndSend({
     title: (mode === "add" ? "Add part — track " : "Replace part " + partNumber + " — track ") +
       track.trackId.toString(),
@@ -3635,7 +3635,7 @@ async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText, 
   }
   if (!Number.isSafeInteger(storageBytes) || storageBytes < 1 || storageBytes > 1e12)
     throw new Error("Added storage bytes must be a whole number 1..1e12 (the uploaded file size).");
-  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
+  const storageQuote = (BigInt(storageBytes) * 450000n + 999999999n) / 1000000000n || 1n;
   const receipt = await confirmAndSend({
     title: (kind === "sample" ? "Update sample — track " : "Update tracklist — track ") +
       track.trackId.toString(),

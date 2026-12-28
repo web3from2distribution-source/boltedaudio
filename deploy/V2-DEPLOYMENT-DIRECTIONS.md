@@ -26,8 +26,8 @@ reverts/fails. Deploy and link in this order:
    graceSeconds)` and `BavProfileIdentity()`. Ledger price is ruled
    by 76: 450 micro-USDC per decimal MB-year = $0.45/GB-year,
    $0.01/year minimum, prospective rate, prepayments non-refundable.
-   NOTE divergence to rule: registry quoteStorage (living-work 7A
-   creator charge) is $0.60/GB-year; the two rates do not match.
+   Unified 2026-12-27: registry quoteStorage (living-work 7A
+   creator charge) is also $0.45/GB-year — one storage rate.
    Grace is NOT yet ruled (prepared value 90 days = 7776000);
    ledger in/out is Mr. Redd's word. Worker storage bookkeeping
    (first GB free) is BAVIB-side accounting, never a gate (39B).
@@ -90,5 +90,5 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
 Sample (5B) and cover/tracklist (6B) update with permanent public
 history; 54 sample-lock superseded. Creator pays added storage (7A):
 addPart/replacePart/setSample/setTracklist take storageBytes and pull
-one year at $0.05/GB-month to treasury; owners never pay. Attestor/
+one year at unified $0.45/GB-year to treasury; owners never pay. Attestor/
 worker must verify declared bytes/duration against stored media.

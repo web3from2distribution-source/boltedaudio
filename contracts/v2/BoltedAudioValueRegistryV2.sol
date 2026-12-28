@@ -428,7 +428,7 @@ contract BoltedAudioValueRegistryV2 {
     function storagePaidOf(uint256 trackId) external view returns (uint256) {
         return S.trackStoragePaid[trackId];
     }
-    /// Ruling 7A quote: one year at $0.05/GB-month, rounded up.
+    /// Ruling 7A quote: one year at unified $0.45/GB-year, rounded up.
     function quoteStorage(uint256 storageBytes) external pure returns (uint256) {
         return BavCoreLib.quoteStorage(storageBytes);
     }
