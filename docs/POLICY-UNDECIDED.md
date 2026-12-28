@@ -11,7 +11,7 @@ owned playback never revoked (10A).
 - 41 DECIDED 41C: no commission campaigns; resale/P2P is the manual
   commission sale. App never wires the campaigns router.
 - 42 DECIDED 42A + 2026-12-27: 2-of-3 multisig owner (Safe/signers
-  TBD placeholders in deploy/owner-config.json) + timelocks (router/attestor/payee/
+  signers/attestor recorded in deploy/owner-config.json; Safe TBD) + timelocks (router/attestor/payee/
   pricing rotations delayed + public; treasury/USDC/fees immutable;
   pause/freeze emergency-only, never revoke owned playback).
 - 43 DECIDED 43A + crypto-only launch ruled 2026-12-27: crypto
@@ -119,7 +119,7 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     creator charge) is also $0.45/GB-year. Grace ruled 2026-12-27:
     90 days (7776000s), constructor/setPricing reject other values;
     Active->Grace->ExportOnly, never delete. Owner ruled 2-of-3
-    multisig; Safe/signer addresses TBD placeholders only.
+    multisig; signer/attestor addresses recorded; Safe address TBD.
     Ledger deploys with BAV (ruled 2026-12-27).
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only

@@ -122,6 +122,6 @@ console.log(`bav-policy-rulings: ${passed} passed`);
   assert.equal(storageStateAt(1000,1001+7776000),"ExportOnly");
   const cfg=JSON.parse(fs.readFileSync(new URL("../deploy/owner-config.json",import.meta.url),"utf8"));
   assert.equal(cfg.ownerMultisig.threshold,2); assert.equal(cfg.ownerMultisig.signers.length,3);
-  assert.ok(cfg.ownerMultisig.signers.every(x=>x.startsWith("TBD")),"no invented signers");
+  assert.deepEqual(cfg.ownerMultisig.signers,["0x118Fc9f45223FF1D2a0D4631E141938b2160BB27", "0x12c1cb2e979DDcE21330B48bB11db8e62F417150", "0xa5aEe6680F78250833A474e86597e22463c8E581"]); assert.equal(cfg.attestorAddress,"0x1215E8828EDFAcd908e862Ca15965C6966EB836E"); assert.equal(cfg.ownerMultisig.safeAddress,"TBD_BY_MR_REDD");
   console.log("living-work policy ok");
 }

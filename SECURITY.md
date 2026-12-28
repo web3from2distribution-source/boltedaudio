@@ -52,7 +52,7 @@ independent security audit**. Slither: 0 High; 3 Medium `unused-return`
   transfer or unpin to exit). `renounceOwnership` reverts — ownership
   can be transferred (two-step) but never renounced into a permanently
   paused/frozen platform. The owner key can pause and freeze, so it
-  is ruled a 2-of-3 multisig (2026-12-27; Safe/signers TBD in
+  is ruled a 2-of-3 multisig (2026-12-27; signers recorded, Safe TBD in
   deploy/owner-config.json), with the treasury a separate
   wallet (see deploy/DEPLOYMENT-DIRECTIONS.md).
 - Sending an NFT is the owner's decision alone; no permit is required for

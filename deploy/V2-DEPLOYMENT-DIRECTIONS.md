@@ -38,7 +38,7 @@ reverts/fails. Deploy and link in this order:
 
 ## Wiring after registry deploy (owner = 2-of-3 multisig, ruled 2026-12-27)
 Owner config: deploy/owner-config.json — threshold 2, signers 3,
-Safe/signers TBD placeholders (Mr. Redd chooses; none invented).
+Signers recorded: 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27, 0x12c1cb2e979DDcE21330B48bB11db8e62F417150, 0xa5aEe6680F78250833A474e86597e22463c8E581; attestor 0x1215E8828EDFAcd908e862Ca15965C6966EB836E; Safe address TBD until created.
 Deploy/wire with deployer, then proposeOwner(Safe) + Safe
 acceptOwnership (2-of-3) on registry, storage ledger, and profile
 identity; verify owner()==Safe on all three BEFORE app/Worker flip.
@@ -78,7 +78,7 @@ Single-key owner is never the final state.
 ## Hard blockers before deploy word
 - Push merged line to GitHub main (App write access) + CI green there.
 - Browser staging pass (upload/mint/play/gift) on the exact commit.
-- 2-of-3 multisig Safe address + 3 signer addresses (TBD).
+- 2-of-3 Safe address (TBD until created); signers 0x118Fc9f45223FF1D2a0D4631E141938b2160BB27, 0x12c1cb2e979DDcE21330B48bB11db8e62F417150, 0xa5aEe6680F78250833A474e86597e22463c8E581; attestor 0x1215E8828EDFAcd908e862Ca15965C6966EB836E.
 - Fiat is NOT a launch blocker: crypto-only launch ruled
   2026-12-27. Fiat windows (Stripe/PayPal/Plaid) stay unwired/dormant
   (escrow policy + fail-closed stub only, terms disclose 43A/65A);
