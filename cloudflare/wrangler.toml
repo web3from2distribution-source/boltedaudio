@@ -53,11 +53,20 @@ RATE_SPONSOR_PER_HOUR = "20"
 # Gas sponsorship (ruling 11A) stays OFF unless both are set:
 # SPONSOR_GAS_ENABLED = "1"
 # SPONSOR_MAX_GAS_WEI = "1000000000000000"
-# PUBLIC_BASE_URL = "https://bav-key-server.<account>.workers.dev"  # SET THIS at deploy: issued cover/media URIs bind to it (host-poisoning guard); unset falls back to request origin
+# Issued cover/media/tracklist URIs bind to this origin
+# (host-poisoning guard). This is the live Worker origin; change
+# only with a custom domain, in the same deploy as the app flip.
+PUBLIC_BASE_URL = "https://bav-key-server.web3from2distribution.workers.dev"
 # PINATA_GATEWAY = "https://gateway.pinata.cloud"                 # only for legacy ipfs:// URIs
 
 # Secrets (never in this file): wrangler secret put SERVER_KEY_JSON
 #                               wrangler secret put SESSION_SECRET
+# Ruling 12A attestor (V2 flip): generate a FRESH wallet offline,
+# wrangler secret put ATTESTOR_PRIVATE_KEY, then setBindingAttestor
+# to its address on-chain. Until the secret exists /attest fails
+# closed. ATTESTOR_ALLOW_UNPROBED stays unset (exact duration
+# probe required) unless the operator accepts declared durations.
+# ATTESTOR_ALLOW_UNPROBED = "1"  # NOT recommended; see worker.mjs
 
 # Commit-time decrypt-verify hashes the plaintext of up to a 2 GB
 # master in one request; the default 30 s CPU budget is too tight.

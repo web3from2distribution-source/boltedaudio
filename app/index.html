@@ -653,6 +653,7 @@ const REGISTRY_ABI_V2 = [
   "function registerProfile()",
   "function profiles(address) view returns (bool)",
   "function createTrack(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, uint256 durationMinutes) returns (uint256 id)",
+  "function createTrackAttested(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, uint256 durationMinutes, uint256 expiry, bytes sig) returns (uint256 id)",
   "function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes) returns (uint256 partIndex)",
   "function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)",
   "function setSample(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes)",
@@ -666,6 +667,9 @@ const REGISTRY_ABI_V2 = [
   "function getPart(uint256 trackId, uint256 partIndex) view returns (bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 version, bool explicit)",
   "function addPartAttested(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig) returns (uint256 partIndex)",
   "function replacePartAttested(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig)",
+  "function setSampleAttested(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes, uint256 expiry, bytes sig)",
+  "function setTracklistAttested(uint256 trackId, string tracklistURI, uint256 storageBytes, uint256 expiry, bytes sig)",
+  "function bindingAttestor() view returns (address)",
   "function setPartExplicit(uint256 trackId, uint256 partIndex)",
   "function partExplicitOf(uint256 trackId, uint256 partIndex) view returns (bool)",
   "function partsPage(uint256 trackId, uint256 cursor, uint256 limit) view returns (bytes32[] hashes, uint8[] mediaTypes, string[] mediaURIs, uint256[] durations, uint256 nextCursor)",
@@ -1602,6 +1606,7 @@ async function getTrack(trackId) {
       description: "Track " + BigInt(trackId).toString(),
       imageURI: t.coverURI, sampleURI: t.sampleURI,
       mediaURI: t.mediaURI, price: t.price, exists: t.exists,
+      contentHash: t.contentHash,
       frozen: t.frozen, delisted: t.delisted, explicit,
       partCount, totalMinutes, workVersion
     };
@@ -1612,7 +1617,8 @@ async function getTrack(trackId) {
     track = {
       trackId: BigInt(trackId), artist: t.artist, mediaType: Number(t.mediaType),
       description: t.description, imageURI: t.imageURI, sampleURI: t.sampleURI,
-      mediaURI: t.mediaURI, price: t.price, exists: t.exists, frozen,
+      mediaURI: t.mediaURI, price: t.price, exists: t.exists,
+      contentHash: t.contentHash, frozen,
       delisted: false, explicit: false
     };
   }
@@ -3001,6 +3007,19 @@ async function createTrackInner() {
     throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent — anyone can fetch it forever. " +
       "Encrypt the master in this app via the key-server upload, enter a .boltenc URI, or tick the test-only box if this is only a test.");
   if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
+  // Ruling 12A: attested genesis when the on-chain attestor is set;
+  // the server signs only the stored-media-verified duration.
+  let genesisMethod = "createTrack", genesisArgs = null;
+  if (REGISTRY_V2 && await attestorRequired()) {
+    const att = await requestAttestation("createTrack", {
+      price: price.toString(), contentHash,
+      mediaType: Number($("mediaType").value) + 1,
+      mediaURI, sampleURI, coverURI: imageURI, durationMinutes });
+    genesisMethod = "createTrackAttested";
+    genesisArgs = [price, contentHash,
+      Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI,
+      att.durationMinutes ?? durationMinutes, att.expiry, att.signature];
+  }
   const receipt = await confirmAndSend({
     title: "Create track — free (+ gas)",
     rows: [["Track registration fee", "$0.00 USDC"],
@@ -3010,11 +3029,11 @@ async function createTrackInner() {
               ? "encrypted by you in this app (.boltenc) — server holds only ciphertext + wrapped key, streams only to aligned owners (no raw key to the browser)"
               : "encrypted (.boltenc) URI entered manually — playable only if this key server holds its wrapped key from your upload")
                                            : "PLAIN URI (test only) — public and permanent on-chain"]],
-    usdcTotal: 0n, method: "createTrack",
-    args: REGISTRY_V2
+    usdcTotal: 0n, method: genesisMethod,
+    args: genesisArgs ?? (REGISTRY_V2
       ? [price, contentHash, Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI, durationMinutes]
       : [Number($("mediaType").value), contentHash, description,
-         imageURI, sampleURI, mediaURI, price]
+         imageURI, sampleURI, mediaURI, price])
   });
   if (receipt) {
     trackCache.clear(); await loadMarketplace(); await loadStorefront(account);
@@ -3232,6 +3251,41 @@ async function signTypedRequest(action, id, body) {
   return { ...body, typed, signature };
 }
 /* ---- end EIP-712 typed server requests ---- */
+/* Ruling 12A attestation: once the registry's bindingAttestor is
+   set, plain create/add/replace/sample/tracklist paths revert
+   on-chain. The app asks the key server to sign only what it
+   verified from stored media (duration probe + manifest bytes);
+   the returned storageBytes/durationMinutes are what the
+   transaction must carry. No attestor on-chain = plain paths. */
+let bindingAttestorCache = null;
+async function attestorRequired() {
+  if (!REGISTRY_V2 || !registry) return false;
+  if (bindingAttestorCache === null) {
+    try {
+      const a = await registry.bindingAttestor();
+      bindingAttestorCache =
+        a && a !== ethers.ZeroAddress ? a : "";
+    } catch (_) { bindingAttestorCache = ""; }
+  }
+  return !!bindingAttestorCache;
+}
+async function requestAttestation(kind, body) {
+  if (!KEY_SERVER_URL)
+    throw new Error("Attestation required but no key server is configured (KEY_SERVER_URL is empty).");
+  const signedBody = await signTypedRequest("attest", kind,
+    { wallet: account, kind, ...body });
+  const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/attest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(signedBody)
+  });
+  if (!r.ok)
+    throw new Error("key server refused attestation: " + (await r.text()));
+  const out = await r.json();
+  if (!out.signature || !out.expiry)
+    throw new Error("key server returned no attestation signature — nothing sent.");
+  return out; // { expiry, signature, storageBytes?, durationMinutes? }
+}
 /* Sample playback. An encrypted (.boltenc) sample goes through the key
    server's /sample (wallet signature + on-chain sample entitlement checked
    server-side) and streams watermarked exactly like a master. A plain
@@ -3484,11 +3538,26 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
   if (newPrice < floor)
     throw new Error("Exact blocker: new-buyer price must be at least " + usdcFmt(floor) +
       " for " + total + " current minutes. Existing owners pay nothing either way.");
-  const storageBytes = file.size;
-  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
+  let storageBytes = file.size;
   const uploaded = await uploadMasterToKeyServer(file, null, null);
   const mediaType = /\.mp4$/i.test(file.name) || file.type === "video/mp4" ? 2
     : /\.wav$/i.test(file.name) || file.type.includes("wav") ? 3 : 1;
+  // Ruling 12A: attested part when the on-chain attestor is set;
+  // storageBytes becomes the server-verified stored container size.
+  let partMethod = mode === "add" ? "addPart" : "replacePart";
+  let partTail = [];
+  if (await attestorRequired()) {
+    const att = await requestAttestation(
+      mode === "add" ? "addPart" : "replacePart", {
+        trackId: Number(track.trackId),
+        ...(mode === "replace" ? { partIndex } : {}),
+        contentHash: uploaded.contentHash, mediaType,
+        mediaURI: uploaded.mediaURI, durationMinutes });
+    storageBytes = att.storageBytes;
+    partMethod = mode === "add" ? "addPartAttested" : "replacePartAttested";
+    partTail = [att.expiry, att.signature];
+  }
+  const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
   const receipt = await confirmAndSend({
     title: (mode === "add" ? "Add part — track " : "Replace part " + partNumber + " — track ") +
       track.trackId.toString(),
@@ -3502,10 +3571,11 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
              ? "replaced part hash stays in permanent history; no silent deletion"
              : "appended in creator order"]],
     usdcTotal: storageQuote,
-    method: mode === "add" ? "addPart" : "replacePart",
-    args: mode === "add"
+    method: partMethod,
+    args: (mode === "add"
       ? [track.trackId, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
       : [track.trackId, partIndex, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
+      ).concat(partTail)
   });
   if (receipt) {
     trackCache.clear();
@@ -3518,18 +3588,53 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
 /* Living-work 5B/6B/7A: creator updates sample/tracklist; every
    change lands in permanent public history and the creator pays
    one year of added storage. Owners/sample buyers keep access. */
-async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText) {
+async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText, tracklistText) {
   requireReady();
   if (!REGISTRY_V2)
     throw new Error("Sample/tracklist updates open at the V2 registry flip.");
   if (!account || track.artist.toLowerCase() !== account.toLowerCase())
     throw new Error("Only this work's creator can update sample/tracklist.");
-  const storageBytes = Number(bytesText);
-  if (!Number.isSafeInteger(storageBytes) || storageBytes < 1 || storageBytes > 1e12)
-    throw new Error("Added storage bytes must be a whole number 1..1e12 (the uploaded file size).");
-  if (!uri) throw new Error("Enter the new " + kind + " URI first.");
   if (kind === "sample" && !/^0x[0-9a-fA-F]{64}$/.test(sampleHash || ""))
     throw new Error("Sample hash must be the 0x…64-hex hash from the sample upload.");
+  const needAttest = await attestorRequired();
+  let storageBytes = Number(bytesText);
+  let method = kind === "sample" ? "setSample" : "setTracklist";
+  let tail = [];
+  // Ruling 6B: tracklist text uploads to the key server store so
+  // its bytes are verifiable; a pasted external URI only works on
+  // the plain path (no on-chain attestor yet).
+  if (kind === "tracklist" && tracklistText && tracklistText.trim()) {
+    if (!KEY_SERVER_URL)
+      throw new Error("No key server configured for the tracklist store.");
+    const signedBody = await signTypedRequest("tracklist", track.trackId,
+      { wallet: account, trackId: Number(track.trackId),
+        text: tracklistText });
+    const r = await fetch(KEY_SERVER_URL.replace(/\/$/, "") + "/tracklist", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(signedBody)
+    });
+    if (!r.ok) throw new Error("key server refused tracklist: " + (await r.text()));
+    const stored = await r.json();
+    uri = stored.tracklistURI; storageBytes = stored.storageBytes;
+  }
+  if (!uri) throw new Error("Enter the new " + kind + " URI first" +
+    (kind === "tracklist" ? ", or paste the tracklist text." : "."));
+  if (needAttest) {
+    // Ruling 12A: server verifies stored sample/tracklist bytes;
+    // the declared byte count is never trusted.
+    const att = kind === "sample"
+      ? await requestAttestation("setSample", {
+          trackId: Number(track.trackId),
+          contentHash: track.contentHash, sampleHash, sampleURI: uri })
+      : await requestAttestation("setTracklist", {
+          trackId: Number(track.trackId), tracklistURI: uri });
+    storageBytes = att.storageBytes;
+    method = kind === "sample" ? "setSampleAttested" : "setTracklistAttested";
+    tail = [att.expiry, att.signature];
+  }
+  if (!Number.isSafeInteger(storageBytes) || storageBytes < 1 || storageBytes > 1e12)
+    throw new Error("Added storage bytes must be a whole number 1..1e12 (the uploaded file size).");
   const storageQuote = (BigInt(storageBytes) * 600000n + 999999999n) / 1000000000n || 1n;
   const receipt = await confirmAndSend({
     title: (kind === "sample" ? "Update sample — track " : "Update tracklist — track ") +
@@ -3539,10 +3644,10 @@ async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText) 
            ["Added storage (you pay, 1 year)", usdcFmt(storageQuote) +
              " for " + storageBytes + " bytes — owners pay nothing"]],
     usdcTotal: storageQuote,
-    method: kind === "sample" ? "setSample" : "setTracklist",
-    args: kind === "sample"
+    method,
+    args: (kind === "sample"
       ? [track.trackId, uri, sampleHash, storageBytes]
-      : [track.trackId, uri, storageBytes]
+      : [track.trackId, uri, storageBytes]).concat(tail)
   });
   if (receipt) {
     trackCache.clear();
@@ -3607,8 +3712,9 @@ async function libraryCard(tokenId) {
       <div class="row"><input class="grow" data-field="sampleHash" placeholder="0x… sample hash">
       <input class="grow" data-field="sampleBytes" type="number" min="1" step="1" placeholder="bytes"></div>
       <div class="row"><button class="ghost small grow" data-act="updateSample">Update sample</button></div>
-      <label>Update tracklist (history recorded)</label>
-      <div class="row"><input class="grow" data-field="tracklistURI" placeholder="https://… or ipfs://… tracklist">
+      <label>Update tracklist (history recorded — paste the tracklist text; it stores on the key server so its bytes verify)</label>
+      <div class="row"><textarea class="grow" data-field="tracklistText" rows="4" placeholder="1. …\n2. …"></textarea></div>
+      <div class="row"><input class="grow" data-field="tracklistURI" placeholder="or https://… tracklist URI (plain path only)">
       <input class="grow" data-field="tracklistBytes" type="number" min="1" step="1" placeholder="bytes"></div>
       <div class="row"><button class="ghost small grow" data-act="updateTracklist">Update tracklist</button></div>`;
     el.appendChild(wrap);
@@ -3629,7 +3735,8 @@ async function libraryCard(tokenId) {
     wrap.querySelector('[data-act="updateTracklist"]').onclick = () =>
       updateSampleOrTracklist(track, "tracklist",
         wrap.querySelector('[data-field="tracklistURI"]').value.trim(), null,
-        wrap.querySelector('[data-field="tracklistBytes"]').value).catch(reportErr);
+        wrap.querySelector('[data-field="tracklistBytes"]').value,
+        wrap.querySelector('[data-field="tracklistText"]').value).catch(reportErr);
     wrap.querySelector('[data-act="replaceCover"]').onclick = () => {
       const f = wrap.querySelector('[data-field="coverFile"]').files[0];
       if (!f) { setStatus("Pick a cover image file first, then Replace cover."); return; }

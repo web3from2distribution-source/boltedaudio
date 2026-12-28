@@ -1,7 +1,8 @@
 // Rulings 7-8 reserve, 41C campaigns off, 43A fiat escrow.
 import assert from "node:assert";
 import fs from "node:fs";
-import { reserveState, reserveClearsLastTx, escrowRelease,
+import { reserveState, reserveClearsLastTx, escrowRelease, escrowState,
+  FIAT_DISPUTE_WINDOWS, FIAT_WINDOWS_WIRED,
   CAMPAIGNS_ENABLED, RESERVE_USDC_MIN, RESERVE_POL_MIN }
   from "../app/bav-policy.mjs";
 
@@ -59,6 +60,18 @@ passed++; console.log("ok - 43A fiat escrow holds, releases, chargeback refunds"
 ok("43A unknown rail never releases",
   escrowRelease({ rail: "wire", paidAt: 0, now: 10 ** 9,
     disputeWindowSeconds: 0, chargeback: false }).release === false);
+
+ok("43A escrowState held/released/refunded, released terminal",
+  escrowState({ rail: "stripe", paidAt: 0, now: 10 }).state === "held" &&
+  escrowState({ rail: "stripe", paidAt: 0,
+    now: FIAT_DISPUTE_WINDOWS.stripe }).state === "released" &&
+  escrowState({ rail: "paypal", paidAt: 0, now: 10,
+    chargebackAt: 5 }).state === "refunded" &&
+  escrowState({ rail: "paypal", paidAt: 0,
+    now: FIAT_DISPUTE_WINDOWS.paypal + 10,
+    chargebackAt: FIAT_DISPUTE_WINDOWS.paypal + 5 }).state === "released" &&
+  escrowState({ rail: "crypto", paidAt: 0, now: 0 }).state === "released" &&
+  FIAT_WINDOWS_WIRED === false);
 
 console.log(`bav-policy-rulings: ${passed} passed`);
 

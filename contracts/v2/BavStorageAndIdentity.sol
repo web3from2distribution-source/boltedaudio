@@ -97,8 +97,9 @@ contract BavStorageLedger is IStorageAttestor {
         emit GovernanceProposed("attestor", a, attestorEta);
     }
     function executeAttestorRotation() external onlyOwner {
-        if (pendingAttestor == address(0) && attestorEta == 0) revert Timelock();
-        if (block.timestamp < attestorEta) revert Timelock();
+        if (pendingAttestor == address(0) || attestorEta == 0) revert Timelock();
+        if (block.timestamp < attestorEta
+            || block.timestamp > attestorEta + 7 days) revert Timelock();
         attestor = pendingAttestor; pendingAttestor = address(0); attestorEta = 0;
     }
     function setEarnedPayee(address a) external onlyOwner {
@@ -111,7 +112,8 @@ contract BavStorageLedger is IStorageAttestor {
         emit GovernanceProposed("earnedPayee", a, earnedPayeeEta);
     }
     function executeEarnedPayeeRotation() external onlyOwner {
-        if (pendingEarnedPayee == address(0) || block.timestamp < earnedPayeeEta)
+        if (pendingEarnedPayee == address(0) || block.timestamp < earnedPayeeEta
+            || block.timestamp > earnedPayeeEta + 7 days)
             revert Timelock();
         earnedPayee = pendingEarnedPayee; pendingEarnedPayee = address(0);
         earnedPayeeEta = 0; emit EarnedPayeeSet(earnedPayee);
@@ -154,7 +156,8 @@ contract BavStorageLedger is IStorageAttestor {
         emit GovernanceProposed("pricing", msg.sender, pricingEta);
     }
     function executePricing() external onlyOwner {
-        if (pricingEta == 0 || block.timestamp < pricingEta) revert Timelock();
+        if (pricingEta == 0 || block.timestamp < pricingEta
+            || block.timestamp > pricingEta + 7 days) revert Timelock();
         pricePerMbYear = pendingPricePerMbYear;
         graceSeconds = pendingGraceSeconds; pricingEta = 0;
     }

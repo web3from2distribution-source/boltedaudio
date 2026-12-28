@@ -886,8 +886,17 @@ library BavCoreLib {
         string calldata sampleURI, string calldata coverURI,
         uint256 durationMinutes, uint256 expiry, bytes calldata sig)
         public returns (uint256 id) {
-        verifyAttestation(S, attestor, price, contentHash, mediaType, mediaURI,
-            sampleURI, coverURI, durationMinutes, expiry, sig);
+        // Digest binds the V1 id itself: a plain genesis attestation
+        // must not be replayable to claim someone else's V1 work and
+        // block the real creator (16A exactly-once griefing).
+        if (attestor == address(0) || block.timestamp > expiry) revert BadAttestation();
+        bytes32 bh = ValidationLib.bindingHash(msg.sender, contentHash, mediaURI, mediaType);
+        bytes32 digest = keccak256(abi.encode("BAV-V1-GENESIS-v1", v1TrackId, bh,
+            price, durationMinutes, keccak256(bytes(sampleURI)),
+            keccak256(bytes(coverURI)), block.chainid, address(this), expiry));
+        if (S.attestationUsed[digest]) revert BadAttestation();
+        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+        S.attestationUsed[digest] = true;
         id = claimV1Genesis(S, nextTrackId, true, minWorkPrice, maxPerDay,
             v1TrackId, price, contentHash, mediaType, mediaURI, sampleURI,
             coverURI, durationMinutes, true);
@@ -971,8 +980,12 @@ library BavCoreLib {
         S.bindingAttestorEta = block.timestamp + routerDelay;
         emit BindingAttestorProposed(a, S.bindingAttestorEta);
     }
-    function executeBindingAttestorRotation(BavState storage S) public {
-        if (S.bindingAttestorEta == 0 || block.timestamp < S.bindingAttestorEta)
+    function executeBindingAttestorRotation(BavState storage S, uint256 govWindow) public {
+        // Proposal expires govWindow after eta (like router rotation):
+        // a stale proposal must not be executable years later.
+        if (S.pendingBindingAttestor == address(0) || S.bindingAttestorEta == 0
+            || block.timestamp < S.bindingAttestorEta
+            || block.timestamp > S.bindingAttestorEta + govWindow)
             revert Timelock();
         S.bindingAttestor = S.pendingBindingAttestor;
         S.pendingBindingAttestor = address(0); S.bindingAttestorEta = 0;
@@ -1142,8 +1155,74 @@ library BavTradeLib {
             S.trackStorageBytes[trackId], S.trackStoragePaid[trackId]);
         _breakdown(msg.sender, "STORAGE", 0, 0, 0, moved);
     }
+    /// Ruling 12A extended to 5B/6B updates: sample/tracklist changes
+    /// carry declared storageBytes (7A charge), so once an attestor is
+    /// set they need the same verified-bytes attestation as parts —
+    /// otherwise a creator declares 1 byte and pays ~nothing for a
+    /// gigabyte sample. Digest binds creator/action/track/hash/URI/
+    /// storageBytes/chain/registry/expiry; single-use.
+    function verifyUpdateAttestation(BavState storage S, address attestor,
+        bytes32 action, uint256 trackId, bytes32 contentHash,
+        string calldata uri, uint256 storageBytes, uint256 expiry,
+        bytes calldata sig) public {
+        if (attestor == address(0) || block.timestamp > expiry) revert BadAttestation();
+        bytes32 digest = keccak256(abi.encode("BAV-UPDATE-ATTEST-v1", action,
+            msg.sender, trackId, contentHash, keccak256(bytes(uri)),
+            storageBytes, block.chainid, address(this), expiry));
+        if (S.attestationUsed[digest]) revert BadAttestation();
+        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+        S.attestationUsed[digest] = true;
+    }
+    function setSampleAttested(BavState storage S, IBavUsdc usdc, address treasury,
+        uint256 trackId, string calldata sampleURI, bytes32 sampleHash,
+        uint256 storageBytes, uint256 expiry, bytes calldata sig) public {
+        verifyUpdateAttestation(S, S.bindingAttestor, "SAMPLE", trackId,
+            sampleHash, sampleURI, storageBytes, expiry, sig);
+        BavCoreLib.setSample(S, usdc, treasury, trackId, sampleURI, sampleHash, storageBytes);
+    }
+    function setTracklistAttested(BavState storage S, IBavUsdc usdc, address treasury,
+        uint256 trackId, string calldata tracklistURI, uint256 storageBytes,
+        uint256 expiry, bytes calldata sig) public {
+        verifyUpdateAttestation(S, S.bindingAttestor, "TRACKLIST", trackId,
+            keccak256(bytes(tracklistURI)), tracklistURI, storageBytes, expiry, sig);
+        BavCoreLib.setTracklist(S, usdc, treasury, trackId, tracklistURI, storageBytes);
+    }
     /// Ruling 1A/3A/4C: append in creator order; existing owners gain
     /// the addition (same token/WOTS); newPrice prospective, floor-checked.
+    function createTrackAttested(BavState storage S, uint256 nextTrackId,
+        address attestor, uint256 minWorkPrice, uint256 maxPerDay,
+        uint256 price, bytes32 contentHash, MediaType mediaType,
+        string calldata mediaURI, string calldata sampleURI,
+        string calldata coverURI, uint256 durationMinutes, uint256 expiry,
+        bytes calldata sig) public returns (uint256 id) {
+        BavCoreLib.verifyAttestation(S, attestor, price, contentHash, mediaType,
+            mediaURI, sampleURI, coverURI, durationMinutes, expiry, sig);
+        id = BavCoreLib.createTrack(S, nextTrackId, true, minWorkPrice, maxPerDay,
+            price, contentHash, mediaType, mediaURI, sampleURI, coverURI,
+            durationMinutes, true);
+    }
+    function addPartAttested(BavState storage S, IBavUsdc usdc, address treasury,
+        uint256 minWorkPrice, uint256 trackId, bytes32 contentHash,
+        MediaType mediaType, string calldata mediaURI, uint256 durationMinutes,
+        uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes calldata sig)
+        public returns (uint256) {
+        BavCoreLib.verifyPartAttestation(S, S.bindingAttestor, trackId,
+            type(uint256).max, contentHash, mediaType, mediaURI,
+            durationMinutes, storageBytes, expiry, sig);
+        return addPart(S, usdc, treasury, minWorkPrice, trackId, contentHash,
+            mediaType, mediaURI, durationMinutes, newPrice, storageBytes);
+    }
+    function replacePartAttested(BavState storage S, IBavUsdc usdc, address treasury,
+        uint256 minWorkPrice, uint256 trackId, uint256 partIndex,
+        bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+        uint256 durationMinutes, uint256 newPrice, uint256 storageBytes,
+        uint256 expiry, bytes calldata sig) public {
+        BavCoreLib.verifyPartAttestation(S, S.bindingAttestor, trackId,
+            partIndex, contentHash, mediaType, mediaURI, durationMinutes,
+            storageBytes, expiry, sig);
+        replacePart(S, usdc, treasury, minWorkPrice, trackId, partIndex,
+            contentHash, mediaType, mediaURI, durationMinutes, newPrice, storageBytes);
+    }
     function addPart(BavState storage S, IBavUsdc usdc, address treasury,
         uint256 minWorkPrice, uint256 trackId,
         bytes32 contentHash, MediaType mediaType, string calldata mediaURI,

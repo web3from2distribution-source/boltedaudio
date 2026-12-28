@@ -22,19 +22,29 @@ reverts/fails. Deploy and link in this order:
    - FeeSchedule `(10000,10000,10000,10000,10000)` — constructor rejects
      any other values
    - minPinPrice `450000` ($0.45) — constructor rejects any other floor
-6. Optional, separate word only: `BavStorageLedger(usdc, pricePerByteYear,
-   graceSeconds)` and `BavProfileIdentity()`. Storage price/grace are
-   NOT yet ruled for the ledger (worker policy is first GB free, then
-   $0.05/GB/month bookkeeping; the ledger alone does not encode that).
-   Do not deploy the ledger with placeholder price/grace.
+6. Optional, separate word only: `BavStorageLedger(usdc, 450,
+   graceSeconds)` and `BavProfileIdentity()`. Ledger price is ruled
+   by 76: 450 micro-USDC per decimal MB-year = $0.45/GB-year,
+   $0.01/year minimum, prospective rate, prepayments non-refundable.
+   NOTE divergence to rule: registry quoteStorage (living-work 7A
+   creator charge) is $0.60/GB-year; the two rates do not match.
+   Grace is NOT yet ruled (prepared value 90 days = 7776000);
+   ledger in/out is Mr. Redd's word. Worker storage bookkeeping
+   (first GB free) is BAVIB-side accounting, never a gate (39B).
 7. DO NOT deploy/wire campaigns: ruling 41C — no commission campaigns,
    resale/P2P is the manual commission sale. Never call
    `setCommissionRouter` at launch. `BoltedCommissionCampaignsV2` stays
    undeployed/unwired.
 
 ## Wiring after registry deploy (owner = deployer; multisig recommended)
-1. `setBindingAttestor(attestorWallet)` — initial set instant; later
-   rotation timelocked 2 days (42A). Zero address reverts.
+1. Generate a fresh attestor wallet offline; `wrangler secret put
+   ATTESTOR_PRIVATE_KEY` on the Worker; `setBindingAttestor(
+   attestorWallet)` — initial set instant; later rotation
+   timelocked 2 days (42A). Zero address reverts. From this moment
+   plain create/add/replace/sample/tracklist revert on-chain and
+   the app uses Worker /attest (stored-media-verified duration/
+   bytes; exact probe required). Verify /attest answers before
+   registering the workpiece.
 2. Register workpiece (57 min, $0.57), mint masterkey deck.
 3. `setEntryGate(workpieceTrackId)` — set-once. Entry = at least one
    anchored BAV NFT of ANY work; the named track only identifies the
@@ -65,7 +75,8 @@ reverts/fails. Deploy and link in this order:
 - Browser staging pass (upload/mint/play/gift) on the exact commit.
 - Storage ledger in/out + price/grace ruling if in.
 - Fiat windows (Stripe/PayPal/Plaid) not wired — crypto-only at launch
-  unless separately built; terms already disclose escrow rule (43A/65A).
+  unless separately built; escrow policy + fail-closed stub built,
+  terms disclose escrow rule (43A/65A). Provider account external.
 
 
 ## Living work (rulings 1-7, 2026-12-26)

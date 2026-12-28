@@ -48,6 +48,35 @@ export function reserveClearsLastTx(usdcBalance, polBalance) {
  * rule any window must implement before it may settle a sale.
  */
 export const FIAT_RAILS = ["stripe", "paypal", "plaid", "card"];
+/** Operator-set dispute windows (seconds) a fiat window must
+ *  escrow for before release. Defaults are conservative planning
+ *  values, NOT provider terms: the operator must confirm each
+ *  provider's actual dispute window at integration and may only
+ *  lengthen, never shorten below the provider window. No fiat
+ *  window is wired (no provider account); checkout fails closed. */
+export const FIAT_DISPUTE_WINDOWS = {
+  stripe: 120 * 86400, paypal: 180 * 86400,
+  plaid: 60 * 86400, card: 120 * 86400
+};
+export const FIAT_WINDOWS_WIRED = false;
+/** Escrow state for one fiat sale: held -> released (window closed,
+ *  no chargeback) or held -> refunded (chargeback inside window,
+ *  from escrow only). Released is terminal: a later chargeback is
+ *  the provider/platform's loss, never clawed from the artist. */
+export function escrowState({ rail, paidAt, now, chargebackAt = null,
+  disputeWindowSeconds }) {
+  if (rail === "crypto")
+    return { state: "released", reason: "crypto-final" };
+  if (!FIAT_RAILS.includes(rail))
+    return { state: "held", reason: "unknown-rail" };
+  const window = disputeWindowSeconds ?? FIAT_DISPUTE_WINDOWS[rail];
+  if (chargebackAt !== null && chargebackAt < paidAt + window)
+    return { state: "refunded", reason: "chargeback-in-escrow" };
+  if (now < paidAt + window)
+    return { state: "held", reason: "dispute-window-open",
+      releaseAt: paidAt + window };
+  return { state: "released", reason: "dispute-window-closed" };
+}
 export function escrowRelease({ rail, paidAt, now, disputeWindowSeconds,
   chargeback }) {
   if (rail === "crypto")

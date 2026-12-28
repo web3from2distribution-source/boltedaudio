@@ -83,3 +83,44 @@ claimed in trackByContent; there is no delete. Shuffle/repeat are
 playback-only. Prospective price floor: $0.45 and a penny per current
 minute (createTrack now takes durationMinutes; attestation digests bind
 it). Deploy/app/worker/node ABIs must flip together with this ABI.
+
+## Audit loop 2026-12-27 (deploy-readiness)
+- 12A extended: setSample/setTracklist plain paths revert once an
+  attestor is set; setSampleAttested/setTracklistAttested bind
+  creator/action/track/hash/URI/storageBytes (BAV-UPDATE-ATTEST-v1,
+  single-use). Declared storageBytes can no longer be under-declared
+  to dodge the 7A charge once attestation is live.
+- 16A: V1 genesis attestation digest binds the V1 id
+  (BAV-V1-GENESIS-v1); a genesis attestation cannot claim another
+  creator's V1 work.
+- Governance proposals expire 7 days after eta (binding attestor,
+  storage-ledger attestor/earnedPayee/pricing); storage-ledger
+  executeAttestorRotation zero-pending bug fixed.
+- Repair pass 2026-12-27 (code-fixable blockers):
+  - Attestor signing flow BUILT: Worker POST /attest signs only
+    stored-media-verified facts (record artist, manifest commit,
+    storageBytes = manifest container bytes, durationMinutes =
+    ceil(probed seconds/60) from commit-time probe: WAV/MP4-mvhd/
+    MP3-Xing exact; inexact/absent probe fails closed unless
+    operator sets ATTESTOR_ALLOW_UNPROBED=1). App routes genesis/
+    add/replace/sample/tracklist through attested paths whenever
+    on-chain bindingAttestor is set. Tracklist text stores on the
+    Worker (POST /tracklist, content-addressed) so bytes verify.
+    Still external: attestor wallet generation + ATTESTOR_PRIVATE_KEY
+    secret + setBindingAttestor at deploy.
+  - Storage ledger pricing is ruling 76 (on main dfaee28, kept
+    over the local scaled-quote repair): pricePerMbYear = 450
+    micro-USDC per decimal MB-year = $0.45/GB-year, $0.01/year
+    minimum, prospective rate, prepayments non-refundable.
+    Divergence to rule: registry quoteStorage (living-work 7A
+    creator charge) remains $0.60/GB-year. Ledger deploy in/out +
+    grace remain Mr. Redd's ruling (90 days prepared).
+  - Config defaults wired: PUBLIC_BASE_URL set to live Worker
+    origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
+    in the one-commit V2 flip (values in V2 directions).
+  - Fiat escrow policy + fail-closed /fiatCheckout stub built
+    (escrowState, operator dispute windows); provider account/
+    integration remains external, crypto-only until then.
+- Still open (genuine blockers): attestor wallet/secret, storage-
+  ledger in/out + grace, multisig owner/signers, fiat provider,
+  Exodus exact-code re-review, browser staging, deploy word.

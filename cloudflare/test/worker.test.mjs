@@ -15,7 +15,9 @@ import worker, {
   streamTotalPieces, streamPiecePlainBytes, streamPieceWireBytes,
   canonicalPayloadHash, bavActionTypedData, eip712Digest,
   recoverEip712Signer, uploadCommitManifestHash,
-  storageChargeMicroUsdc, isContentAddressedCoverUri
+  storageChargeMicroUsdc, isContentAddressedCoverUri,
+  probeMediaDuration, attestationDigest, attestorAddress,
+  signAttestation, toHex
 } from "../worker.mjs";
 const readStream = async (stream) =>
   Buffer.from(await new Response(stream).arrayBuffer());
@@ -1683,4 +1685,136 @@ passed++; console.log("ok - sponsor enabled without cap fails closed (11A)");
     /manifest not committed/);
   kv.objs.set(`${masterHash}.boltenc#manifest`, manifestBytes);
 }
+// ---- Ruling 12A attestation: probe, digest parity, /attest ----
+{
+  const wav = new Uint8Array(44), dv = new DataView(wav.buffer);
+  wav.set(new TextEncoder().encode("RIFF"), 0);
+  wav.set(new TextEncoder().encode("WAVEfmt "), 8);
+  dv.setUint32(16, 16, true); dv.setUint32(28, 176400, true);
+  wav.set(new TextEncoder().encode("data"), 36);
+  dv.setUint32(40, 176400 * 2700, true);
+  const wp = probeMediaDuration(wav, null, 44 + 176400 * 2700);
+  ok("probe WAV exact duration (12A)",
+    wp.exact && wp.seconds === 2700 && wp.format === "wav");
+  const mp4 = new Uint8Array(64);
+  mp4.set(new TextEncoder().encode("ftypisom"), 4);
+  mp4.set(new TextEncoder().encode("mvhd"), 40);
+  const d2 = new DataView(mp4.buffer);
+  d2.setUint32(56, 1000); d2.setUint32(60, 3420000);
+  const vp = probeMediaDuration(mp4, null, 1000000);
+  ok("probe MP4 mvhd exact duration (12A)",
+    vp.exact && vp.seconds === 3420 && vp.format === "mp4");
+  const mp3 = new Uint8Array(200);
+  mp3.set([0xff, 0xfb, 0x90, 0x00], 0);
+  mp3.set(new TextEncoder().encode("Xing"), 36);
+  const d3 = new DataView(mp3.buffer);
+  d3.setUint32(40, 1); d3.setUint32(44, 100000);
+  const xp = probeMediaDuration(mp3, null, 5000000);
+  ok("probe MP3 Xing exact duration (12A)",
+    xp.exact && Math.abs(xp.seconds - 100000 * 1152 / 44100) < 0.01);
+  ok("probe MP3 without Xing is inexact (12A)",
+    probeMediaDuration(mp3.subarray(0, 36), null, 128000 * 60).exact === false);
+  ok("probe unknown media fails closed (12A)",
+    probeMediaDuration(new Uint8Array(64).fill(7), null, 64) === null);
+
+  // Digest parity with ethers ABI encoding (contract formulas).
+  const f = { artist: artist.address, contentHash: masterHash,
+    mediaURI: up.json.mediaURI, mediaType: 1, price: 570000,
+    durationMinutes: 57, sampleURI: up.json.sampleURI,
+    coverURI: "https://keys.example/cover/" + "ab".repeat(32) + ".jpg",
+    registry, expiry: 9999999999 };
+  const bh = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
+    ["string", "address", "bytes32", "bytes32", "uint8"],
+    ["BAV-TRACK-BINDING-v2", f.artist, f.contentHash,
+     ethers.keccak256(ethers.toUtf8Bytes(f.mediaURI)), 1]));
+  const wantGenesis = ethers.keccak256(
+    ethers.AbiCoder.defaultAbiCoder().encode(
+      ["bytes32", "uint256", "uint256", "bytes32", "bytes32",
+       "uint256", "address", "uint256"],
+      [bh, 570000, 57, ethers.keccak256(ethers.toUtf8Bytes(f.sampleURI)),
+       ethers.keccak256(ethers.toUtf8Bytes(f.coverURI)), 137, registry,
+       f.expiry]));
+  ok("attestation genesis digest matches contract ABI (12A)",
+    toHex(attestationDigest("createTrack", f)) === wantGenesis);
+  const attKey = "0x" + "01".repeat(32);
+  const sig = signAttestation(attKey, attestationDigest("createTrack", f));
+  ok("attestation signature recovers attestor (12A)",
+    ethers.verifyMessage(ethers.getBytes(wantGenesis), sig).toLowerCase() ===
+      attestorAddress(attKey));
+
+  // /attest route: stored record + probed manifest required.
+  const attRoutes = createRoutes({
+    bav, registry, db, media: kv, mediaChunkBytes: 1024,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    registryV2: true, attestorPrivateKey: attKey });
+  const manifest = JSON.parse(new TextDecoder().decode(
+    kv.objs.get(`${masterHash}.boltenc#manifest`)));
+  manifest.durationProbed = true; manifest.durationSeconds = 3420;
+  manifest.durationExact = true; manifest.mediaFormat = "mp3";
+  kv.objs.set(`${masterHash}.boltenc#manifest`,
+    new TextEncoder().encode(JSON.stringify(manifest)));
+  kv.objs.set("cover/" + "ab".repeat(32) + ".jpg", new Uint8Array([1, 2, 3]));
+  const att = await attRoutes.attest(await signed(artist, "attest",
+    "createTrack", { kind: "createTrack", price: "570000",
+      contentHash: masterHash, mediaType: 1, mediaURI: up.json.mediaURI,
+      sampleURI: up.json.sampleURI, coverURI: f.coverURI,
+      durationMinutes: 57 }));
+  ok("attest createTrack signs verified duration/bytes (12A)",
+    att.json.durationMinutes === 57 &&
+    att.json.storageBytes === manifest.bytes &&
+    att.json.attestor === attestorAddress(attKey) &&
+    ethers.verifyMessage(ethers.getBytes(att.json.digest),
+      att.json.signature).toLowerCase() === attestorAddress(attKey));
+  await rejects("attest wrong declared duration refused (12A)", async () =>
+    attRoutes.attest(await signed(artist, "attest", "createTrack",
+      { kind: "createTrack", price: "570000", contentHash: masterHash,
+        mediaType: 1, mediaURI: up.json.mediaURI,
+        sampleURI: up.json.sampleURI, coverURI: f.coverURI,
+        durationMinutes: 45 })), /durationMinutes must be 57/);
+  await rejects("attest stranger record refused (12A)", async () =>
+    attRoutes.attest(await signed(stranger, "attest", "createTrack",
+      { kind: "createTrack", price: "570000", contentHash: masterHash,
+        mediaType: 1, mediaURI: up.json.mediaURI,
+        sampleURI: up.json.sampleURI, coverURI: f.coverURI,
+        durationMinutes: 57 })), /not stored under your wallet/);
+  const noKeyRoutes = createRoutes({
+    bav, registry, db, media: kv, mediaChunkBytes: 1024,
+    publicBaseUrl: "https://keys.example",
+    sessionSecret: "test-session-secret", serverKeyJson,
+    registryV2: true });
+  await rejects("attest without secret fails closed (12A)", async () =>
+    noKeyRoutes.attest(await signed(artist, "attest", "createTrack",
+      { kind: "createTrack", price: "570000", contentHash: masterHash,
+        mediaType: 1, mediaURI: up.json.mediaURI,
+        sampleURI: up.json.sampleURI, coverURI: f.coverURI,
+        durationMinutes: 57 })), /not configured/);
+
+  // Tracklist store + attested bytes (6B/12A).
+  const tl = await attRoutes.tracklist(await signed(artist, "tracklist", 7,
+    { trackId: 7, text: "1. Intro\n2. Finale\n" }));
+  ok("tracklist stored content-addressed (6B)",
+    /\/tracklist\/[0-9a-f]{64}\.txt$/.test(tl.json.tracklistURI) &&
+    tl.json.storageBytes === 19);
+  const tlAtt = await attRoutes.attest(await signed(artist, "attest",
+    "setTracklist", { kind: "setTracklist", trackId: 7,
+      tracklistURI: tl.json.tracklistURI }));
+  ok("attest setTracklist verifies stored bytes (12A)",
+    tlAtt.json.storageBytes === 19 && !!tlAtt.json.signature);
+  await rejects("attest external tracklist URI refused (12A)", async () =>
+    attRoutes.attest(await signed(artist, "attest", "setTracklist",
+      { kind: "setTracklist", trackId: 7,
+        tracklistURI: "https://example.com/list.txt" })),
+    /uploaded to this server first/);
+  const tlGet = await attRoutes.tracklistGet(
+    tl.json.tracklistURI.split("/tracklist/")[1]);
+  ok("tracklist served public by hash (6B)",
+    tlGet.raw === "1. Intro\n2. Finale\n");
+
+  // Fiat window stub fails closed with escrow rule (43A).
+  await rejects("fiat checkout not wired fails closed (43A)",
+    () => attRoutes.fiatCheckout({ rail: "stripe" }),
+    /fiat window not wired/);
+}
+
 console.log(`\n${passed} passed`);

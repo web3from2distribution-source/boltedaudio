@@ -270,6 +270,68 @@ contract BavLivingWorkTest {
             bytes32(uint256(88)), 1_000_000);
     }
 
+    function _sign(uint256 pk, bytes32 inner) internal returns (bytes memory) {
+        bytes32 digest = keccak256(abi.encodePacked(
+            "\x19Ethereum Signed Message:\n32", inner));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    // 12A extended: sample/tracklist plain paths revert once attestor
+    // set; attested variants bind hash/URI/storageBytes, single-use.
+    // V1 genesis attestation binds the V1 id (no cross-claim replay).
+    function testAttestedSampleTracklistAndV1Binding() public {
+        uint256 pk = 0xA77E57;
+        reg.setBindingAttestor(vm.addr(pk));
+        uint256 expiry = block.timestamp + 600;
+        vm.prank(artist); vm.expectRevert();
+        reg.setSample(track, "https://cdn.example/s2.boltenc",
+            bytes32(uint256(88)), 1);
+        vm.prank(artist); vm.expectRevert();
+        reg.setTracklist(track, "https://cdn.example/l.txt", 1);
+        bytes memory sig = _sign(pk, keccak256(abi.encode(
+            "BAV-UPDATE-ATTEST-v1", bytes32("SAMPLE"), artist, track,
+            bytes32(uint256(88)),
+            keccak256(bytes("https://cdn.example/s2.boltenc")),
+            uint256(1_000_000), block.chainid, address(reg), expiry)));
+        vm.prank(artist);
+        reg.setSampleAttested(track, "https://cdn.example/s2.boltenc",
+            bytes32(uint256(88)), 1_000_000, expiry, sig);
+        require(reg.sampleHashOf(track) == bytes32(uint256(88)), "attested sample");
+        vm.prank(artist); vm.expectRevert(); // single-use
+        reg.setSampleAttested(track, "https://cdn.example/s2.boltenc",
+            bytes32(uint256(88)), 1_000_000, expiry, sig);
+        bytes memory sig2 = _sign(pk, keccak256(abi.encode(
+            "BAV-UPDATE-ATTEST-v1", bytes32("TRACKLIST"), artist, track,
+            keccak256(bytes("https://cdn.example/l.txt")),
+            keccak256(bytes("https://cdn.example/l.txt")),
+            uint256(1_000_000), block.chainid, address(reg), expiry)));
+        vm.prank(artist);
+        reg.setTracklistAttested(track, "https://cdn.example/l.txt",
+            1_000_000, expiry, sig2);
+        require(keccak256(bytes(reg.tracklistOf(track)))
+            == keccak256(bytes("https://cdn.example/l.txt")), "attested tracklist");
+        // V1 claim: attestation for v1 id 7 cannot claim id 8.
+        bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist,
+            bytes32(uint256(70)),
+            keccak256(bytes("https://cdn.example/v1.boltenc")),
+            uint8(MediaType.MP3)));
+        bytes memory vsig = _sign(pk, keccak256(abi.encode(
+            "BAV-V1-GENESIS-v1", uint256(7), bh, uint256(570_000),
+            uint256(57), keccak256(bytes("https://cdn.example/s.boltenc")),
+            keccak256(bytes(COVER)), block.chainid, address(reg), expiry)));
+        vm.prank(artist); vm.expectRevert(); // wrong V1 id
+        reg.claimV1GenesisAttested(8, 570_000, bytes32(uint256(70)),
+            MediaType.MP3, "https://cdn.example/v1.boltenc",
+            "https://cdn.example/s.boltenc", COVER, 57, expiry, vsig);
+        vm.prank(artist);
+        uint256 id = reg.claimV1GenesisAttested(7, 570_000,
+            bytes32(uint256(70)), MediaType.MP3,
+            "https://cdn.example/v1.boltenc",
+            "https://cdn.example/s.boltenc", COVER, 57, expiry, vsig);
+        require(reg.v1GenesisOf(7) == id, "v1 attested claim");
+    }
+
     // 16A V1 genesis once; 19C creator transfer propose/accept;
     // 20B no complete/finalize selector exists.
     function testV1GenesisCreatorTransferNoComplete() public {

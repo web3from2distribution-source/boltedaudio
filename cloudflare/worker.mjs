@@ -4,6 +4,9 @@
 //   POST /stream (ruling 13: server decrypts + watermarks; no raw key
 //   ever leaves this Worker — /play and /sample issue stream sessions)
 //   POST /session      POST /sponsorGas  POST /sponsorGasCheck
+//   POST /attest (ruling 12A: signs only stored-media-verified
+//   duration/bytes; ATTESTOR_PRIVATE_KEY secret, fail-closed unset)
+//   POST /tracklist + GET /tracklist/<sha256>.txt (ruling 6B store)
 //   GET  /media/<contentHash>[.sample].boltenc
 //   GET  /cover/<sha256>.<jpg|png|webp>  (public cover art, content-addressed)
 //   GET  /entry        (public entry-gate config)  POST /entry (signed check)
@@ -134,11 +137,12 @@ export function envHttpsUrl(value, fallback = "") {
 }
 export const POST_ROUTES = new Set(["entry", "uploadSession",
   "uploadChunk", "upload", "play", "sample", "stream", "sponsorGas",
-  "sponsorGasCheck", "session"]);
+  "sponsorGasCheck", "session", "attest", "tracklist",
+  "fiatCheckout"]);
 export const JSON_BODY_CAPS = { upload: 16 * 1024 * 1024,
   uploadChunk: 16 * 1024 * 1024 };
 export const DEFAULT_JSON_BODY_CAP = 1024 * 1024;
-const SAFE_ERROR = /^(not found|bad |rate limit:|unlock alignment|sample alignment|upload rejected|commit already|stale multipart|manifest hash|cover image|plaintext uploads|contentHash|gas sponsorship|session expired|locked media|decrypted media|no on-chain|not this track|this contentHash|entry|the |a |an |request body|chunk too|invalid server|SERVER_|SESSION_|DB \(|SPONSOR_|wrappedKey|master |sample |artist|profile|track|wallet|signature|replayed|missing|invalid|too many|too large|request failed)/i;
+const SAFE_ERROR = /^(not found|bad |rate limit:|unlock alignment|sample alignment|upload rejected|commit already|stale multipart|manifest hash|cover image|plaintext uploads|contentHash|gas sponsorship|session expired|locked media|decrypted media|no on-chain|not this track|this contentHash|entry|the |a |an |request body|chunk too|invalid server|SERVER_|SESSION_|DB \(|SPONSOR_|wrappedKey|master |sample |artist|profile|track|wallet|signature|replayed|missing|invalid|too many|too large|request failed|attestation|tracklist|fiat)/i;
 export function publicError(e) {
   const m = String(e?.message || "request failed");
   if (m.length > 300 || /https?:\/\/|\b(sql|d1_|r2_|kv_|stack|at [A-Za-z]+ \()/i.test(m))
@@ -197,6 +201,215 @@ const eq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 export const sha256Hex = (buf) => toHex(sha256(buf));
 const keccakHex = (buf) => toHex(keccak_256(buf));
 const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+// ---- Media duration probe (ruling 12A attestation) ----
+// The attestor may only sign a duration it verified from the stored
+// media itself, never the creator's declaration. At commit the
+// decrypt-verify pass already touches every plaintext piece; it
+// captures head+tail and this pure probe reads the container's own
+// timing: WAV fmt/data sizes (exact), MP4 mvhd timescale/duration
+// (exact, moov in head or tail), MP3 Xing/Info frame count (exact)
+// or first-frame bitrate estimate (inexact, flagged). Anything else
+// returns null and attestation fails closed.
+const u16le = (b, o) => b[o] | (b[o + 1] << 8);
+const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) |
+  (b[o + 3] * 16777216)) >>> 0;
+const u32beAt = (b, o) => ((b[o] << 24) >>> 0) + (b[o + 1] << 16) +
+  (b[o + 2] << 8) + b[o + 3];
+export function probeMediaDuration(head, tail, plainBytes) {
+  try {
+    if (!head || head.length < 16 || !(plainBytes > 0)) return null;
+    const tag = (b, o, n = 4) => dec.decode(b.subarray(o, o + n));
+    // WAV: RIFF/WAVE, walk chunks for fmt byteRate + data size. The
+    // data size is taken from the header, capped by the real file.
+    if (tag(head, 0) === "RIFF" && tag(head, 8) === "WAVE") {
+      let byteRate = 0, dataBytes = 0;
+      for (let o = 12; o + 8 <= head.length;) {
+        const id = tag(head, o), size = u32le(head, o + 4);
+        if (id === "fmt " && size >= 16 && o + 8 + 16 <= head.length)
+          byteRate = u32le(head, o + 8 + 8);
+        if (id === "data") { dataBytes = size; break; }
+        if (size > plainBytes) break;
+        o += 8 + size + (size % 2);
+      }
+      if (byteRate > 0 && dataBytes > 0) {
+        const seconds = Math.min(dataBytes, plainBytes) / byteRate;
+        if (seconds > 0) return { seconds, exact: true, format: "wav" };
+      }
+      return null;
+    }
+    // MP4: ftyp at 4; find mvhd in head or tail, read
+    // timescale/duration (v0: u32/u32 at +12/+16 after version/flags
+    // + creation/modification; v1: u32 timescale + u64 duration).
+    if (tag(head, 4) === "ftyp") {
+      for (const buf of [head, tail]) {
+        if (!buf) continue;
+        for (let o = 0; o + 24 <= buf.length; o++) {
+          if (tag(buf, o) !== "mvhd") continue;
+          const v = buf[o + 4];
+          let timescale, duration;
+          if (v === 1 && o + 36 <= buf.length) {
+            timescale = u32beAt(buf, o + 24);
+            duration = Number((BigInt(u32beAt(buf, o + 28)) << 32n) |
+              BigInt(u32beAt(buf, o + 32)));
+          } else if (v === 0) {
+            timescale = u32beAt(buf, o + 16);
+            duration = u32beAt(buf, o + 20);
+          } else continue;
+          if (timescale > 0 && duration > 0)
+            return { seconds: duration / timescale, exact: true,
+              format: "mp4" };
+        }
+      }
+      return null;
+    }
+    // MP3: skip ID3v2, parse first MPEG audio frame header.
+    let o = 0;
+    if (tag(head, 0, 3) === "ID3" && head.length >= 10) {
+      const size = ((head[6] & 0x7f) << 21) | ((head[7] & 0x7f) << 14) |
+        ((head[8] & 0x7f) << 7) | (head[9] & 0x7f);
+      o = 10 + size + ((head[5] & 0x10) ? 10 : 0);
+    }
+    const BITRATES_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160,
+      192, 224, 256, 320];
+    const BITRATES_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112,
+      128, 144, 160];
+    const RATES = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000],
+      0: [11025, 12000, 8000] };
+    for (; o + 4 <= Math.min(head.length, o + 4096); o++) {
+      if (head[o] !== 0xff || (head[o + 1] & 0xe0) !== 0xe0) continue;
+      const version = (head[o + 1] >> 3) & 3; // 3=V1 2=V2 0=V2.5
+      const layer = (head[o + 1] >> 1) & 3;
+      if (version === 1 || layer !== 1) continue; // Layer III only
+      const brIdx = (head[o + 2] >> 4) & 15, srIdx = (head[o + 2] >> 2) & 3;
+      if (brIdx === 0 || brIdx === 15 || srIdx === 3) continue;
+      const kbps = (version === 3 ? BITRATES_V1 : BITRATES_V2)[brIdx];
+      const rate = RATES[version][srIdx];
+      const samplesPerFrame = version === 3 ? 1152 : 576;
+      // Xing/Info header inside first frame: exact frame count.
+      const frameEnd = Math.min(head.length, o + 4096);
+      for (let x = o + 4; x + 16 <= frameEnd; x++) {
+        const t = tag(head, x);
+        if (t !== "Xing" && t !== "Info") continue;
+        const flags = u32beAt(head, x + 4);
+        if (flags & 1) {
+          const frames = u32beAt(head, x + 8);
+          if (frames > 0)
+            return { seconds: frames * samplesPerFrame / rate,
+              exact: true, format: "mp3" };
+        }
+        break;
+      }
+      // CBR estimate from first frame; VBR without Xing is inexact.
+      const seconds = (plainBytes - o) * 8 / (kbps * 1000);
+      if (seconds > 0)
+        return { seconds, exact: false, format: "mp3" };
+      return null;
+    }
+    return null;
+  } catch { return null; }
+}
+
+// ---- Attestor signing (ruling 12A) ----
+// Digests byte-match contracts/v2 BavRestLibs verify*Attestation:
+// keccak256(abi.encode(...)), signed as an Ethereum personal
+// message over the 32-byte digest (recoverEth). The attestor key
+// is a Worker secret (ATTESTOR_PRIVATE_KEY); unset = /attest fails
+// closed and plain registry paths stay the only route (which the
+// registry itself rejects once bindingAttestor is set on-chain, so
+// a missing secret can never silently downgrade attestation).
+function attestWord(v) { // uint256 / uint8 / bool
+  return fromHex(BigInt(v).toString(16).padStart(64, "0"));
+}
+function attestEncode(parts) { // [{t:"uint"|"address"|"bytes32"|"string", v}]
+  const heads = [], tails = [];
+  let tailLen = 0;
+  for (const p of parts) {
+    if (p.t === "string") {
+      const bytes = enc.encode(String(p.v));
+      heads.push(attestWord(parts.length * 32 + tailLen));
+      const pad = (32 - (bytes.length % 32)) % 32;
+      tails.push(attestWord(bytes.length), bytes, new Uint8Array(pad));
+      tailLen += 32 + bytes.length + pad;
+    } else if (p.t === "address") {
+      heads.push(concat(new Uint8Array(12),
+        fromHex(String(p.v).toLowerCase())));
+    } else if (p.t === "bytes32") {
+      const b = typeof p.v === "string" && p.v.startsWith("0x")
+        ? fromHex(p.v) : enc.encode(String(p.v));
+      const word = new Uint8Array(32); word.set(b.subarray(0, 32));
+      heads.push(word);
+    } else heads.push(attestWord(p.v));
+  }
+  return concat(...heads, ...tails);
+}
+const attestKeccak = (parts) => keccak_256(attestEncode(parts));
+export function attestationDigest(kind, f) {
+  const bh = () => attestKeccak([
+    { t: "string", v: "BAV-TRACK-BINDING-v2" },
+    { t: "address", v: f.artist },
+    { t: "bytes32", v: f.contentHash },
+    { t: "bytes32", v: toHex(keccak_256(enc.encode(f.mediaURI))) },
+    { t: "uint", v: f.mediaType }]);
+  const uriHash = (u) => toHex(keccak_256(enc.encode(u)));
+  if (kind === "createTrack")
+    return attestKeccak([
+      { t: "bytes32", v: toHex(bh()) }, { t: "uint", v: f.price },
+      { t: "uint", v: f.durationMinutes },
+      { t: "bytes32", v: uriHash(f.sampleURI) },
+      { t: "bytes32", v: uriHash(f.coverURI) },
+      { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
+      { t: "uint", v: f.expiry }]);
+  if (kind === "claimV1Genesis")
+    return attestKeccak([
+      { t: "string", v: "BAV-V1-GENESIS-v1" },
+      { t: "uint", v: f.v1TrackId },
+      { t: "bytes32", v: toHex(bh()) }, { t: "uint", v: f.price },
+      { t: "uint", v: f.durationMinutes },
+      { t: "bytes32", v: uriHash(f.sampleURI) },
+      { t: "bytes32", v: uriHash(f.coverURI) },
+      { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
+      { t: "uint", v: f.expiry }]);
+  if (kind === "addPart" || kind === "replacePart")
+    return attestKeccak([
+      { t: "string", v: "BAV-PART-ATTEST-v1" },
+      { t: "bytes32", v: toHex(bh()) },
+      { t: "uint", v: f.trackId },
+      { t: "uint", v: kind === "addPart"
+          ? (2n ** 256n - 1n) : f.partIndex },
+      { t: "uint", v: f.durationMinutes },
+      { t: "uint", v: f.storageBytes },
+      { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
+      { t: "uint", v: f.expiry }]);
+  if (kind === "setSample" || kind === "setTracklist")
+    return attestKeccak([
+      { t: "string", v: "BAV-UPDATE-ATTEST-v1" },
+      { t: "bytes32", v: kind === "setSample" ? "SAMPLE" : "TRACKLIST" },
+      { t: "address", v: f.artist },
+      { t: "uint", v: f.trackId },
+      { t: "bytes32", v: f.contentHash },
+      { t: "bytes32", v: uriHash(f.uri) },
+      { t: "uint", v: f.storageBytes },
+      { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
+      { t: "uint", v: f.expiry }]);
+  throw new Error("bad attestation kind");
+}
+export function attestorAddress(privateKeyHex) {
+  const key = fromHex(String(privateKeyHex ?? ""));
+  if (key.length !== 32) throw new Error("invalid server configuration (fail-closed)");
+  const pub = secp256k1.getPublicKey(key, false);
+  return toHex(keccak_256(pub.subarray(1)).subarray(12));
+}
+export function signAttestation(privateKeyHex, digest) {
+  const key = fromHex(String(privateKeyHex ?? ""));
+  if (key.length !== 32) throw new Error("invalid server configuration (fail-closed)");
+  const eth = keccak_256(concat(
+    enc.encode("\x19Ethereum Signed Message:\n32"), digest));
+  // noble-curves 2.5 recovered format: recovery byte first, r||s.
+  const sig = secp256k1.sign(eth, key,
+    { format: "recovered", prehash: false });
+  return toHex(concat(sig.subarray(1), Uint8Array.of(27 + sig[0])));
+}
 
 // ---- .boltenc containers (shape validation only; server has no plaintext) ----
 // v1: 20-byte header, one whole-file GCM body (legacy, still playable).
@@ -1008,7 +1221,7 @@ export const KV_CHUNK_BYTES = 16 * 1024 * 1024; // under KV's 25 MiB value cap
 const manifestKey = (name) => `${name}#manifest`;
 const chunkKey = (name, i) => `${name}#${i}`;
 
-export async function kvPutCipher(media, name, cipher, sha256, chunkBytes = KV_CHUNK_BYTES) {
+export async function kvPutCipher(media, name, cipher, sha256, chunkBytes = KV_CHUNK_BYTES, extra = {}) {
   const existing = await media.get(manifestKey(name), "json").catch(() => null);
   if (existing && existing.sha256 === sha256 && existing.bytes === cipher.length)
     return existing; // idempotent re-upload; never rewrite identical bytes
@@ -1018,7 +1231,7 @@ export async function kvPutCipher(media, name, cipher, sha256, chunkBytes = KV_C
     await media.put(chunkKey(name, i), part);
     await media.put(`${name}.bak#${i}`, part); // double-back copy
   }
-  const manifest = { v: 1, chunks, bytes: cipher.length, sha256 };
+  const manifest = { v: 1, chunks, bytes: cipher.length, sha256, ...extra };
   await media.put(manifestKey(name), JSON.stringify(manifest));
   await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
   return manifest;
@@ -1137,7 +1350,8 @@ export function createRoutes({
   mediaChunkBytes = KV_CHUNK_BYTES,
   entryTrackId = 0, entryCreatorWallet = "", entryRequired = false,
   sponsorGasEnabled = false, sponsorMaxGasWei = "0",
-  registryV2 = false, limits = {}
+  registryV2 = false, limits = {},
+  attestorPrivateKey = "", attestorAllowUnprobed = false
 }) {
   media = media ?? bucket; // `bucket` accepted as legacy alias for MEDIA
   if (!serverKeyJson) throw new Error("SERVER_KEY_JSON secret not set (fail-closed)");
@@ -1185,6 +1399,12 @@ export function createRoutes({
   if (sponsorGasEnabled &&
       (sponsorCapWei <= 0n || !/^0x[0-9a-fA-F]{40}$/.test(String(registry ?? ""))))
     throw new Error("SPONSOR_GAS requires SPONSOR_MAX_GAS_WEI > 0 and BAV_ADDRESS (fail-closed)");
+  // Ruling 12A attestor: optional secret; a malformed key fails
+  // closed at construction, an unset key only closes /attest.
+  const attestorKey = String(attestorPrivateKey ?? "").trim();
+  const attestorAddr = attestorKey ? attestorAddress(attestorKey) : null;
+  const allowUnprobed = attestorAllowUnprobed === true ||
+    String(attestorAllowUnprobed) === "1";
   const serverKeyring = parseServerKeyring(serverKeyJson);
   const serverKeypair = serverKeyring.keys[serverKeyring.activeKeyId];
   const serverPublicKey = serverKeypair.publicKey;
@@ -1708,12 +1928,17 @@ export function createRoutes({
       throw new Error(`${label} ciphertext does not decrypt under its track key — re-encrypt and retry`);
     }
     const plainOk = eq(sha256Hex(plain), plainHash);
+    const probe = plainOk ? probeMediaDuration(
+      plain.subarray(0, 262144), plain, plain.length) : null;
     plain.fill(0); unwrapped.fill(0);
     if (!plainOk)
       throw new Error(`${label} plaintext hash does not match the claimed ${label === "sample" ? "sampleHash" : "contentHash"} — upload rejected`);
     return { cipher, ciphertextHash, wrapped,
       keyHash: String(part.keyHash).toLowerCase(),
-      plainBytes: cipher.length - BOLTENC_HEADER_LEN - 16 };
+      plainBytes: cipher.length - BOLTENC_HEADER_LEN - 16,
+      durationSeconds: probe ? probe.seconds : null,
+      durationExact: probe ? probe.exact : false,
+      mediaFormat: probe ? probe.format : null };
   }
 
   // Entry check, fresh from chain every call: creator bypass, else the
@@ -1992,7 +2217,11 @@ export function createRoutes({
     if (prior?.manifest?.verifiedPlainHash &&
         eq(prior.manifest.verifiedPlainHash, plainHash) &&
         prior.manifest.keyHash && eq(prior.manifest.keyHash, part.keyHash ?? "") &&
-        prior.manifest.bytes === bytes && prior.manifest.sha256) {
+        prior.manifest.bytes === bytes && prior.manifest.sha256 &&
+        // Pre-attestation manifests carry no duration probe; fall
+        // through to the full verify pass once so the manifest the
+        // attestor signs from always has verified duration/bytes.
+        prior.manifest.durationProbed === true) {
       if (r2) {
         const head = await r2.head(name).catch(() => null);
         if (!head || head.size !== bytes)
@@ -2085,6 +2314,9 @@ export function createRoutes({
     const cipherHasher = wholeHash ? sha256.create() : null;
     const pieceDigests = [];
     let header = null, offset = 0;
+    // Ruling 12A: capture plaintext head+tail during the verify
+    // pass for the duration probe (transient, zeroed after).
+    let probeHead = null, probeTail = null;
     try {
       for (let i = 0; i < claims.totalPieces; i++) {
         const wireLen = streamPieceWireBytes(claims.plainBytes, claims.totalPieces, i);
@@ -2141,6 +2373,8 @@ export function createRoutes({
           e.verifyMismatch = true; throw e;
         }
         plainHasher.update(plain);
+        if (i === 0) probeHead = plain.slice(0, 262144);
+        if (i === claims.totalPieces - 1) probeTail = plain.slice();
         plain.fill(0);
       }
     } catch (e) {
@@ -2159,12 +2393,19 @@ export function createRoutes({
     if (wholeHash && part.ciphertextHash &&
         !eq(part.ciphertextHash, serverCipherHash))
       throw new Error(`${role} ciphertextHash does not match the stored ciphertext`);
+    const probe = probeMediaDuration(probeHead, probeTail,
+      claims.plainBytes);
+    probeHead?.fill(0); probeTail?.fill(0);
     const manifest = { v: 2, chunks: claims.totalPieces, bytes,
       plainBytes: claims.plainBytes, piecePlainBytes: STREAM_PIECE_PLAIN_BYTES,
       sha256: serverCipherHash,
       sha256Kind: wholeHash ? "container" : "piece-chain-v1",
       verifiedPlainHash: String(plainHash).toLowerCase(),
       keyHash: String(part.keyHash).toLowerCase(),
+      durationProbed: true,
+      durationSeconds: probe ? probe.seconds : null,
+      durationExact: probe ? probe.exact : false,
+      mediaFormat: probe ? probe.format : null,
       storage: r2 ? "r2-object" : "kv-pieces" };
     await media.put(manifestKey(name), JSON.stringify(manifest));
     await media.put(`${name}.bak#manifest`, JSON.stringify(manifest));
@@ -2220,6 +2461,11 @@ export function createRoutes({
     ? "createTrack(uint256,bytes32,uint8,string,string,string,uint256)"
     : "createTrack(uint8,bytes32,string,string,string,string,uint256)"))
     .subarray(0, 4));
+  // Ruling 12A: attested genesis has identical leading words
+  // (price, contentHash, ..., durationMinutes at word 6).
+  const CREATE_TRACK_ATTESTED_SELECTOR = toHex(keccak_256(enc.encode(
+    "createTrackAttested(uint256,bytes32,uint8,string,string,string,uint256,uint256,bytes)"))
+    .subarray(0, 4));
   function checkSponsorCalldata(b, contentHash) {
     const fail = () => {
       throw new Error("gas sponsorship unavailable (calldata binding mismatch)");
@@ -2234,7 +2480,10 @@ export function createRoutes({
       fail();
     const data = fromHex(b.calldata);
     if (data.length < 4 + 7 * 32) fail();
-    if (!eq(toHex(data.subarray(0, 4)), CREATE_TRACK_SELECTOR)) fail();
+    if (!eq(toHex(data.subarray(0, 4)), CREATE_TRACK_SELECTOR) &&
+        !(registryV2 &&
+          eq(toHex(data.subarray(0, 4)), CREATE_TRACK_ATTESTED_SELECTOR)))
+      fail();
     // word 1 = contentHash (bytes32) in both generations
     if (!eq(toHex(data.subarray(4 + 32, 4 + 64)), contentHash)) fail();
     if (registryV2) { // ruling 4C: sponsored registration clears floor
@@ -2243,6 +2492,163 @@ export function createRoutes({
       if (minutes < 45n || price < 450000n || price < minutes * 10000n) fail();
     }
     return sha256Hex(data);
+  }
+
+  // ---- Ruling 12A attestation + 6B tracklist store ----
+  // The attestor signs ONLY what this server verified from stored
+  // media: record artist == requesting wallet, manifest present
+  // (commit point), storageBytes = manifest container bytes,
+  // durationMinutes = ceil(probed seconds/60) from the commit-time
+  // probe. Inexact/absent probe fails closed unless the operator
+  // explicitly set ATTESTOR_ALLOW_UNPROBED=1 (documented risk: the
+  // declared duration is then creator-trusted). Expiry 1 hour;
+  // registry digests are single-use on-chain.
+  const ATTEST_KINDS = new Set(["createTrack", "claimV1Genesis",
+    "addPart", "replacePart", "setSample", "setTracklist"]);
+  function attestUint(v, name, min = 0) {
+    let n; try { n = BigInt(String(v)); } catch { n = -1n; }
+    if (n < BigInt(min) || n > 2n ** 255n)
+      throw new Error(`bad attestation ${name}`);
+    return n;
+  }
+  async function storedManifest(contentHash, sample = false) {
+    const found = await readManifest(media, legacyMedia,
+      mediaName(contentHash, sample));
+    if (!found) throw new Error(
+      "attestation refused: stored media manifest not committed — finish the upload commit first");
+    return found.manifest;
+  }
+  function verifiedMinutes(manifest, declared) {
+    const seconds = Number(manifest.durationSeconds);
+    if (manifest.durationProbed === true && seconds > 0 &&
+        manifest.durationExact) {
+      const minutes = Math.ceil(seconds / 60);
+      if (Number(declared) !== minutes)
+        throw new Error(`attestation refused: durationMinutes must be ${minutes} (verified from stored media), not ${declared}`);
+      return minutes;
+    }
+    if (!allowUnprobed)
+      throw new Error("attestation refused: duration could not be verified exactly from stored media (re-encode as WAV, MP4 with mvhd, or MP3 with Xing header; or operator sets ATTESTOR_ALLOW_UNPROBED=1)");
+    return Number(declared);
+  }
+  async function attestRoute(b) {
+    if (!registryV2)
+      throw new Error("attestation opens at the V2 registry flip");
+    if (!attestorAddr)
+      throw new Error("attestation is not configured on this server (ATTESTOR_PRIVATE_KEY secret unset) — plain registry paths revert once the on-chain attestor is set, so this fails closed");
+    const kind = String(b.kind ?? "");
+    if (!ATTEST_KINDS.has(kind)) throw new Error("bad attestation kind");
+    await verify(b, "attest", kind);
+    const expiry = Math.floor(Date.now() / 1000) + 3600;
+    const base = { artist: String(b.wallet).toLowerCase(),
+      registry, expiry };
+    let fields, verified = {};
+    if (kind === "createTrack" || kind === "claimV1Genesis" ||
+        kind === "addPart" || kind === "replacePart") {
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(contentHash))
+        throw new Error("bad attestation contentHash");
+      const record = await readRecord(contentHash);
+      if (!record || !eq(record.artist, b.wallet))
+        throw new Error("attestation refused: this contentHash is not stored under your wallet");
+      if (!uriMatchesIssued(b.mediaURI, record.mediaURI))
+        throw new Error("attestation refused: mediaURI is not the URI this server issued for the stored media");
+      const manifest = await storedManifest(contentHash);
+      const mediaType = Number(b.mediaType);
+      if (![1, 2, 3].includes(mediaType))
+        throw new Error("bad attestation mediaType");
+      const minutes = verifiedMinutes(manifest, b.durationMinutes);
+      verified = { durationMinutes: minutes,
+        durationSeconds: manifest.durationSeconds ?? null,
+        durationExact: !!manifest.durationExact,
+        storageBytes: manifest.bytes };
+      fields = { ...base, contentHash, mediaURI: String(b.mediaURI),
+        mediaType, durationMinutes: minutes };
+      if (kind === "createTrack" || kind === "claimV1Genesis") {
+        fields.price = attestUint(b.price, "price", 1);
+        fields.sampleURI = String(b.sampleURI ?? "");
+        fields.coverURI = String(b.coverURI ?? "");
+        if (!fields.sampleURI || !fields.coverURI)
+          throw new Error("bad attestation sampleURI/coverURI");
+        // A worker-issued sample URI must be the stored sample;
+        // external plain sample URIs stay creator-declared (public
+        // marketing clip, disclosed in terms).
+        if (/\.sample\.boltenc($|\?)/.test(fields.sampleURI) &&
+            !uriMatchesIssued(fields.sampleURI, record.sampleURI ?? ""))
+          throw new Error("attestation refused: sampleURI is not the stored sample for this work");
+        const coverM = fields.coverURI.match(
+          /\/cover\/([0-9a-f]{64}\.(?:jpg|png|webp))$/);
+        if (coverM && !(await storeGet(`cover/${coverM[1]}`, "arrayBuffer")))
+          throw new Error("attestation refused: coverURI is not a stored cover on this server");
+        if (kind === "claimV1Genesis")
+          fields.v1TrackId = attestUint(b.v1TrackId, "v1TrackId", 1);
+      } else {
+        fields.trackId = attestUint(b.trackId, "trackId", 1);
+        fields.storageBytes = manifest.bytes;
+        if (kind === "replacePart")
+          fields.partIndex = attestUint(b.partIndex, "partIndex", 0);
+      }
+    } else if (kind === "setSample") {
+      const contentHash = String(b.contentHash ?? "").toLowerCase();
+      const sampleHash = String(b.sampleHash ?? "").toLowerCase();
+      if (!/^0x[0-9a-f]{64}$/.test(contentHash) ||
+          !/^0x[0-9a-f]{64}$/.test(sampleHash))
+        throw new Error("bad attestation contentHash/sampleHash");
+      const record = await readRecord(contentHash);
+      if (!record || !eq(record.artist, b.wallet) ||
+          !eq(record.sampleHash ?? "", sampleHash) ||
+          !uriMatchesIssued(b.sampleURI, record.sampleURI ?? ""))
+        throw new Error("attestation refused: sample is not the stored sample for this work under your wallet");
+      const manifest = await storedManifest(contentHash, true);
+      fields = { ...base, trackId: attestUint(b.trackId, "trackId", 1),
+        contentHash: sampleHash, uri: String(b.sampleURI),
+        storageBytes: manifest.bytes };
+      verified = { storageBytes: manifest.bytes };
+    } else { // setTracklist: only worker-stored tracklist text
+      const uri = String(b.tracklistURI ?? "");
+      const m = uri.match(/\/tracklist\/([0-9a-f]{64})\.txt$/);
+      if (!m)
+        throw new Error("attestation refused: tracklist must be uploaded to this server first (POST /tracklist) so its bytes can be verified");
+      const stored = await storeGet(`tracklist/${m[1]}.txt`, "text");
+      if (stored === null || stored === undefined)
+        throw new Error("attestation refused: stored tracklist not found");
+      const bytes = enc.encode(String(stored)).length;
+      if (sha256Hex(enc.encode(String(stored))).slice(2) !== m[1])
+        throw new Error("attestation refused: stored tracklist hash mismatch");
+      fields = { ...base, trackId: attestUint(b.trackId, "trackId", 1),
+        // Contract binds keccak256(tracklistURI) as the hash word.
+        contentHash: toHex(keccak_256(enc.encode(uri))),
+        uri, storageBytes: bytes };
+      verified = { storageBytes: bytes };
+    }
+    const digest = attestationDigest(kind, fields);
+    return { json: { kind, attestor: attestorAddr, expiry,
+      signature: signAttestation(attestorKey, digest),
+      digest: toHex(digest), ...verified } };
+  }
+  // 6B tracklist store: creator uploads plain text (<=64 KB), stored
+  // content-addressed and served public like covers; the attestor
+  // then verifies exact bytes from the store, never a declaration.
+  async function tracklistRoute(b) {
+    await verify(b, "tracklist", b.trackId ?? 0);
+    const text = String(b.text ?? "");
+    const bytes = enc.encode(text);
+    if (!bytes.length || bytes.length > 65536)
+      throw new Error("tracklist text must be 1..65536 bytes");
+    if (text.includes("\0"))
+      throw new Error("tracklist text must be plain text");
+    const trackId = Number(b.trackId ?? 0);
+    if (trackId > 0) {
+      let t; try { t = await bav.tracks(trackId); }
+      catch { throw new Error("tracklist refused: chain read failed — retry"); }
+      if (!t.exists || !eq(t.artist, b.wallet))
+        throw new Error("tracklist refused: only this work's creator can store its tracklist");
+    }
+    const hash = sha256Hex(bytes).slice(2);
+    await media.put(`tracklist/${hash}.txt`, text);
+    const base = publicBaseUrl || "";
+    return { json: { tracklistURI: `${base}/tracklist/${hash}.txt`,
+      tracklistHash: "0x" + hash, storageBytes: bytes.length } };
   }
 
   return {
@@ -2574,11 +2980,16 @@ export function createRoutes({
           }
           const plainOk = eq(sha256Hex(plain), contentHash);
           const plainBytes = plain.length;
+          const probe = plainOk ? probeMediaDuration(
+            plain.subarray(0, 262144), plain, plain.length) : null;
           plain.fill(0);
           if (!plainOk)
             throw new Error("master plaintext hash does not match the claimed contentHash — upload rejected");
           master = { cipher: new Uint8Array(0), ...wrappedInfo, plainBytes,
-            bytes: seen, legacyChunks: total };
+            bytes: seen, legacyChunks: total,
+            durationSeconds: probe ? probe.seconds : null,
+            durationExact: probe ? probe.exact : false,
+            mediaFormat: probe ? probe.format : null };
           masterWrites = true;
         } else {
           master = await validateCipherPart(b, contentHash, "master", contentHash, b.wallet);
@@ -2699,7 +3110,11 @@ export function createRoutes({
         } else if (master.legacyChunks) {
           const manifest = { v: 1, chunks: master.legacyChunks,
             bytes: master.bytes, sha256: master.ciphertextHash,
-            sha256Kind: "container", verifiedPlainHash: contentHash };
+            sha256Kind: "container", verifiedPlainHash: contentHash,
+            plainBytes: master.plainBytes, durationProbed: true,
+            durationSeconds: master.durationSeconds ?? null,
+            durationExact: master.durationExact ?? false,
+            mediaFormat: master.mediaFormat ?? null };
           await media.put(`${mediaName(contentHash, false)}#manifest`, JSON.stringify(manifest));
           await media.put(`${mediaName(contentHash, false)}.bak#manifest`, JSON.stringify(manifest));
         }
@@ -2715,7 +3130,12 @@ export function createRoutes({
         if (!record) {
           if (!master.streamed && !master.legacyChunks)
             await kvPutCipher(media, mediaName(contentHash, false),
-              master.cipher, master.ciphertextHash, mediaChunkBytes);
+              master.cipher, master.ciphertextHash, mediaChunkBytes,
+              { plainBytes: master.plainBytes, durationProbed: true,
+                durationSeconds: master.durationSeconds ?? null,
+                durationExact: master.durationExact ?? false,
+                mediaFormat: master.mediaFormat ?? null,
+                verifiedPlainHash: contentHash });
           const mediaURI = `${base}/media/${mediaName(contentHash, false)}`;
           const inserted = await db.prepare(
             `INSERT OR IGNORE INTO records
@@ -2734,7 +3154,12 @@ export function createRoutes({
         if (sample && !eq(record.sampleHash ?? "", sample.sampleHash)) {
           if (!sample.streamed)
             await kvPutCipher(media, mediaName(contentHash, true),
-              sample.cipher, sample.ciphertextHash, mediaChunkBytes);
+              sample.cipher, sample.ciphertextHash, mediaChunkBytes,
+              { plainBytes: sample.plainBytes, durationProbed: true,
+                durationSeconds: sample.durationSeconds ?? null,
+                durationExact: sample.durationExact ?? false,
+                mediaFormat: sample.mediaFormat ?? null,
+                verifiedPlainHash: sample.sampleHash });
           const sampleURI = `${base}/media/${mediaName(contentHash, true)}`;
           const updated = await db.prepare(
             `UPDATE records SET sample_uri = ?, sample_hash = ?,
@@ -2789,6 +3214,26 @@ export function createRoutes({
       } finally {
         for (const k of trackKeys) k.fill(0);
       }
+    },
+    async attest(b) { return attestRoute(b); },
+    // Ruling 43A fiat windows: no provider account is wired, so
+    // checkout fails closed with the escrow rule stated. A provider
+    // integration must implement escrow-until-dispute-window-close
+    // (app/bav-policy.mjs escrowState) before this may settle.
+    async fiatCheckout(b) {
+      throw new Error("fiat window not wired yet — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes (chargeback refunds from escrow, never the artist after release)");
+    },
+    async tracklist(b) { return tracklistRoute(b); },
+    async tracklistGet(name) {
+      const m = String(name).match(/^([0-9a-f]{64})\.txt$/);
+      if (!m) throw new Error("not found");
+      const text = await storeGet(`tracklist/${m[1]}.txt`, "text");
+      if (text === null || text === undefined ||
+          sha256Hex(enc.encode(String(text))).slice(2) !== m[1])
+        throw new Error("not found");
+      return { raw: String(text), type: "text/plain; charset=utf-8",
+        headers: { "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=31536000, immutable" } };
     },
     async play(b) {
       await verify(b, "play", b.tokenId);
@@ -3144,6 +3589,9 @@ export default {
         registryV2: String(env.REGISTRY_V2 || "") === "1",
         sponsorGasEnabled: String(env.SPONSOR_GAS_ENABLED || "") === "1",
         sponsorMaxGasWei: env.SPONSOR_MAX_GAS_WEI || "0",
+        attestorPrivateKey: env.ATTESTOR_PRIVATE_KEY || "",
+        attestorAllowUnprobed:
+          String(env.ATTESTOR_ALLOW_UNPROBED || "") === "1",
         limits: {
           ...(env.RATE_SIGNED_PER_HOUR ? { signedPerHour: envInt(env.RATE_SIGNED_PER_HOUR, 1, 1, 100000) } : {}),
           ...(env.RATE_UPLOAD_SESSION_PER_HOUR ? { uploadSessionPerHour: envInt(env.RATE_UPLOAD_SESSION_PER_HOUR, 1, 1, 100000) } : {}),
@@ -3168,6 +3616,11 @@ export default {
           (request.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
           "unknown");
         return end(200, out.stream, out.type, out.headers);
+      }
+      if (request.method === "GET" && url.pathname.startsWith("/tracklist/")) {
+        const out = await routes.tracklistGet(
+          decodeURIComponent(url.pathname.slice("/tracklist/".length)));
+        return end(200, out.raw, out.type, out.headers);
       }
       if (request.method === "GET" && url.pathname.startsWith("/cover/")) {
         const out = await routes.cover(decodeURIComponent(url.pathname.slice("/cover/".length)));

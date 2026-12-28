@@ -1018,6 +1018,21 @@ export function createRoutes({
     //              ciphertextHash } }
     // Returns { contentHash, mediaURI, sampleURI, sampleHash,
     //           alreadyStored, nextStep }
+    // Ruling 12A/6B/43A: attestation, tracklist store, and fiat
+    // windows live on the Cloudflare Worker (production). This Node
+    // server fails closed with a plain reason instead of 404, so an
+    // app pointed here never silently falls back to plain paths
+    // that revert once the on-chain attestor is set.
+    async attest() {
+      throw new Error("attestation is not configured on this server — use the Worker key server (ATTESTOR_PRIVATE_KEY) for ruling 12A attested paths");
+    },
+    async tracklist() {
+      throw new Error("tracklist store is not configured on this server — use the Worker key server");
+    },
+    async fiatCheckout() {
+      throw new Error("fiat window not wired yet — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes");
+    },
+
     async upload(b) {
       const trackId = b.trackId ?? 0;
       // App-exact split: cover-only = upload/<trackId>, else the
@@ -1366,7 +1381,8 @@ function main() {
       const name = url.pathname.slice(1);
       // 57: allowlist only — inherited Object properties
       // (toString/constructor) are never dispatchable endpoints.
-      const POST = new Set(["upload", "play", "sample", "stream", "session"]);
+      const POST = new Set(["upload", "play", "sample", "stream", "session",
+        "attest", "tracklist", "fiatCheckout"]);
       if (req.method !== "POST" || !POST.has(name))
         return end(404, "not found");
       // 51: capped while reading; cover base64 rides /upload only.
