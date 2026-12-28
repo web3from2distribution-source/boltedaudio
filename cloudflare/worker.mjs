@@ -3219,12 +3219,12 @@ export function createRoutes({
       }
     },
     async attest(b) { return attestRoute(b); },
-    // Ruling 43A fiat windows: no provider account is wired, so
+    // Ruling 43A + crypto-only launch (2026-12-27): fiat dormant,
     // checkout fails closed with the escrow rule stated. A provider
     // integration must implement escrow-until-dispute-window-close
     // (app/bav-policy.mjs escrowState) before this may settle.
     async fiatCheckout(b) {
-      throw new Error("fiat window not wired yet — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes (chargeback refunds from escrow, never the artist after release)");
+      throw new Error("crypto-only launch: fiat window dormant/not wired — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes (chargeback refunds from escrow, never the artist after release)");
     },
     async tracklist(b) { return tracklistRoute(b); },
     async tracklistGet(name) {

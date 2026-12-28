@@ -44,9 +44,13 @@ export function reserveClearsLastTx(usdcBalance, polBalance) {
  * chargeback). Fiat windows (Stripe/PayPal/Plaid/card) hold proceeds
  * in escrow until the provider dispute window closes; a chargeback
  * inside the window refunds from escrow, never from the artist after
- * release. No fiat window is wired yet — this is the binding release
- * rule any window must implement before it may settle a sale.
+ * release. Launch ruled crypto-only (Mr. Redd, 2026-12-27): no fiat
+ * window is wired, the escrow stub stays dormant, and a fiat provider
+ * is NOT a launch blocker. This remains the binding release rule any
+ * future window must implement before it may settle a sale.
  */
+export const LAUNCH_PAYMENT_MODE = "crypto-only";
+export const FIAT_LAUNCH_BLOCKER = false;
 export const FIAT_RAILS = ["stripe", "paypal", "plaid", "card"];
 /** Operator-set dispute windows (seconds) a fiat window must
  *  escrow for before release. Defaults are conservative planning

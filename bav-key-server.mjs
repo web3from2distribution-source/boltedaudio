@@ -1030,7 +1030,7 @@ export function createRoutes({
       throw new Error("tracklist store is not configured on this server — use the Worker key server");
     },
     async fiatCheckout() {
-      throw new Error("fiat window not wired yet — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes");
+      throw new Error("crypto-only launch: fiat window dormant/not wired — crypto wallet payment only; Stripe/PayPal/Plaid proceeds will escrow until the dispute window closes");
     },
 
     async upload(b) {

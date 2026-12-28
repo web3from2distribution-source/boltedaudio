@@ -3,6 +3,7 @@ import assert from "node:assert";
 import fs from "node:fs";
 import { reserveState, reserveClearsLastTx, escrowRelease, escrowState,
   FIAT_DISPUTE_WINDOWS, FIAT_WINDOWS_WIRED,
+  LAUNCH_PAYMENT_MODE, FIAT_LAUNCH_BLOCKER,
   CAMPAIGNS_ENABLED, RESERVE_USDC_MIN, RESERVE_POL_MIN }
   from "../app/bav-policy.mjs";
 
@@ -72,6 +73,15 @@ ok("43A escrowState held/released/refunded, released terminal",
     chargebackAt: FIAT_DISPUTE_WINDOWS.paypal + 5 }).state === "released" &&
   escrowState({ rail: "crypto", paidAt: 0, now: 0 }).state === "released" &&
   FIAT_WINDOWS_WIRED === false);
+ok("crypto-only launch ruled: fiat dormant, not a blocker",
+  LAUNCH_PAYMENT_MODE === "crypto-only" &&
+  FIAT_LAUNCH_BLOCKER === false &&
+  fs.readFileSync("deploy/V2-DEPLOYMENT-DIRECTIONS.md","utf8")
+    .includes("Fiat is NOT a launch blocker") &&
+  fs.readFileSync("docs/POLICY-UNDECIDED.md","utf8")
+    .includes("Fiat provider is not a blocker") &&
+  fs.readFileSync("app/index.html","utf8")
+    .includes("crypto-only at launch"));
 
 console.log(`bav-policy-rulings: ${passed} passed`);
 

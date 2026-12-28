@@ -1814,7 +1814,7 @@ passed++; console.log("ok - sponsor enabled without cap fails closed (11A)");
   // Fiat window stub fails closed with escrow rule (43A).
   await rejects("fiat checkout not wired fails closed (43A)",
     () => attRoutes.fiatCheckout({ rail: "stripe" }),
-    /fiat window not wired/);
+    /crypto-only launch: fiat window dormant/);
 }
 
 console.log(`\n${passed} passed`);

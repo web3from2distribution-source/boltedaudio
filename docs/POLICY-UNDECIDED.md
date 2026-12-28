@@ -14,8 +14,10 @@ owned playback never revoked (10A).
   TBD placeholders in deploy/owner-config.json) + timelocks (router/attestor/payee/
   pricing rotations delayed + public; treasury/USDC/fees immutable;
   pause/freeze emergency-only, never revoke owned playback).
-- 43 DECIDED 43A: crypto instant; Stripe/PayPal/Plaid/card proceeds
-  escrow until dispute window closes, chargeback refunds from escrow.
+- 43 DECIDED 43A + crypto-only launch ruled 2026-12-27: crypto
+  instant/final at launch; Stripe/PayPal/Plaid/card stub dormant,
+  provider NOT a launch blocker. Future fiat proceeds escrow until
+  dispute window closes, chargeback refunds from escrow.
 - 7-8 DECIDED: wallet reserve above 0.50 USDC + 3 POL, exact minimum
   one last app transaction then mandatory top-up lock, MetaMask swap
   unaffected, no custody; storage auto-renew opt-in + allowance,
@@ -123,9 +125,9 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
     in the one-commit V2 flip (values in V2 directions).
   - Fiat escrow policy + fail-closed /fiatCheckout stub built
-    (escrowState, operator dispute windows); provider account/
-    integration remains external, crypto-only until then.
+    (escrowState, operator dispute windows) and ruled dormant for
+    crypto-only launch 2026-12-27; provider is post-launch only.
 - Still open (genuine blockers): attestor wallet/secret, storage-
-  ledger in/out, multisig Safe/signer addresses, fiat provider,
-  browser staging, deploy word. (Exodus review excluded by
+  ledger in/out, multisig Safe/signer addresses,
+  browser staging, deploy word. Fiat provider is not a blocker. (Exodus review excluded by
   Mr. Redd 2026-12-27 for current BAV sequence.)

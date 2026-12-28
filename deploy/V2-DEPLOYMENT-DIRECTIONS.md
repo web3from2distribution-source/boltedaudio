@@ -81,9 +81,10 @@ Single-key owner is never the final state.
 - Browser staging pass (upload/mint/play/gift) on the exact commit.
 - Storage ledger in/out (price $0.45 + 90-day grace ruled).
 - 2-of-3 multisig Safe address + 3 signer addresses (TBD).
-- Fiat windows (Stripe/PayPal/Plaid) not wired — crypto-only at launch
-  unless separately built; escrow policy + fail-closed stub built,
-  terms disclose escrow rule (43A/65A). Provider account external.
+- Fiat is NOT a launch blocker: crypto-only launch ruled
+  2026-12-27. Fiat windows (Stripe/PayPal/Plaid) stay unwired/dormant
+  (escrow policy + fail-closed stub only, terms disclose 43A/65A);
+  adding a provider later is a separate post-launch decision.
 
 
 ## Living work (rulings 1-7, 2026-12-26)
