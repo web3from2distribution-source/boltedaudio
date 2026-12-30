@@ -1,0 +1,1452 @@
+{
+  "compiler": {
+    "solc": "0.8.24",
+    "optimizer": true,
+    "optimizer_runs": 200,
+    "via_ir": true,
+    "evm_version": "cancun"
+  },
+  "source_commit_local": "41d1f30",
+  "chain": "Polygon mainnet (137)",
+  "safe_reported": "0xeEb96268A6343d15e15266F4A5D8A6CAFf88ad13",
+  "attestor": "0x1215E8828EDFAcd908e862Ca15965C6966EB836E",
+  "libraries_reported_deployed": {
+    "BavCoreLib": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+    "QuoteLib": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+    "ValidationLib": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+    "BavMoveLib": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+    "BavTradeLib": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005"
+  },
+  "contracts": {
+    "QuoteLib": {
+      "source": "contracts/v2/BavRestLibs.sol",
+      "creation_bytes": 1182,
+      "runtime_bytes": 1151,
+      "eip170_limit": 24576,
+      "runtime_margin": 23425,
+      "link_references": [],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 1182,
+      "deploy_data_sha256": "76559ad9cb79aae0867f9d66f46734bbc4c28fa1fb378d1e92b10ddec95118ba",
+      "reported_deployed_address": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+      "deployed_link_offsets": []
+    },
+    "ValidationLib": {
+      "source": "contracts/v2/BavRestLibs.sol",
+      "creation_bytes": 2793,
+      "runtime_bytes": 2762,
+      "eip170_limit": 24576,
+      "runtime_margin": 21814,
+      "link_references": [],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 2793,
+      "deploy_data_sha256": "abb930c12ab0d6685f094014fd3819c6570f063c0f79def72dfea02bc62f289f",
+      "reported_deployed_address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+      "deployed_link_offsets": []
+    },
+    "BavMoveLib": {
+      "source": "contracts/v2/BavRestLibs.sol",
+      "creation_bytes": 4623,
+      "runtime_bytes": 4590,
+      "eip170_limit": 24576,
+      "runtime_margin": 19986,
+      "link_references": [],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 4623,
+      "deploy_data_sha256": "3f72959d259bfce9627e2e9a7bf1d0eb2a9cc190a3528b582885d0a5df90fcc5",
+      "reported_deployed_address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+      "deployed_link_offsets": []
+    },
+    "BavCoreLib": {
+      "source": "contracts/v2/BavRestLibs.sol",
+      "creation_bytes": 23775,
+      "runtime_bytes": 23741,
+      "eip170_limit": 24576,
+      "runtime_margin": 835,
+      "link_references": [
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 657
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 1085
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 10521
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 13277
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 13869
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 15860
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 16118
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 18111
+        },
+        {
+          "library": "QuoteLib",
+          "address": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+          "start": 2648
+        },
+        {
+          "library": "QuoteLib",
+          "address": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+          "start": 4266
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 5154
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 6889
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 7024
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 7202
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10214
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10681
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10777
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10955
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 13639
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 14121
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15614
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19423
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19564
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19750
+        }
+      ],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 23775,
+      "deploy_data_sha256": "3a5c399abf39a1034f93b9cff0ff717e167b6425f01657aa3b96dc4b375d510f",
+      "reported_deployed_address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+      "deployed_link_offsets": [
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 623
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 1051
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 10487
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 13243
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 13835
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 15826
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 16084
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 18077
+        },
+        {
+          "library": "QuoteLib",
+          "address": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+          "start": 2614
+        },
+        {
+          "library": "QuoteLib",
+          "address": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+          "start": 4232
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 5120
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 6855
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 6990
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 7168
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10180
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10647
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10743
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 10921
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 13605
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 14087
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15580
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19389
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19530
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 19716
+        }
+      ]
+    },
+    "BavTradeLib": {
+      "source": "contracts/v2/BavRestLibs.sol",
+      "creation_bytes": 19579,
+      "runtime_bytes": 19546,
+      "eip170_limit": 24576,
+      "runtime_margin": 5030,
+      "link_references": [
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3784
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3964
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4962
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5180
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5403
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 9398
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10591
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10909
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 11088
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 524
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 1502
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2099
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2456
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2515
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2561
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2654
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2729
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2798
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 4197
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 6939
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7399
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7752
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7813
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8150
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8209
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8256
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8348
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8424
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8510
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8640
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8709
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 9318
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 10511
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 11290
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 12655
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 11667
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15271
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15355
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 16486
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 18165
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 18246
+        }
+      ],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 19579,
+      "deploy_data_sha256": "08ba7c1239aa272f18cdf1f54eb5746628d7dfb63cefabca3e9943588cc5b68e",
+      "reported_deployed_address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+      "deployed_link_offsets": [
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3751
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3931
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4929
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5147
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5370
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 9365
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10558
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10876
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 11055
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 491
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 1469
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2066
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2423
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2482
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2528
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2621
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2696
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2765
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 4164
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 6906
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7366
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7719
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7780
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8117
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8176
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8223
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8315
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8391
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8477
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8607
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 8676
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 9285
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 10478
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 11257
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 12622
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 11634
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15238
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 15322
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 16453
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 18132
+        },
+        {
+          "library": "ValidationLib",
+          "address": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+          "start": 18213
+        }
+      ]
+    },
+    "BoltedAudioValueRegistryV2": {
+      "source": "contracts/v2/BoltedAudioValueRegistryV2.sol",
+      "creation_bytes": 24900,
+      "runtime_bytes": 24023,
+      "eip170_limit": 24576,
+      "runtime_margin": 553,
+      "link_references": [
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 2675
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 2882
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3358
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3808
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4361
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4655
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4773
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5322
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 6205
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 6445
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 6838
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 7966
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 8099
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 8400
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 8602
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 9201
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10996
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 11263
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12416
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12844
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12999
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 13221
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 13465
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 13953
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 15334
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 16342
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 16809
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 17026
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 17297
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 18171
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 18328
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 19452
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 20413
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 20549
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 21349
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 21813
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 22231
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 23206
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 24449
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 3633
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 7554
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 10017
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 16119
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 23752
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 23929
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 3230
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 5680
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 7026
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 7431
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 8857
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 9470
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 10387
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 11837
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 12018
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 12676
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 13725
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 14295
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 15045
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 16570
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 17774
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 17946
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 18744
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 19317
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 19908
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 21063
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 24399
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 24618
+        }
+      ],
+      "constructor_args_hex": "0x0000000000000000000000003c499c542cef5e3811e1192ce70d8cc03d5c3359000000000000000000000000118fc9f45223ff1d2a0d4631e141938b2160bb2700000000000000000000000000000000000000000000000000000000000027100000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000000271000000000000000000000000000000000000000000000000000000000000027100000000000000000000000000000000000000000000000000000000000002710000000000000000000000000000000000000000000000000000000000006ddd0",
+      "deploy_data_bytes": 25156,
+      "deploy_data_sha256": "f424a9e863a21b4a76dcc3512e055213087ea4e309fb4dcfd807391a95257dd9",
+      "reported_deployed_address": null,
+      "deployed_link_offsets": [
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 1798
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 2005
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 2481
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 2931
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3484
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3778
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 3896
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 4445
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5328
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5568
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 5961
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 7089
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 7222
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 7523
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 7725
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 8324
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10119
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 10386
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 11539
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 11967
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12122
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12344
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 12588
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 13076
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 14457
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 15465
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 15932
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 16149
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 16420
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 17294
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 17451
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 18575
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 19536
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 19672
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 20472
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 20936
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 21354
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 22329
+        },
+        {
+          "library": "BavCoreLib",
+          "address": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+          "start": 23572
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 2756
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 6677
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 9140
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 15242
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 22875
+        },
+        {
+          "library": "BavMoveLib",
+          "address": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+          "start": 23052
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 2353
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 4803
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 6149
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 6554
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 7980
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 8593
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 9510
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 10960
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 11141
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 11799
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 12848
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 13418
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 14168
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 15693
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 16897
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 17069
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 17867
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 18440
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 19031
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 20186
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 23522
+        },
+        {
+          "library": "BavTradeLib",
+          "address": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005",
+          "start": 23741
+        }
+      ]
+    },
+    "BavStorageLedger": {
+      "source": "contracts/v2/BavStorageAndIdentity.sol",
+      "creation_bytes": 8382,
+      "runtime_bytes": 8113,
+      "eip170_limit": 24576,
+      "runtime_margin": 16463,
+      "link_references": [],
+      "constructor_args_hex": "0x0000000000000000000000003c499c542cef5e3811e1192ce70d8cc03d5c335900000000000000000000000000000000000000000000000000000000000001c2000000000000000000000000000000000000000000000000000000000076a700",
+      "deploy_data_bytes": 8478,
+      "deploy_data_sha256": "72ccce004751ec96fd24f0c6aa69227c36145f6d408194206a930616b1d1074d",
+      "reported_deployed_address": null,
+      "deployed_link_offsets": []
+    },
+    "BavProfileIdentity": {
+      "source": "contracts/v2/BavStorageAndIdentity.sol",
+      "creation_bytes": 2184,
+      "runtime_bytes": 2140,
+      "eip170_limit": 24576,
+      "runtime_margin": 22436,
+      "link_references": [],
+      "constructor_args_hex": "0x",
+      "deploy_data_bytes": 2184,
+      "deploy_data_sha256": "c49e8e753c7762599b4bee6db99bdd755eefb361207cb973ede00d7034c70264",
+      "reported_deployed_address": null,
+      "deployed_link_offsets": []
+    }
+  }
+}

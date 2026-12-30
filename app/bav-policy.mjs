@@ -158,7 +158,7 @@ export function nextSequencePosition(position, orderLength, repeat = "off") {
 
 /** Mr. Redd 2026-12-27: storage grace 90 days after paidUntil
  * (Active -> Grace -> ExportOnly, never delete committed media);
- * platform owner is a 2-of-3 multisig. Signer addresses recorded in deploy/owner-config.json; Safe TBD
+ * platform owner is a 2-of-3 multisig. Signer/Safe addresses recorded in deploy/owner-config.json; Safe supplied 2026-12-29, unverified
  * placeholders in deploy/owner-config.json — never invented here. */
 export const STORAGE_GRACE_DAYS = 90;
 export const STORAGE_GRACE_SECONDS = 90 * 86400;

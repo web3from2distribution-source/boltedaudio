@@ -11,7 +11,7 @@ owned playback never revoked (10A).
 - 41 DECIDED 41C: no commission campaigns; resale/P2P is the manual
   commission sale. App never wires the campaigns router.
 - 42 DECIDED 42A + 2026-12-27: 2-of-3 multisig owner (Safe/signers
-  signers/attestor recorded in deploy/owner-config.json; Safe TBD) + timelocks (router/attestor/payee/
+  signers/attestor/Safe recorded in deploy/owner-config.json; Safe supplied 2026-12-29, unverified) + timelocks (router/attestor/payee/
   pricing rotations delayed + public; treasury/USDC/fees immutable;
   pause/freeze emergency-only, never revoke owned playback).
 - 43 DECIDED 43A + crypto-only launch ruled 2026-12-27: crypto
@@ -119,7 +119,7 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
     creator charge) is also $0.45/GB-year. Grace ruled 2026-12-27:
     90 days (7776000s), constructor/setPricing reject other values;
     Active->Grace->ExportOnly, never delete. Owner ruled 2-of-3
-    multisig; signer/attestor addresses recorded; Safe address TBD.
+    multisig; signer/attestor addresses recorded; Safe address supplied 2026-12-29 (unverified, verify owners/threshold before handoff). Five libraries reported deployed 2026-12-29; Registry/ledger/identity not deployed; Option A (keep deployed libraries) chosen 2026-12-30.
     Ledger deploys with BAV (ruled 2026-12-27).
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
@@ -127,6 +127,5 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
   - Fiat escrow policy + fail-closed /fiatCheckout stub built
     (escrowState, operator dispute windows) and ruled dormant for
     crypto-only launch 2026-12-27; provider is post-launch only.
-- Still open (genuine blockers): attestor wallet/secret, multisig Safe/signer addresses,
-  browser staging, deploy word. Fiat provider is not a blocker. (Exodus review excluded by
+- Still open (genuine blockers): verify Safe owners/threshold + library links on-chain (pack Step 0), attestor /attest check, browser staging, Registry/ledger/identity deployment + wiring + flip. Fiat provider is not a blocker. (Exodus review excluded by
   Mr. Redd 2026-12-27 for current BAV sequence.)

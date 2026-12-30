@@ -1,0 +1,509 @@
+diff -ru a/contracts/v2/BavRestLibs.sol contracts/v2/BavRestLibs.sol
+--- a/contracts/v2/BavRestLibs.sol
++++ b/contracts/v2/BavRestLibs.sol
+@@ -96,9 +96,12 @@
+     /// @notice Ciphertext URI truth: encrypted container only, never a plain
+     /// master. DECISION D-URI-SCHEMES: https:// and ipfs:// accepted here;
+     /// adding a scheme is a new library version, not an app-side string.
+-    function requireCiphertextURI(string calldata uri) public pure {
++    function _requireScheme(string calldata uri) private pure {
+         if (!_lenOk(uri)) revert BadURI();
+         if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")) revert BadURI();
++    }
++    function requireCiphertextURI(string calldata uri) public pure {
++        _requireScheme(uri);
+         if (!endsWith(uri, ".boltenc")) revert BadURI();
+     }
+     /// @notice Ruling 31A: uploaded-cover form ONLY. The worker stores a
+@@ -147,8 +150,7 @@
+     }
+     /// Ruling 6B tracklist: https/ipfs URI only, bounded length.
+     function requireTracklistURI(string calldata uri) public pure {
+-        if (!_lenOk(uri)) revert BadURI();
+-        if (!startsWith(uri, "https://") && !startsWith(uri, "ipfs://")) revert BadURI();
++        _requireScheme(uri);
+     }
+     function requireTrackTruth(MediaType mt, bytes32 contentHash, string calldata mediaURI,
+         string calldata sampleURI, string calldata coverURI) public pure {
+@@ -278,9 +280,12 @@
+     function _addOwner(BavState storage S, address who, uint256 id) internal {
+         S.ownerIndex[id] = S.ownerTokens[who].length; S.ownerTokens[who].push(id);
+     }
++    function _swapPop(uint256[] storage b, uint256 i) internal returns (uint256 last) {
++        last = b[b.length - 1]; b[i] = last; b.pop();
++    }
+     function _removeOwner(BavState storage S, address who, uint256 id) internal {
+-        uint256[] storage b = S.ownerTokens[who]; uint256 i = S.ownerIndex[id];
+-        uint256 last = b[b.length - 1]; b[i] = last; S.ownerIndex[last] = i; b.pop();
++        uint256 i = S.ownerIndex[id];
++        S.ownerIndex[_swapPop(S.ownerTokens[who], i)] = i;
+     }
+     function _indexAnchored(BavState storage S, address who, uint256 trackId, uint256 id) internal {
+         S.anchoredIndex[id] = S.anchored[who][trackId].length;
+@@ -289,12 +294,10 @@
+         S.anchoredAny[who].push(id);
+     }
+     function _unindexAnchored(BavState storage S, address who, uint256 trackId, uint256 id) internal {
+-        uint256[] storage b = S.anchored[who][trackId];
+-        uint256 i = S.anchoredIndex[id]; uint256 last = b[b.length - 1];
+-        b[i] = last; S.anchoredIndex[last] = i; b.pop();
+-        uint256[] storage a = S.anchoredAny[who];
+-        uint256 j = S.anchoredAnyIndex[id]; uint256 lastAny = a[a.length - 1];
+-        a[j] = lastAny; S.anchoredAnyIndex[lastAny] = j; a.pop();
++        uint256 i = S.anchoredIndex[id];
++        S.anchoredIndex[_swapPop(S.anchored[who][trackId], i)] = i;
++        uint256 j = S.anchoredAnyIndex[id];
++        S.anchoredAnyIndex[_swapPop(S.anchoredAny[who], j)] = j;
+     }
+     function pinKey(address seller, uint256 trackId, uint256 price) public pure returns (bytes32) {
+         return keccak256(abi.encode(seller, trackId, price));
+@@ -307,8 +310,8 @@
+     function removePin(BavState storage S, uint256 tokenId) public {
+         BavPin storage p = S.pins[tokenId]; if (!p.active) return;
+         bytes32 k = pinKey(p.seller, S.tokenTrack[tokenId], p.price);
+-        uint256[] storage b = S.pinBucket[k]; uint256 i = S.pinIndex[tokenId];
+-        uint256 last = b[b.length - 1]; b[i] = last; S.pinIndex[last] = i; b.pop();
++        uint256 i = S.pinIndex[tokenId];
++        S.pinIndex[_swapPop(S.pinBucket[k], i)] = i;
+         delete S.pins[tokenId]; delete S.pinIndex[tokenId];
+     }
+     function page(uint256 len, uint256 cursor, uint256 limit, uint256 maxPage)
+@@ -420,6 +423,18 @@
+         return ecrecover(keccak256(abi.encodePacked(
+             "\x19Ethereum Signed Message:\n32", digest)), v, r, s);
+     }
++    error BadAttestation();
++    /// Single-use attestation consumption, shared by every attested
++    /// path (genesis/rights/part/V1-genesis/update): a digest may be
++    /// spent exactly once, and only by the attestor's signature.
++    /// Callers keep their own attestor/expiry pre-checks and digest
++    /// construction, so each ruling's binding is unchanged.
++    function consumeAttestation(BavState storage S, address attestor,
++        bytes32 digest, bytes calldata sig) public {
++        if (S.attestationUsed[digest]) revert BadAttestation();
++        if (recoverEth(digest, sig) != attestor) revert BadAttestation();
++        S.attestationUsed[digest] = true;
++    }
+ }
+ 
+ /// Core commerce bodies split out of the registry for EIP-170 margin.
+@@ -551,25 +566,21 @@
+         bytes32 digest = keccak256(abi.encode(bh, price, durationMinutes,
+             keccak256(bytes(sampleURI)), keccak256(bytes(coverURI)),
+             block.chainid, address(this), expiry));
+-        if (S.attestationUsed[digest]) revert BadAttestation();
+-        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+-        S.attestationUsed[digest] = true;
++        BavMoveLib.consumeAttestation(S, attestor, digest, sig);
+     }
+     /// Ruling 21A rights attestation: attestor signs artist+content+rights
+     /// hash+terms; one-time digest, expiry, chain+registry bound.
+     function verifyRightsAttestation(BavState storage S, address attestor,
+         uint256 price, bytes32 contentHash, bytes32 rightsHash, MediaType mediaType,
+         string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+-        uint256 durationMinutes, uint256 expiry, bytes calldata sig) public {
++        uint256 durationMinutes, uint256 expiry, bytes calldata sig) internal {
+         if (attestor == address(0) || rightsHash == bytes32(0) || block.timestamp > expiry)
+             revert BadAttestation();
+         bytes32 digest = keccak256(abi.encode("BAV-RIGHTS-v2", msg.sender, contentHash,
+             rightsHash, price, durationMinutes, mediaType, keccak256(bytes(mediaURI)),
+             keccak256(bytes(sampleURI)), keccak256(bytes(coverURI)),
+             block.chainid, address(this), expiry));
+-        if (S.attestationUsed[digest]) revert BadAttestation();
+-        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+-        S.attestationUsed[digest] = true;
++        BavMoveLib.consumeAttestation(S, attestor, digest, sig);
+     }
+     /// Ruling 12A: every living part attested like genesis. Digest
+     /// binds creator/track/part slot (type(uint256).max = append)/
+@@ -584,9 +595,7 @@
+         bytes32 digest = keccak256(abi.encode("BAV-PART-ATTEST-v1", bh,
+             trackId, partIndex, durationMinutes, storageBytes,
+             block.chainid, address(this), expiry));
+-        if (S.attestationUsed[digest]) revert BadAttestation();
+-        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+-        S.attestationUsed[digest] = true;
++        BavMoveLib.consumeAttestation(S, attestor, digest, sig);
+     }
+     /// Ruling 4C floor: $0.45 and one penny per current minute,
+     /// whichever is higher. Creator may price above it, never below.
+@@ -750,7 +759,7 @@
+         if (t.artist != msg.sender) revert NotTokenOwner();
+         delete S.pendingCreator[trackId];
+     }
+-    function recordV1Genesis(BavState storage S, uint256 v1TrackId, uint256 id) public {
++    function recordV1Genesis(BavState storage S, uint256 v1TrackId, uint256 id) internal {
+         if (v1TrackId == 0 || S.v1Genesis[v1TrackId] != 0) revert DuplicateContent();
+         S.v1Genesis[v1TrackId] = id;
+         emit V1GenesisClaimed(v1TrackId, id, msg.sender);
+@@ -895,9 +904,7 @@
+         bytes32 digest = keccak256(abi.encode("BAV-V1-GENESIS-v1", v1TrackId, bh,
+             price, durationMinutes, keccak256(bytes(sampleURI)),
+             keccak256(bytes(coverURI)), block.chainid, address(this), expiry));
+-        if (S.attestationUsed[digest]) revert BadAttestation();
+-        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+-        S.attestationUsed[digest] = true;
++        BavMoveLib.consumeAttestation(S, attestor, digest, sig);
+         id = claimV1Genesis(S, nextTrackId, true, minWorkPrice, maxPerDay,
+             v1TrackId, price, contentHash, mediaType, mediaURI, sampleURI,
+             coverURI, durationMinutes, true);
+@@ -915,15 +922,6 @@
+             revert QuoteLib.QuoteMismatch();
+         if (q.qty != 1 && (q.qty < minBulk || q.qty > maxBatch)) revert BadQty();
+     }
+-    function keyStatus(BavState storage S, uint256 tokenId, address who)
+-        public view returns (uint8, uint256, bytes32) {
+-        return (BavMoveLib.canPlayReason(S, tokenId, who),
+-            S.tokenTrack[tokenId], S.wots[tokenId]);
+-    }
+-    function anchorTokenWots(BavState storage S, uint256 tokenId, bytes32 pkHash) public {
+-        if (S.ownerOf[tokenId] != msg.sender) revert NotTokenOwner();
+-        BavMoveLib.anchor(S, tokenId, pkHash);
+-    }
+     function quoteMintReceipt(BavState storage S, address registry,
+         uint256 feeVersion, uint256 nextTokenId, uint256 minBulk,
+         uint256 maxBatch, address minter, uint256 trackId, uint256 qty,
+@@ -934,7 +932,7 @@
+             S.tracks[trackId].price, a, tr, total, feeVersion, nextTokenId, expiry);
+         return (q, QuoteLib.hashQuote(q));
+     }
+-    function validateRouter(address router, address registry) public view {
++    function validateRouter(address router, address registry) internal view {
+         if (router == address(0) || router.code.length == 0) revert ZeroAddr();
+         try IRouterRegistry(router).registry() returns (address bound) {
+             if (bound != registry) revert ZeroAddr();
+@@ -1064,7 +1062,7 @@
+         if (t.frozen) revert Frozen();
+         if (t.delisted) revert Delisted();
+     }
+-    function profile(BavState storage S, address who) public {
++    function profile(BavState storage S, address who) internal {
+         if (!S.profiles[who]) { S.profiles[who] = true; emit ProfileCreated(who); }
+     }
+     function _preflight(IBavUsdc usdc, address payer, uint256 total) internal view {
+@@ -1093,7 +1091,7 @@
+ 
+     function quoteMint(BavState storage S, address minter, uint256 trackId, uint256 qty,
+         uint256 minBulk, uint256 maxBatch)
+-        public view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
++        internal view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total) {
+         BavTrack storage t = _track(S, trackId);
+         if (minter == address(0)) revert ZeroAddr();
+         if (qty != 1 && (qty < minBulk || qty > maxBatch)) revert BadQty();
+@@ -1102,7 +1100,7 @@
+         total = artistAmt + treasuryAmt;
+     }
+     function quoteBuyPinned(BavState storage S, address buyer, uint256 tokenId)
+-        public view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
++        internal view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total) {
+         BavPin storage p = S.pins[tokenId]; if (!p.active) revert NotPinned();
+         if (buyer == address(0)) revert ZeroAddr();
+         if (buyer == p.seller) revert SelfTransfer();
+@@ -1111,11 +1109,6 @@
+         sellerAmt = p.price; treasuryAmt = S.fees.sendTreasuryFee;
+         total = artistAmt + sellerAmt + treasuryAmt;
+     }
+-    function priceFloor(BavState storage S, uint256 trackId, uint256 minWorkPrice)
+-        public view returns (uint256) {
+-        uint256 byMinutes = S.totalMinutes[trackId] * 10_000;
+-        return byMinutes > minWorkPrice ? byMinutes : minWorkPrice;
+-    }
+     function _requirePriceForMinutes(uint256 price, uint256 minutesTotal,
+         uint256 minWorkPrice) internal pure {
+         uint256 floor_ = minutesTotal * 10_000;
+@@ -1140,7 +1133,7 @@
+     /// treasury at update time — same rate as the storage ledger
+     /// (ruling 76). Grace ruled 90d (ledger contract); ledger in/out open;
+     /// this charge never touches buyers or existing owners.
+-    function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
++    function quoteStorage(uint256 storageBytes) internal pure returns (uint256) {
+         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();
+         uint256 amt = (storageBytes * 450_000 + 1e9 - 1) / 1e9;
+         return amt == 0 ? 1 : amt;
+@@ -1166,14 +1159,12 @@
+     function verifyUpdateAttestation(BavState storage S, address attestor,
+         bytes32 action, uint256 trackId, bytes32 contentHash,
+         string calldata uri, uint256 storageBytes, uint256 expiry,
+-        bytes calldata sig) public {
++        bytes calldata sig) internal {
+         if (attestor == address(0) || block.timestamp > expiry) revert BadAttestation();
+         bytes32 digest = keccak256(abi.encode("BAV-UPDATE-ATTEST-v1", action,
+             msg.sender, trackId, contentHash, keccak256(bytes(uri)),
+             storageBytes, block.chainid, address(this), expiry));
+-        if (S.attestationUsed[digest]) revert BadAttestation();
+-        if (BavMoveLib.recoverEth(digest, sig) != attestor) revert BadAttestation();
+-        S.attestationUsed[digest] = true;
++        BavMoveLib.consumeAttestation(S, attestor, digest, sig);
+     }
+     function setSampleAttested(BavState storage S, IBavUsdc usdc, address treasury,
+         uint256 trackId, string calldata sampleURI, bytes32 sampleHash,
+diff -ru a/contracts/v2/BavStorageAndIdentity.sol contracts/v2/BavStorageAndIdentity.sol
+--- a/contracts/v2/BavStorageAndIdentity.sol
++++ b/contracts/v2/BavStorageAndIdentity.sol
+@@ -174,6 +174,20 @@
+         uint256 minimum = MIN_STORAGE_USDC_PER_YEAR * years_;
+         return amount < minimum ? minimum : amount;
+     }
++    /// Shared prepay/auto-renew credit: settle vesting, extend the
++    /// paid window with its own tranche (20A), then pull exact amount.
++    /// CEI: state first; a failed pull reverts the whole payment.
++    function _credit(bytes32 contentHash, Entry storage e, address payer,
++        uint256 amount, uint256 years_) internal {
++        _settle(contentHash, e);
++        e.balance += amount; e.vestingAmount += amount;
++        uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
++        e.paidUntil = base + years_ * 365 days;
++        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil));
++        e.graceUntil = e.paidUntil + graceSeconds;
++        if (e.committed) e.state = State.Active;
++        require(usdc.transferFrom(payer, address(this), amount), "USDC");
++    }
+     function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
+         return _quote(pricePerMbYear, bytesStored, years_);
+     }
+@@ -203,16 +217,7 @@
+             if (e.bytesStored != bytesStored) revert BadAmount();
+         }
+         if (!e.committed) claimExpiresAt[contentHash] = block.timestamp + CLAIM_TTL;
+-        _settle(contentHash, e);
+-        // CEI: state first; a failed pull reverts the whole prepay.
+-        e.balance += amount; e.vestingAmount += amount;
+-        if (e.vestingStart == 0) e.vestingStart = block.timestamp;
+-        uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
+-        e.paidUntil = base + years_ * 365 days;
+-        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil));
+-        e.graceUntil = e.paidUntil + graceSeconds;
+-        if (e.committed) e.state = State.Active;
+-        require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
++        _credit(contentHash, e, msg.sender, amount, years_);
+         emit Prepaid(contentHash, msg.sender, amount, e.paidUntil);
+     }
+     /// Rulings 7-8 reserve auto-pay: payer opts in once and grants a
+@@ -237,15 +242,7 @@
+         uint256 bal = usdc.balanceOf(e.payer);
+         if (bal <= amount + RESERVE_USDC_MIN) revert ReserveFloor();
+         if (usdc.allowance(e.payer, address(this)) < amount) revert ReserveFloor();
+-        _settle(contentHash, e);
+-        // CEI: state first; a failed pull reverts the whole renewal.
+-        e.balance += amount; e.vestingAmount += amount;
+-        uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
+-        e.paidUntil = base + years_ * 365 days;
+-        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil));
+-        e.graceUntil = e.paidUntil + graceSeconds;
+-        if (e.committed) e.state = State.Active;
+-        require(usdc.transferFrom(e.payer, address(this), amount), "USDC");
++        _credit(contentHash, e, e.payer, amount, years_);
+         emit AutoRenewed(contentHash, e.payer, amount, e.paidUntil);
+         emit Prepaid(contentHash, e.payer, amount, e.paidUntil);
+     }
+diff -ru a/contracts/v2/BoltedAudioValueRegistryV2.sol contracts/v2/BoltedAudioValueRegistryV2.sol
+--- a/contracts/v2/BoltedAudioValueRegistryV2.sol
++++ b/contracts/v2/BoltedAudioValueRegistryV2.sol
+@@ -25,13 +25,6 @@
+ /// Decisions named D-* in docs/DECISIONS.md; defaults below are the package
+ /// defaults, not S.owner-approved policy.
+ 
+-interface IERC20 {
+-    function transferFrom(address f, address t, uint256 a) external returns (bool);
+-    function transfer(address t, uint256 a) external returns (bool);
+-    function balanceOf(address a) external view returns (uint256);
+-    function allowance(address o, address s) external view returns (uint256);
+-}
+-
+ contract BoltedAudioValueRegistryV2 {
+     /// Mint ceiling only. The app deliberately exposes at most 100 copies
+     /// until a later revenue/operations unlock. A 10,000-copy single call
+@@ -60,9 +53,9 @@
+         uint256 sendArtistFee; uint256 sendTreasuryFee; }
+     // BavTrack/BavFees/BavState live in BavRestLibs.sol (size split).
+ 
+-    IERC20 public immutable usdc;
++    IBavUsdc public immutable usdc;
+     address public immutable treasury;
+-    uint256 public immutable minPinPrice; // locked MIN_PIN_PRICE ($0.45)
++    function minPinPrice() external pure returns (uint256) { return MIN_PIN_PRICE; } // locked $0.45
+     function owner() external view returns (address) { return S.owner; }
+     function pendingOwner() external view returns (address) { return S.pendingOwner; }
+     function commissionRouter() external view returns (address) { return S.commissionRouter; }
+@@ -210,10 +203,10 @@
+             || fees_.sendArtistFee != CANON_FEE || fees_.sendTreasuryFee != CANON_FEE)
+             revert FeeScheduleMismatch();
+         if (minPinPrice_ != MIN_PIN_PRICE) revert PinBelowFloor();
+-        usdc = IERC20(usdc_); treasury = treasury_;
++        usdc = IBavUsdc(usdc_); treasury = treasury_;
+         S.fees = BavFees(fees_.mintFee, fees_.sampleFee, fees_.pinFee,
+             fees_.sendArtistFee, fees_.sendTreasuryFee);
+-        minPinPrice = minPinPrice_; S.owner = msg.sender;
++        S.owner = msg.sender;
+         S.nextTokenId = 1; S.nextTrackId = 1;
+     }
+ 
+@@ -255,8 +248,10 @@
+     function createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
+         string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+         uint256 durationMinutes) external notPaused returns (uint256 id) {
+-        return _createTrack(price, contentHash, mediaType, mediaURI, sampleURI,
+-            coverURI, durationMinutes, false);
++        id = BavCoreLib.createTrack(S, S.nextTrackId, S.bindingAttestor != address(0),
++            MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, price, contentHash, mediaType,
++            mediaURI, sampleURI, coverURI, durationMinutes, false);
++        S.nextTrackId = id + 1;
+     }
+     /// @notice Attested path: server that stored the ciphertext signs the
+     /// binding (EIP-191 over bindingHash+chain+registry+expiry). Required
+@@ -271,14 +266,6 @@
+             mediaURI, sampleURI, coverURI, durationMinutes, expiry, sig);
+         S.nextTrackId = id + 1;
+     }
+-    function _createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
+-        string calldata mediaURI, string calldata sampleURI, string calldata coverURI,
+-        uint256 durationMinutes, bool attested) internal returns (uint256 id) {
+-        id = BavCoreLib.createTrack(S, S.nextTrackId, S.bindingAttestor != address(0),
+-            MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, price, contentHash, mediaType,
+-            mediaURI, sampleURI, coverURI, durationMinutes, attested);
+-        S.nextTrackId = id + 1;
+-    }
+     /// Ruling 21A: rights-attested creation (attestor signs rights hash).
+     function createTrackRightsAttested(uint256 price, bytes32 contentHash, bytes32 rightsHash,
+         MediaType mediaType, string calldata mediaURI, string calldata sampleURI,
+@@ -302,7 +289,7 @@
+     }
+     function _recordSlotConsent(address seller, uint256 trackId, uint256 price,
+         uint256 maxBps, uint256 qty, uint256 expiry) internal {
+-        BavCoreLib.recordSlotConsent(S, minPinPrice, seller, trackId, price,
++        BavCoreLib.recordSlotConsent(S, MIN_PIN_PRICE, seller, trackId, price,
+             maxBps, qty, expiry);
+     }
+     function revokeSlotConsent(uint256 trackId, uint256 price) external {
+@@ -356,7 +343,7 @@
+         uint256 storageBytes) external notPaused nonReentrant
+         returns (uint256 partIndex) {
+         if (S.bindingAttestor != address(0)) revert BadAttestation();
+-        return BavTradeLib.addPart(S, IBavUsdc(address(usdc)), treasury,
++        return BavTradeLib.addPart(S, usdc, treasury,
+             MIN_WORK_PRICE, trackId, contentHash, mediaType, mediaURI,
+             durationMinutes, newPrice, storageBytes);
+     }
+@@ -365,7 +352,7 @@
+         uint256 durationMinutes, uint256 newPrice, uint256 storageBytes,
+         uint256 expiry, bytes calldata sig) external notPaused nonReentrant
+         returns (uint256 partIndex) {
+-        return BavTradeLib.addPartAttested(S, IBavUsdc(address(usdc)), treasury,
++        return BavTradeLib.addPartAttested(S, usdc, treasury,
+             MIN_WORK_PRICE, trackId, contentHash, mediaType, mediaURI,
+             durationMinutes, newPrice, storageBytes, expiry, sig);
+     }
+@@ -373,7 +360,7 @@
+         MediaType mediaType, string calldata mediaURI, uint256 durationMinutes,
+         uint256 newPrice, uint256 storageBytes) external notPaused nonReentrant {
+         if (S.bindingAttestor != address(0)) revert BadAttestation();
+-        BavTradeLib.replacePart(S, IBavUsdc(address(usdc)), treasury,
++        BavTradeLib.replacePart(S, usdc, treasury,
+             MIN_WORK_PRICE, trackId, partIndex, contentHash, mediaType,
+             mediaURI, durationMinutes, newPrice, storageBytes);
+     }
+@@ -381,7 +368,7 @@
+         bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
+         uint256 durationMinutes, uint256 newPrice, uint256 storageBytes,
+         uint256 expiry, bytes calldata sig) external notPaused nonReentrant {
+-        BavTradeLib.replacePartAttested(S, IBavUsdc(address(usdc)), treasury,
++        BavTradeLib.replacePartAttested(S, usdc, treasury,
+             MIN_WORK_PRICE, trackId, partIndex, contentHash, mediaType, mediaURI,
+             durationMinutes, newPrice, storageBytes, expiry, sig);
+     }
+@@ -392,28 +379,28 @@
+         bytes32 sampleHash, uint256 storageBytes)
+         external notPaused nonReentrant {
+         if (S.bindingAttestor != address(0)) revert BadAttestation();
+-        BavCoreLib.setSample(S, IBavUsdc(address(usdc)), treasury, trackId,
++        BavCoreLib.setSample(S, usdc, treasury, trackId,
+             sampleURI, sampleHash, storageBytes);
+     }
+     /// Ruling 12A: attested sample update (verified hash/bytes).
+     function setSampleAttested(uint256 trackId, string calldata sampleURI,
+         bytes32 sampleHash, uint256 storageBytes, uint256 expiry,
+         bytes calldata sig) external notPaused nonReentrant {
+-        BavTradeLib.setSampleAttested(S, IBavUsdc(address(usdc)), treasury,
++        BavTradeLib.setSampleAttested(S, usdc, treasury,
+             trackId, sampleURI, sampleHash, storageBytes, expiry, sig);
+     }
+     /// Ruling 6B: tracklist updates with public history (cover: 9A).
+     function setTracklist(uint256 trackId, string calldata tracklistURI,
+         uint256 storageBytes) external notPaused nonReentrant {
+         if (S.bindingAttestor != address(0)) revert BadAttestation();
+-        BavCoreLib.setTracklist(S, IBavUsdc(address(usdc)), treasury,
++        BavCoreLib.setTracklist(S, usdc, treasury,
+             trackId, tracklistURI, storageBytes);
+     }
+     /// Ruling 12A: attested tracklist update (verified URI/bytes).
+     function setTracklistAttested(uint256 trackId, string calldata tracklistURI,
+         uint256 storageBytes, uint256 expiry, bytes calldata sig)
+         external notPaused nonReentrant {
+-        BavTradeLib.setTracklistAttested(S, IBavUsdc(address(usdc)), treasury,
++        BavTradeLib.setTracklistAttested(S, usdc, treasury,
+             trackId, tracklistURI, storageBytes, expiry, sig);
+     }
+     function tracklistOf(uint256 trackId) external view returns (string memory) {
+@@ -558,13 +545,13 @@
+     }
+     function _mint(uint256 trackId, uint256 qty, uint256 expectedFirst, uint256 maxTotal,
+         bytes32[] memory hashes, bytes32 quoteHash) internal {
+-        S.nextTokenId = BavTradeLib.mint(S, IBavUsdc(address(usdc)), treasury, S.nextTokenId,
++        S.nextTokenId = BavTradeLib.mint(S, usdc, treasury, S.nextTokenId,
+             MIN_BULK, MAX_BATCH, trackId, qty, expectedFirst, maxTotal, hashes, quoteHash);
+     }
+ 
+     /// @notice Explicit result codes; artist/repeat are named, never silent.
+     function hearSample(uint256 trackId) external notPaused nonReentrant returns (uint8 code) {
+-        return BavTradeLib.hearSample(S, IBavUsdc(address(usdc)), trackId);
++        return BavTradeLib.hearSample(S, usdc, trackId);
+     }
+     function sampleStatus(address who, uint256 trackId) external view returns (uint8) {
+         return BavCoreLib.sampleStatus(S, who, trackId);
+@@ -572,7 +559,7 @@
+ 
+     // ---- pin / buy (layout 24) ----
+     function pinForSale(uint256 tokenId, uint256 price) external notPaused nonReentrant {
+-        BavTradeLib.pinForSale(S, IBavUsdc(address(usdc)), treasury, minPinPrice, tokenId, price);
++        BavTradeLib.pinForSale(S, usdc, treasury, MIN_PIN_PRICE, tokenId, price);
+     }
+     function unpinFromSale(uint256 tokenId) external { BavCoreLib.unpinFromSale(S, tokenId); }
+     function buyPinned(uint256 tokenId, uint256 maxTotal) external notPaused nonReentrant {
+@@ -586,7 +573,7 @@
+         _buyPinned(tokenId, maxTotal, wotsPkHash);
+     }
+     function _buyPinned(uint256 tokenId, uint256 maxTotal, bytes32 anchor) internal {
+-        BavTradeLib.buyPinned(S, IBavUsdc(address(usdc)), treasury, tokenId, maxTotal, anchor);
++        BavTradeLib.buyPinned(S, usdc, treasury, tokenId, maxTotal, anchor);
+     }
+ 
+     // ---- send/gift: exit transfers survive pause/freeze (layout 25) ----
+@@ -606,7 +593,7 @@
+         _sendCopy(tokenId, to, recipientPkHash);
+     }
+     function _sendCopy(uint256 tokenId, address to, bytes32 anchor) internal {
+-        BavTradeLib.sendCopy(S, IBavUsdc(address(usdc)), treasury, S.paused, tokenId, to, anchor);
++        BavTradeLib.sendCopy(S, usdc, treasury, S.paused, tokenId, to, anchor);
+     }
+     /// @notice Ruling 24B: flat batch fee — one send fee total for the
+     /// batch (quoteTransfer), however many copies (<=100 operational).
+@@ -619,7 +606,7 @@
+         _sendBatch(tokenIds, to, recipientPkHashes);
+     }
+     function _sendBatch(uint256[] calldata tokenIds, address to, bytes32[] memory anchors) internal {
+-        BavTradeLib.sendBatch(S, IBavUsdc(address(usdc)), treasury, S.paused,
++        BavTradeLib.sendBatch(S, usdc, treasury, S.paused,
+             MAX_OPERATIONAL_BATCH, tokenIds, to, anchors);
+     }
+     function transferFrom(address, address, uint256) external pure { revert PlainTransferBlocked(); }
+@@ -767,8 +754,8 @@
+         uint256 pricePerCopy, address affiliate, uint256 commissionBps, uint256 maxTotal,
+         bytes32[] memory anchors, uint256 expiry, bytes calldata buyerSig)
+         internal returns (uint256 total) {
+-        return BavTradeLib.settle(S, IBavUsdc(address(usdc)), treasury, S.commissionRouter,
+-            S.paused, minPinPrice, MAX_OPERATIONAL_BATCH, buyer, seller, trackId, qty,
++        return BavTradeLib.settle(S, usdc, treasury, S.commissionRouter,
++            S.paused, MIN_PIN_PRICE, MAX_OPERATIONAL_BATCH, buyer, seller, trackId, qty,
+             pricePerCopy, affiliate, commissionBps, maxTotal, anchors, expiry, buyerSig);
+     }
+ 

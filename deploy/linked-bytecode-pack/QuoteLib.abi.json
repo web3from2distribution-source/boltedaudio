@@ -1,0 +1,246 @@
+[
+  {
+    "type": "function",
+    "name": "hashQuote",
+    "inputs": [
+      {
+        "name": "q",
+        "type": "tuple",
+        "internalType": "struct QuoteReceipt",
+        "components": [
+          {
+            "name": "registry",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minter",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "trackId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "qty",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pricePerCopy",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "artistAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "treasuryAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "total",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "feeVersion",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expectedFirstTokenId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expiry",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "verify",
+    "inputs": [
+      {
+        "name": "supplied",
+        "type": "tuple",
+        "internalType": "struct QuoteReceipt",
+        "components": [
+          {
+            "name": "registry",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minter",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "trackId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "qty",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pricePerCopy",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "artistAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "treasuryAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "total",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "feeVersion",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expectedFirstTokenId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expiry",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "fresh",
+        "type": "tuple",
+        "internalType": "struct QuoteReceipt",
+        "components": [
+          {
+            "name": "registry",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minter",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "trackId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "qty",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pricePerCopy",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "artistAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "treasuryAmt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "total",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "feeVersion",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expectedFirstTokenId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "expiry",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "suppliedHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "error",
+    "name": "QuoteMismatch",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "StaleQuote",
+    "inputs": []
+  }
+]
