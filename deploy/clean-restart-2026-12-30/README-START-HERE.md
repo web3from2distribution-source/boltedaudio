@@ -27,7 +27,7 @@
 | 4 | BavCoreLib | contracts/v2/BavRestLibs.sol | BavMoveLib, QuoteLib, ValidationLib | 23,131 B |
 | 5 | BavTradeLib | contracts/v2/BavRestLibs.sol | BavCoreLib, BavMoveLib, ValidationLib | 20,870 B |
 | 6 | BavStorageLedger | contracts/v2/BavStorageAndIdentity.sol | nothing | 10,940 B |
-| 7 | BoltedAudioValueRegistryV2 | contracts/v2/BoltedAudioValueRegistryV2.sol | BavCoreLib, BavMoveLib, BavTradeLib; ctor binds step-6 ledger | 23,515 B |
+| 7 | BoltedAudioValueRegistryV2 | contracts/v2/BoltedAudioValueRegistryV2.sol | BavCoreLib, BavMoveLib, BavTradeLib; ctor binds step-6 ledger | 23,271 B |
 | 8 | BavProfileIdentity | contracts/v2/BavStorageAndIdentity.sol | nothing | 2,394 B |
 
 Six audit fixes + residuals 1-4 applied 2026-12-30 before deploy

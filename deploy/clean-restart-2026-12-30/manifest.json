@@ -1034,137 +1034,137 @@
         },
         {
           "library": "BavTradeLib",
-          "start": 3183,
+          "start": 3180,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 3416,
+          "start": 3409,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 3764,
+          "start": 3757,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 3888,
+          "start": 3869,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 4061,
+          "start": 4042,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 4312,
+          "start": 4293,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 4487,
+          "start": 4468,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 4954,
+          "start": 4935,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 5085,
+          "start": 5066,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 5203,
+          "start": 5184,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 5573,
+          "start": 5554,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 5892,
+          "start": 5873,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 6308,
+          "start": 6289,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 6666,
+          "start": 6647,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 6875,
+          "start": 6856,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 7012,
+          "start": 6993,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 7169,
+          "start": 7150,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 7373,
+          "start": 7354,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 7649,
+          "start": 7626,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 8061,
+          "start": 8038,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 8194,
+          "start": 8171,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 8367,
+          "start": 8344,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 8506,
+          "start": 8483,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 8628,
+          "start": 8605,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 8807,
+          "start": 8784,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 9674,
+          "start": 9652,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 10479,
+          "start": 10470,
           "length": 20
         },
         {
@@ -1179,192 +1179,187 @@
         },
         {
           "library": "BavTradeLib",
-          "start": 11640,
+          "start": 11680,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 11920,
+          "start": 11963,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 12122,
+          "start": 12165,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12307,
+          "start": 12350,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12462,
+          "start": 12505,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12684,
+          "start": 12727,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12928,
+          "start": 12971,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 13188,
+          "start": 13231,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 13649,
+          "start": 13692,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 13750,
+          "start": 13793,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 14092,
+          "start": 14135,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 14824,
+          "start": 14867,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 15127,
+          "start": 15170,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 15777,
+          "start": 15820,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 16239,
+          "start": 16282,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 16462,
+          "start": 16505,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 16684,
+          "start": 16727,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 16941,
+          "start": 16984,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 17188,
+          "start": 17231,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 17459,
+          "start": 17502,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 18038,
+          "start": 18029,
+          "length": 20
+        },
+        {
+          "library": "BavCoreLib",
+          "start": 18251,
+          "length": 20
+        },
+        {
+          "library": "BavCoreLib",
+          "start": 18408,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 18273,
+          "start": 18823,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 18495,
-          "length": 20
-        },
-        {
-          "library": "BavCoreLib",
-          "start": 18652,
+          "start": 19122,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 19067,
+          "start": 19533,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 19366,
+          "start": 19785,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 19777,
+          "start": 20286,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 20029,
-          "length": 20
-        },
-        {
-          "library": "BavTradeLib",
-          "start": 20530,
+          "start": 20522,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 20766,
+          "start": 20986,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 21230,
+          "start": 21404,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 21648,
-          "length": 20
-        },
-        {
-          "library": "BavCoreLib",
-          "start": 22668,
+          "start": 22424,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 23214,
+          "start": 22970,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 23468,
+          "start": 23224,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 23963,
+          "start": 23719,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 24013,
+          "start": 23769,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 24154,
+          "start": 23910,
           "length": 20
         }
       ],
@@ -1381,137 +1376,137 @@
         },
         {
           "library": "BavTradeLib",
-          "start": 2265,
+          "start": 2262,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 2498,
+          "start": 2491,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 2846,
+          "start": 2839,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 2970,
+          "start": 2951,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 3143,
+          "start": 3124,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 3394,
+          "start": 3375,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 3569,
+          "start": 3550,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 4036,
+          "start": 4017,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 4167,
+          "start": 4148,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 4285,
+          "start": 4266,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 4655,
+          "start": 4636,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 4974,
+          "start": 4955,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 5390,
+          "start": 5371,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 5748,
+          "start": 5729,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 5957,
+          "start": 5938,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 6094,
+          "start": 6075,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 6251,
+          "start": 6232,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 6455,
+          "start": 6436,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 6731,
+          "start": 6708,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 7143,
+          "start": 7120,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 7276,
+          "start": 7253,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 7449,
+          "start": 7426,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 7588,
+          "start": 7565,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 7710,
+          "start": 7687,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 7889,
+          "start": 7866,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 8756,
+          "start": 8734,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 9561,
+          "start": 9552,
           "length": 20
         },
         {
@@ -1526,192 +1521,187 @@
         },
         {
           "library": "BavTradeLib",
-          "start": 10722,
+          "start": 10762,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 11002,
+          "start": 11045,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 11204,
+          "start": 11247,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 11389,
+          "start": 11432,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 11544,
+          "start": 11587,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 11766,
+          "start": 11809,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12010,
+          "start": 12053,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 12270,
+          "start": 12313,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 12731,
+          "start": 12774,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 12832,
+          "start": 12875,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 13174,
+          "start": 13217,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 13906,
+          "start": 13949,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 14209,
+          "start": 14252,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 14859,
+          "start": 14902,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 15321,
+          "start": 15364,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 15544,
+          "start": 15587,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 15766,
+          "start": 15809,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 16023,
+          "start": 16066,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 16270,
+          "start": 16313,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 16541,
+          "start": 16584,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 17120,
+          "start": 17111,
+          "length": 20
+        },
+        {
+          "library": "BavCoreLib",
+          "start": 17333,
+          "length": 20
+        },
+        {
+          "library": "BavCoreLib",
+          "start": 17490,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 17355,
+          "start": 17905,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 17577,
-          "length": 20
-        },
-        {
-          "library": "BavCoreLib",
-          "start": 17734,
+          "start": 18204,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 18149,
+          "start": 18615,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 18448,
+          "start": 18867,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 18859,
+          "start": 19368,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 19111,
-          "length": 20
-        },
-        {
-          "library": "BavTradeLib",
-          "start": 19612,
+          "start": 19604,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 19848,
+          "start": 20068,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 20312,
+          "start": 20486,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 20730,
-          "length": 20
-        },
-        {
-          "library": "BavCoreLib",
-          "start": 21750,
+          "start": 21506,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 22296,
+          "start": 22052,
           "length": 20
         },
         {
           "library": "BavMoveLib",
-          "start": 22550,
+          "start": 22306,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 23045,
+          "start": 22801,
           "length": 20
         },
         {
           "library": "BavCoreLib",
-          "start": 23095,
+          "start": 22851,
           "length": 20
         },
         {
           "library": "BavTradeLib",
-          "start": 23236,
+          "start": 22992,
           "length": 20
         }
       ],
@@ -1725,9 +1715,9 @@
         }
       ],
       "constructor_args_plain": "usdc=0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359, treasury=0x118Fc9f45223FF1D2a0D4631E141938b2160BB27, storageLedger=<step 6 BavStorageLedger, filled by page>, FeeSchedule=(10000,10000,10000,10000,10000), minPinPrice=450000",
-      "runtime_bytes": 23515,
-      "creation_bytes": 24433,
-      "eip170_margin": 1061,
+      "runtime_bytes": 23271,
+      "creation_bytes": 24189,
+      "eip170_margin": 1305,
       "links_to": [
         "BavMoveLib",
         "BavCoreLib",
@@ -1738,57 +1728,57 @@
           "label": "usdc",
           "value_word_hex": "0000000000000000000000003c499c542cef5e3811e1192ce70d8cc03d5c3359",
           "offsets": [
-            5590,
+            5571,
             10186,
-            12097,
-            13116,
-            13978,
-            15832,
-            16130,
-            17419,
-            18699,
-            19677,
-            22784,
-            23310
+            12140,
+            13159,
+            14021,
+            15875,
+            16173,
+            17175,
+            18455,
+            19433,
+            22540,
+            23066
           ]
         },
         {
           "label": "treasury",
           "value_word_hex": "000000000000000000000000118fc9f45223ff1d2a0d4631e141938b2160bb27",
           "offsets": [
-            5629,
+            5610,
             10225,
-            12143,
-            14018,
-            14664,
-            15872,
-            17458,
-            18738,
-            19716,
-            22833,
-            23350
+            12186,
+            14061,
+            14707,
+            15915,
+            17214,
+            18494,
+            19472,
+            22589,
+            23106
           ]
         },
         {
           "label": "storageLedger",
           "value_word_hex": "0000000000000000000000000000000000000000000000000000000000000000",
           "offsets": [
-            2009,
-            3198,
-            4090,
-            4521,
-            6148,
-            6515,
-            7943,
-            8425,
-            9096,
-            9365,
+            2006,
+            3179,
+            4071,
+            4502,
+            6129,
+            6496,
+            7920,
+            8400,
+            9074,
+            9329,
             9966,
-            10539,
-            12579,
-            14931,
-            16864,
-            18220
+            10560,
+            12622,
+            14974,
+            16891,
+            17976
           ],
           "dynamic_from_step": "BavStorageLedger"
         }

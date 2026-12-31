@@ -261,21 +261,21 @@ contract BoltedAudioValueRegistryV2 {
         string calldata coverURI, uint256 durationMinutes, bool explicit,
         uint256 storageBytes, uint256 expiry, bytes calldata sig)
         external notPaused nonReentrant returns (uint256 id) {
+        id = S.nextTrackId; S.nextTrackId = id + 1;
         id = BavTradeLib.createTrackAttested(S, storageLedger,
-            S.nextTrackId, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
+            id, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
             price, contentHash, mediaType, mediaURI, sampleURI, sampleHash,
             coverURI, durationMinutes, explicit, storageBytes, expiry, sig);
-        S.nextTrackId = id + 1;
     }
     function _createTrack(uint256 price, bytes32 contentHash, MediaType mediaType,
         string calldata mediaURI, string calldata sampleURI, bytes32 sampleHash,
         string calldata coverURI, uint256 durationMinutes, bool explicit,
         uint256 storageBytes) internal returns (uint256 id) {
-        id = BavTradeLib.createPlain(S, storageLedger, S.nextTrackId,
+        id = S.nextTrackId; S.nextTrackId = id + 1;
+        id = BavTradeLib.createPlain(S, storageLedger, id,
             S.bindingAttestor != address(0), MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
             price, contentHash, mediaType, mediaURI, sampleURI, sampleHash,
             coverURI, durationMinutes, explicit, storageBytes);
-        S.nextTrackId = id + 1;
     }
     /// Ruling 21A: rights-attested creation (attestor signs rights hash).
     function createTrackRightsAttested(uint256 price, bytes32 contentHash, bytes32 rightsHash,
@@ -283,12 +283,12 @@ contract BoltedAudioValueRegistryV2 {
         bytes32 sampleHash, string calldata coverURI, uint256 durationMinutes,
         bool explicit, uint256 storageBytes, uint256 expiry,
         bytes calldata sig) external notPaused nonReentrant returns (uint256 id) {
+        id = S.nextTrackId; S.nextTrackId = id + 1;
         id = BavTradeLib.createRights(S, storageLedger,
-            S.nextTrackId, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
+            id, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
             rightsHash, price, contentHash, mediaType, mediaURI, sampleURI,
             sampleHash, coverURI, durationMinutes, explicit, storageBytes,
             expiry, sig);
-        S.nextTrackId = id + 1;
     }
     /// Ruling 19A seller consent for router slot settlement. Seller sets
     /// own consent; campaigns router records it from createCampaign.
@@ -448,11 +448,11 @@ contract BoltedAudioValueRegistryV2 {
         uint256 durationMinutes, bool explicit, uint256 storageBytes)
         external notPaused nonReentrant returns (uint256 id) {
         if (S.bindingAttestor != address(0)) revert BadAttestation();
+        id = S.nextTrackId; S.nextTrackId = id + 1;
         id = BavTradeLib.claimPlain(S, storageLedger,
-            S.nextTrackId, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, v1TrackId,
+            id, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY, v1TrackId,
             price, contentHash, mediaType, mediaURI, sampleURI, sampleHash,
             coverURI, durationMinutes, explicit, storageBytes);
-        S.nextTrackId = id + 1;
     }
     function claimV1GenesisAttested(uint256 v1TrackId, uint256 price,
         bytes32 contentHash, MediaType mediaType, string calldata mediaURI,
@@ -460,12 +460,12 @@ contract BoltedAudioValueRegistryV2 {
         uint256 durationMinutes, bool explicit, uint256 storageBytes,
         uint256 expiry, bytes calldata sig)
         external notPaused nonReentrant returns (uint256 id) {
+        id = S.nextTrackId; S.nextTrackId = id + 1;
         id = BavTradeLib.claimAttested(S, storageLedger,
-            S.nextTrackId, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
+            id, S.bindingAttestor, MIN_WORK_PRICE, MAX_TRACKS_PER_DAY,
             v1TrackId, price, contentHash, mediaType, mediaURI, sampleURI,
             sampleHash, coverURI, durationMinutes, explicit, storageBytes,
             expiry, sig);
-        S.nextTrackId = id + 1;
     }
     /// Ruling 19C: creator rights transfer by propose + accept (the
     /// accepting address may be a multisig). No instant/silent handover;

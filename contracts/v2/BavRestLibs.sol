@@ -291,8 +291,10 @@ library BavMoveLib {
     /// ($0.45/GB-year), $0.01/year minimum. 1 MB = 10,000, 1 GB = 450,000.
     function quoteStorage(uint256 storageBytes) public pure returns (uint256) {
         if (storageBytes == 0 || storageBytes > 1e12) revert BadStorage();
-        uint256 mb = (storageBytes + 999_999) / 1_000_000;
-        uint256 amt = mb * 450;
+        // Ceil to whole MB first, then price: intentional rounding
+        // (quote parity with ledger), not precision loss.
+        // slither-disable-next-line divide-before-multiply
+        uint256 amt = ((storageBytes + 999_999) / 1_000_000) * 450;
         return amt < 10_000 ? 10_000 : amt;
     }
     /// Residual 4: creator storage charge ESCROWS in BavStorageLedger
