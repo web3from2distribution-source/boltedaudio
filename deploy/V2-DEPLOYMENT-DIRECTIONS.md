@@ -49,8 +49,10 @@ sampleHash/explicit/storageBytes parameters; app + Worker updated. No step here 
 NAMING (the mixup, fixed): `BavRestLibs.sol` is a FILE name only —
 there is no contract named BavRestLibs. It contains five libraries:
 QuoteLib, ValidationLib, BavMoveLib, BavCoreLib, BavTradeLib.
-`BavStorageAndIdentity.sol` contains BavStorageLedger and
-BavProfileIdentity. Always use the exact library/contract name and
+`BavStorageLedger.sol` contains BavStorageLedger only and
+`BavProfileIdentity.sol` contains BavProfileIdentity only (split
+2026-12-31, each self-contained for Remix; logic/bytecode unchanged
+except metadata hash). Always use the exact library/contract name and
 step number, never the file name, when recording an address.
 
 ## Compiler (exact, every file)

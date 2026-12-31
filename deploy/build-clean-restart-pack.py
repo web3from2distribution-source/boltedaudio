@@ -22,11 +22,11 @@ STEPS = [
     ("BavMoveLib", "BavRestLibs.sol", "library", "BavMoveLib (library 3 of 5 — links nothing)"),
     ("BavCoreLib", "BavRestLibs.sol", "library", "BavCoreLib (library 4 of 5 — links BavMoveLib + QuoteLib + ValidationLib)"),
     ("BavTradeLib", "BavRestLibs.sol", "library", "BavTradeLib (library 5 of 5 — links BavCoreLib + BavMoveLib + ValidationLib)"),
-    ("BavStorageLedger", "BavStorageAndIdentity.sol", "contract",
+    ("BavStorageLedger", "BavStorageLedger.sol", "contract",
      "BavStorageLedger (residual 4 escrow; price pinned 450 = $0.45/GB-year, grace 90 days)"),
     ("BoltedAudioValueRegistryV2", "BoltedAudioValueRegistryV2.sol", "contract",
      "BoltedAudioValueRegistryV2 (links BavCoreLib + BavMoveLib + BavTradeLib; ctor binds step-6 ledger)"),
-    ("BavProfileIdentity", "BavStorageAndIdentity.sol", "contract", "BavProfileIdentity"),
+    ("BavProfileIdentity", "BavProfileIdentity.sol", "contract", "BavProfileIdentity"),
 ]
 
 def word_addr(a): return "000000000000000000000000" + a[2:].lower()

@@ -2,7 +2,8 @@
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
 import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
-import "../contracts/v2/BavStorageAndIdentity.sol";
+import "../contracts/v2/BavStorageLedger.sol";
+import "../contracts/v2/BavProfileIdentity.sol";
 // Adversarial tests, no forge-std. Compile-checked with solc in this
 // package; execution requires Foundry (forge test) — see logs/compile.txt.
 // Do NOT call these passed until forge output exists.

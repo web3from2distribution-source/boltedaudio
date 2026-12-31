@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
-import "../contracts/v2/BavStorageAndIdentity.sol";
+import "../contracts/v2/BavStorageLedger.sol";
+import "../contracts/v2/BavProfileIdentity.sol";
 import "./BavRest.t.sol"; // MockUSDC2
 
 interface VmR76 { function prank(address) external; function expectRevert() external; }

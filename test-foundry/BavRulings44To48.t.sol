@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
-import "../contracts/v2/BavStorageAndIdentity.sol";
+import "../contracts/v2/BavStorageLedger.sol";
+import "../contracts/v2/BavProfileIdentity.sol";
 import "./BavRest.t.sol";
 interface Vm44 { function prank(address) external; function expectRevert() external;
     function warp(uint256) external; function addr(uint256) external returns(address);
