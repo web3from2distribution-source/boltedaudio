@@ -23,7 +23,7 @@ owned playback never revoked (10A).
   unaffected, no custody; storage auto-renew opt-in + allowance,
   due-only, reserve floor preserved.
 - 44 DECIDED 44A: unverified storage claim expires in 7 days and is
-  reclaimable (unearned refunded); attestor-verified committed manifest
+  reclaimable (unearned credited pull-pattern to prior payer, residual 2; committed storage non-refundable); attestor-verified committed manifest
   makes claim permanent. Storage itself exists/unlimited per 39B.
 - 45 DECIDED: sample mandatory (app + V2 contract ciphertext sample
   required); supply artist/unlimited.
@@ -50,9 +50,10 @@ owned playback never revoked (10A).
 - 54 SUPERSEDED by living-work 5B (2026-12-26): sample may update
   after registration; every change in sample history + on-chain
   SampleChanged. 6B cover/tracklist same. 7A creator pays added
-  storage (1yr at unified $0.45/GB-year on-chain quote); buyers/owners
-  never pay for updates. Cover replacement stays uncharged
-  (presentation fix, allowed while frozen, 9A). Declared
+  storage (1yr at unified $0.45/GB-year, MB-ceil/$0.01-min parity
+  quote, escrowed in BavStorageLedger — residuals 3/4); buyers/owners
+  never pay for updates. Cover replacement is storage-charged too
+  (audit fix 5; presentation fix, allowed while frozen, 9A). Declared
   storageBytes/duration must be attestor/worker-verified against
   actual stored bytes before signing. Storage-ledger in/out/grace
   ruled 2026-12-27 (90 days, locked on-chain); ledger deploys with BAV (ruled 2026-12-27).
@@ -114,12 +115,16 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
   - Storage ledger pricing is ruling 76 (on main dfaee28, kept
     over the local scaled-quote repair): pricePerMbYear = 450
     micro-USDC per decimal MB-year = $0.45/GB-year, $0.01/year
-    minimum, prospective rate, prepayments non-refundable.
-    Unified 2026-12-27: registry quoteStorage (living-work 7A
-    creator charge) is also $0.45/GB-year. Grace ruled 2026-12-27:
+    minimum, prospective rate, committed prepayments non-refundable
+    (expired-uncommitted takeover unearned is pull-credited).
+    Unified 2026-12-27 + residual 3 parity 2026-12-30: registry
+    quoteStorage == ledger quotePrepay(bytes,1) exactly; residual 4:
+    registry charges escrow as committed ledger entries (ledger
+    deploys before registry, bound in registry constructor, app
+    approves ledger; vesting origin-fixed floor-linear, residual 1). Grace ruled 2026-12-27:
     90 days (7776000s), constructor/setPricing reject other values;
     Active->Grace->ExportOnly, never delete. Owner ruled 2-of-3
-    multisig; signer/attestor addresses recorded; Safe address supplied 2026-12-29 (unverified, verify owners/threshold before handoff). Five libraries reported deployed 2026-12-29; Registry/ledger/identity not deployed; Option A (keep deployed libraries) chosen 2026-12-30.
+    multisig; signer/attestor addresses recorded; Safe address supplied 2026-12-29 (unverified, verify owners/threshold before handoff). Five library addresses reported 2026-12-29 PROVEN WRONG on Polygon 2026-12-30; NO V2 library or contract deployed; Option A void; clean restart deploys all 8 in order.
     Ledger deploys with BAV (ruled 2026-12-27).
   - Config defaults wired: PUBLIC_BASE_URL set to live Worker
     origin in wrangler.toml; ENTRY_REQUIRED/REGISTRY_V2 flip only
@@ -127,5 +132,5 @@ it). Deploy/app/worker/node ABIs must flip together with this ABI.
   - Fiat escrow policy + fail-closed /fiatCheckout stub built
     (escrowState, operator dispute windows) and ruled dormant for
     crypto-only launch 2026-12-27; provider is post-launch only.
-- Still open (genuine blockers): verify Safe owners/threshold + library links on-chain (pack Step 0), attestor /attest check, browser staging, Registry/ledger/identity deployment + wiring + flip. Fiat provider is not a blocker. (Exodus review excluded by
+- Still open (genuine blockers): verify Safe owners/threshold, deploy all 5 libraries + Registry/ledger/identity from clean-restart pack with byte-exact verification, attestor /attest check, browser staging, wiring + flip. Fiat provider is not a blocker. (Exodus review excluded by
   Mr. Redd 2026-12-27 for current BAV sequence.)

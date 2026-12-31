@@ -19,8 +19,12 @@ interface IERC20S {
 /// committed media can NEVER be deleted by sweep/expiry (sweepAllowed=false
 /// forever once committed). Expiry moves Active -> Grace -> ExportOnly:
 /// new sales/key-release policy is D-STORAGE-EXPIRY, deletion is not an
-/// option in any state. Storage prepayments are non-refundable; earned
-/// amounts vest linearly to the configured payee.
+/// option in any state. Committed storage prepayments are
+/// non-refundable; earned amounts vest linearly to the configured
+/// payee. The one refund is an expired UNcommitted claim taken over
+/// by another payer: unearned money is credited pull-pattern to the
+/// prior payer (residual 2), never pushed during takeover. Registry
+/// storage charges escrow here as committed entries (residual 4).
 contract BavStorageLedger is IStorageAttestor {
     enum State { None, Prepaid, Active, Grace, ExportOnly }
     struct Entry { address payer; uint256 bytesStored; uint256 balance;
@@ -30,13 +34,17 @@ contract BavStorageLedger is IStorageAttestor {
     struct Attestation { address attestor; uint256 bytesStored; bytes32 manifestHash; uint256 asOf; }
     /// Ruling 20A: each prepay is its own linear-vesting tranche, so a
     /// renewal never dilutes/slows vesting of earlier money.
-    struct Tranche { uint256 amount; uint256 start; uint256 end; }
+    struct Tranche { uint256 amount; uint256 start; uint256 end;
+        uint256 released; } // residual 1: origin-fixed exact vesting
 
     IERC20S public immutable usdc;
     address public owner;
     address public pendingOwner;
     address public attestor; // storage provider / scrubber signer role
-    uint256 public pricePerMbYear; // micro-USDC per decimal MB-year; ruling 76 rate 450
+    uint256 public pricePerMbYear; // pinned, see CANON_PRICE
+    uint256 public constant CANON_PRICE = 450; // fix 5: $0.45/GB-year, not governable
+    uint256 public wiringDeadline; // fix 2
+    uint256 public pendingOwnerEta; // fix 6
     uint256 public constant BYTES_PER_MB = 1_000_000;
     uint256 public constant MIN_STORAGE_USDC_PER_YEAR = 10_000; // $0.01, tax included
     bool public constant STORAGE_PRICE_INCLUDES_TAX = true;
@@ -59,6 +67,13 @@ contract BavStorageLedger is IStorageAttestor {
     mapping(address => bool) public autoRenewEnabled; // payer opt-in
     address public pendingAttestor; uint256 public attestorEta;
     address public pendingEarnedPayee; uint256 public earnedPayeeEta;
+    /// Residual 4: only the wired registry may escrow creator storage
+    /// charges via prepayFor. Wired instant inside the 7-day window,
+    /// timelocked rotation after (same rule as attestor/payee).
+    address public registry; address public pendingRegistry;
+    uint256 public registryEta;
+    /// Residual 2: pull-pattern unearned takeover refunds.
+    mapping(address => uint256) public pendingUnearnedRefund;
     bool private _earnedPayeeWired;
     uint256 public pendingPricePerMbYear; uint256 public pendingGraceSeconds;
     uint256 public pricingEta;
@@ -76,25 +91,35 @@ contract BavStorageLedger is IStorageAttestor {
     event GovernanceProposed(bytes32 indexed what, address indexed who, uint256 eta);
     event OwnerAccepted(address indexed owner);
     event EarnedPayeeSet(address indexed payee);
+    event ClaimTakeoverRefund(bytes32 indexed contentHash, address indexed priorPayer,
+        uint256 unearnedRefunded, uint256 earnedRetained);
+    event UnearnedRefundCredited(address indexed priorPayer, uint256 amount);
+    event UnearnedRefundWithdrawn(address indexed payer, uint256 amount);
+    event StorageEscrowed(bytes32 indexed escrowId, address indexed payer,
+        uint256 bytesStored, uint256 amount, uint256 paidUntil, uint256 graceUntil);
+    event RegistrySet(address indexed registry);
 
     error NotOwner(); error ZeroAddr(); error BadAmount(); error NotPayer();
     error AlreadyCommitted(); error NotAttestor(); error Reentrant(); error NoEntry();
-    error ReserveFloor(); error NotDue(); error Timelock(); error NoRefund();
+    error ReserveFloor(); error NotDue(); error Timelock(); error NoRefund(); error NotRegistry();
 
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
     modifier nonReentrant() { if (_lock) revert Reentrant(); _lock = true; _; _lock = false; }
 
     constructor(address usdc_, uint256 pricePerMbYear_, uint256 graceSeconds_) {
-        if (usdc_ == address(0) || pricePerMbYear_ == 0 || graceSeconds_ != STORAGE_GRACE_SECONDS) revert ZeroAddr();
+        if (usdc_ == address(0) || pricePerMbYear_ != CANON_PRICE
+            || graceSeconds_ != STORAGE_GRACE_SECONDS) revert ZeroAddr();
         usdc = IERC20S(usdc_); owner = msg.sender; earnedPayee = msg.sender;
         pricePerMbYear = pricePerMbYear_; graceSeconds = graceSeconds_;
+        wiringDeadline = block.timestamp + 7 days;
     }
     /// Ruling 42A + 2026-12-27: owner is a 2-of-3 multisig (config
     /// placeholders in deploy/owner-config.json; signers TBD by Mr. Redd); initial wiring is
     /// instant at deploy, every later rotation is timelocked + public.
     function setAttestor(address a) external onlyOwner {
         if (a == address(0)) revert ZeroAddr();
-        if (attestor == address(0)) { attestor = a; return; }
+        if (attestor == address(0) && block.timestamp <= wiringDeadline) {
+            attestor = a; return; } // fix 2: later first-set is timelocked
         pendingAttestor = a; attestorEta = block.timestamp + GOVERNANCE_DELAY;
         emit GovernanceProposed("attestor", a, attestorEta);
     }
@@ -106,7 +131,7 @@ contract BavStorageLedger is IStorageAttestor {
     }
     function setEarnedPayee(address a) external onlyOwner {
         if (a == address(0)) revert ZeroAddr();
-        if (!_earnedPayeeWired) {
+        if (!_earnedPayeeWired && block.timestamp <= wiringDeadline) {
             _earnedPayeeWired = true;
             earnedPayee = a; emit EarnedPayeeSet(a); return; // deploy wiring
         }
@@ -117,26 +142,60 @@ contract BavStorageLedger is IStorageAttestor {
         if (pendingEarnedPayee == address(0) || block.timestamp < earnedPayeeEta
             || block.timestamp > earnedPayeeEta + 7 days)
             revert Timelock();
-        earnedPayee = pendingEarnedPayee; pendingEarnedPayee = address(0);
+        earnedPayee = pendingEarnedPayee; _earnedPayeeWired = true;
+        pendingEarnedPayee = address(0);
         earnedPayeeEta = 0; emit EarnedPayeeSet(earnedPayee);
     }
+    function setRegistry(address a) external onlyOwner {
+        if (a == address(0)) revert ZeroAddr();
+        if (registry == address(0) && block.timestamp <= wiringDeadline) {
+            registry = a; emit RegistrySet(a); return; }
+        pendingRegistry = a; registryEta = block.timestamp + GOVERNANCE_DELAY;
+        emit GovernanceProposed("registry", a, registryEta);
+    }
+    function executeRegistryRotation() external onlyOwner {
+        if (pendingRegistry == address(0) || block.timestamp < registryEta
+            || block.timestamp > registryEta + 7 days) revert Timelock();
+        registry = pendingRegistry; pendingRegistry = address(0); registryEta = 0;
+        emit RegistrySet(registry);
+    }
+    function cancelRegistryProposal() external onlyOwner {
+        pendingRegistry = address(0); registryEta = 0; }
     function trancheCount(bytes32 h) external view returns (uint256) { return _tranches[h].length; }
     function proposeOwner(address next) external onlyOwner {
-        if (next == address(0)) revert ZeroAddr(); pendingOwner = next; emit OwnerProposed(next); }
+        if (next == address(0)) revert ZeroAddr();
+        pendingOwner = next; pendingOwnerEta = block.timestamp + 7 days;
+        emit OwnerProposed(next); }
+    function cancelOwnerProposal() external onlyOwner {
+        pendingOwner = address(0); pendingOwnerEta = 0; }
+    function cancelAttestorProposal() external onlyOwner {
+        pendingAttestor = address(0); attestorEta = 0; }
+    function cancelEarnedPayeeProposal() external onlyOwner {
+        pendingEarnedPayee = address(0); earnedPayeeEta = 0; }
+    function cancelPricingProposal() external onlyOwner {
+        pendingPricePerMbYear = 0; pendingGraceSeconds = 0; pricingEta = 0; }
     function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); emit OwnerAccepted(owner); }
+        if (msg.sender != pendingOwner || block.timestamp > pendingOwnerEta)
+            revert NotOwner();
+        owner = msg.sender; pendingOwner = address(0); pendingOwnerEta = 0;
+        emit OwnerAccepted(owner); }
+    /// Residual 1: earned is always floor(amount * elapsed / duration)
+    /// from the tranche ORIGIN, minus already-released. Repeated
+    /// settles can never accelerate vesting by re-basing/rounding.
+    function _earnedOf(Tranche storage t) internal view returns (uint256) {
+        if (block.timestamp <= t.start) return 0;
+        if (block.timestamp >= t.end) return t.amount;
+        return t.amount * (block.timestamp - t.start) / (t.end - t.start);
+    }
     function _settle(bytes32 contentHash, Entry storage e) internal {
         Tranche[] storage ts = _tranches[contentHash];
         for (uint256 i = 0; i < ts.length; i++) {
             Tranche storage t = ts[i];
-            if (t.amount == 0) continue;
-            if (block.timestamp >= t.end) {
-                e.claimable += t.amount; e.vestingAmount -= t.amount; t.amount = 0;
-            } else if (block.timestamp > t.start) {
-                uint256 earned = t.amount - t.amount * (t.end - block.timestamp) / (t.end - t.start);
-                e.claimable += earned; e.vestingAmount -= earned; t.amount -= earned;
-                t.start = block.timestamp;
+            uint256 earnedTotal = _earnedOf(t);
+            if (earnedTotal > t.released) {
+                uint256 earned = earnedTotal - t.released;
+                t.released = earnedTotal;
+                e.claimable += earned; e.vestingAmount -= earned;
             }
         }
         e.vestingStart = block.timestamp;
@@ -145,14 +204,15 @@ contract BavStorageLedger is IStorageAttestor {
         Tranche[] storage ts = _tranches[contentHash];
         for (uint256 i = 0; i < ts.length; i++) {
             Tranche storage t = ts[i];
-            if (t.amount == 0 || block.timestamp >= t.end) continue;
-            total += block.timestamp <= t.start ? t.amount
-                : t.amount * (t.end - block.timestamp) / (t.end - t.start);
+            uint256 earnedTotal = _earnedOf(t);
+            uint256 settled = earnedTotal > t.released ? earnedTotal : t.released;
+            total += t.amount - settled;
         }
     }
     /// Pricing changes are timelocked (42A): propose, wait, execute.
     function setPricing(uint256 p, uint256 g) external onlyOwner {
-        if (p == 0 || g != STORAGE_GRACE_SECONDS) revert BadAmount(); // grace ruled 90d, not governable
+        if (p != CANON_PRICE || g != STORAGE_GRACE_SECONDS) revert BadAmount();
+        // fix 5: price AND grace pinned; a different rate is a new deployment
         pendingPricePerMbYear = p; pendingGraceSeconds = g;
         pricingEta = block.timestamp + GOVERNANCE_DELAY;
         emit GovernanceProposed("pricing", msg.sender, pricingEta);
@@ -177,11 +237,6 @@ contract BavStorageLedger is IStorageAttestor {
     function quotePrepay(uint256 bytesStored, uint256 years_) public view returns (uint256) {
         return _quote(pricePerMbYear, bytesStored, years_);
     }
-    /// @notice Quote a new prepayment or renewal at the current prospective rate.
-    function quotePrepayFor(bytes32, uint256 bytesStored, uint256 years_)
-        public view returns (uint256) {
-        return quotePrepay(bytesStored, years_);
-    }
     function prepay(bytes32 contentHash, uint256 bytesStored, uint256 years_) external nonReentrant {
         if (contentHash == bytes32(0) || bytesStored == 0 || years_ == 0) revert BadAmount();
         Entry storage e = entries[contentHash];
@@ -191,11 +246,24 @@ contract BavStorageLedger is IStorageAttestor {
             && e.payer != msg.sender;
         uint256 amount = quotePrepay(bytesStored, years_);
         if (takeover) {
+            // Fix 1 + residual 2: settle earned to claimable; CREDIT
+            // the unearned remainder pull-pattern to the prior payer.
+            // A blacklisted/contract prior payer can never block the
+            // takeover; they withdraw when able.
+            address priorPayer = e.payer;
             _settle(contentHash, e);
-            uint256 retained = e.balance;
+            uint256 unearned = 0;
+            Tranche[] storage ts = _tranches[contentHash];
+            for (uint256 i = 0; i < ts.length; i++) unearned += ts[i].amount - ts[i].released;
+            uint256 retained = e.claimable;
             delete _tranches[contentHash];
             entries[contentHash] = Entry(address(0),0,retained,0,0,bytes32(0),false,State.None,0,0,retained);
             e = entries[contentHash];
+            if (unearned > 0) {
+                pendingUnearnedRefund[priorPayer] += unearned;
+                emit UnearnedRefundCredited(priorPayer, unearned);
+            }
+            emit ClaimTakeoverRefund(contentHash, priorPayer, unearned, retained);
         }
         if (e.payer == address(0)) { e.payer = msg.sender; e.bytesStored = bytesStored; e.state = State.Prepaid; }
         else {
@@ -209,11 +277,65 @@ contract BavStorageLedger is IStorageAttestor {
         if (e.vestingStart == 0) e.vestingStart = block.timestamp;
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
         e.paidUntil = base + years_ * 365 days;
-        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil));
+        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil, 0));
         e.graceUntil = e.paidUntil + graceSeconds;
         if (e.committed) e.state = State.Active;
         require(usdc.transferFrom(msg.sender, address(this), amount), "USDC");
         emit Prepaid(contentHash, msg.sender, amount, e.paidUntil);
+    }
+    /// Residual 2: prior payer pulls their credited unearned refund.
+    /// Committed storage stays non-refundable (refundUnused reverts).
+    function withdrawUnearnedRefund() external nonReentrant returns (uint256 amount) {
+        amount = pendingUnearnedRefund[msg.sender];
+        if (amount == 0) revert NoRefund();
+        pendingUnearnedRefund[msg.sender] = 0;
+        require(usdc.transfer(msg.sender, amount), "USDC");
+        emit UnearnedRefundWithdrawn(msg.sender, amount);
+    }
+    /// Residual 4: registry escrows one creator storage charge as a
+    /// COMMITTED entry: paidUntil/grace/never-delete apply from birth,
+    /// amount vests linearly to earnedPayee, creator==treasury pays
+    /// like everyone (no free self-leg). Pulls USDC from the payer
+    /// (app approves THIS ledger for storage actions). escrowId is
+    /// unique per registry charge; committed reuse reverts. A squatted
+    /// UNcommitted entry on the predictable escrowId gets takeover
+    /// treatment (earned retained, unearned pull-credited) so a
+    /// stranger can never block a registry charge. One year only.
+    function prepayFor(bytes32 escrowId, address payer, uint256 bytesStored,
+        uint256 years_) external nonReentrant returns (uint256 amount) {
+        if (msg.sender != registry) revert NotRegistry();
+        if (escrowId == bytes32(0) || payer == address(0) || years_ != 1)
+            revert BadAmount();
+        Entry storage e = entries[escrowId];
+        uint256 retained = 0;
+        if (e.payer != address(0)) {
+            if (e.committed) revert AlreadyCommitted();
+            address priorPayer = e.payer;
+            _settle(escrowId, e);
+            uint256 unearned = 0;
+            Tranche[] storage ts = _tranches[escrowId];
+            for (uint256 i = 0; i < ts.length; i++)
+                unearned += ts[i].amount - ts[i].released;
+            retained = e.claimable;
+            delete _tranches[escrowId];
+            claimExpiresAt[escrowId] = 0;
+            if (unearned > 0) {
+                pendingUnearnedRefund[priorPayer] += unearned;
+                emit UnearnedRefundCredited(priorPayer, unearned);
+            }
+            emit ClaimTakeoverRefund(escrowId, priorPayer, unearned, retained);
+        }
+        amount = quotePrepay(bytesStored, years_);
+        uint256 paidUntil = block.timestamp + years_ * 365 days;
+        entries[escrowId] = Entry(payer, bytesStored, amount + retained,
+            paidUntil, paidUntil + graceSeconds, escrowId, true,
+            State.Active, amount, block.timestamp, retained);
+        _tranches[escrowId].push(Tranche(amount, block.timestamp, paidUntil, 0));
+        require(usdc.transferFrom(payer, address(this), amount), "USDC");
+        emit Prepaid(escrowId, payer, amount, paidUntil);
+        emit Committed(escrowId, escrowId, bytesStored);
+        emit StorageEscrowed(escrowId, payer, bytesStored, amount,
+            paidUntil, paidUntil + graceSeconds);
     }
     /// Rulings 7-8 reserve auto-pay: payer opts in once and grants a
     /// bounded USDC allowance; funds stay in the payer's wallet (no
@@ -242,7 +364,7 @@ contract BavStorageLedger is IStorageAttestor {
         e.balance += amount; e.vestingAmount += amount;
         uint256 base = e.paidUntil > block.timestamp ? e.paidUntil : block.timestamp;
         e.paidUntil = base + years_ * 365 days;
-        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil));
+        _tranches[contentHash].push(Tranche(amount, base, e.paidUntil, 0));
         e.graceUntil = e.paidUntil + graceSeconds;
         if (e.committed) e.state = State.Active;
         require(usdc.transferFrom(e.payer, address(this), amount), "USDC");
@@ -287,6 +409,22 @@ contract BavStorageLedger is IStorageAttestor {
         require(usdc.transfer(earnedPayee, amount), "USDC"); // 20A fixed payee
         emit EarnedClaimed(contentHash, earnedPayee, amount);
     }
+    /// Batch earned claim: many small escrow entries (covers/tracklists
+    /// at the $0.01 minimum) would strand dust if claimed one by one.
+    function claimEarnedBatch(bytes32[] calldata contentHashes)
+        external nonReentrant returns (uint256 total) {
+        if (msg.sender != owner && msg.sender != attestor) revert NotAttestor();
+        for (uint256 i = 0; i < contentHashes.length; i++) {
+            Entry storage e = entries[contentHashes[i]];
+            _settle(contentHashes[i], e);
+            uint256 amount = e.claimable;
+            if (amount == 0) continue;
+            e.claimable = 0; e.balance -= amount; total += amount;
+            emit EarnedClaimed(contentHashes[i], earnedPayee, amount);
+        }
+        if (total == 0) revert BadAmount();
+        require(usdc.transfer(earnedPayee, total), "USDC");
+    }
     function attestStored(bytes32 contentHash, uint256 bytesStored, bytes32 manifestHash, uint256 asOf)
         external returns (bool) {
         if (msg.sender != attestor) revert NotAttestor();
@@ -317,17 +455,27 @@ contract BavProfileIdentity {
         uint256 updatedAt; }
     address public owner;
     address public pendingOwner;
+    uint256 public pendingOwnerEta; // fix 6
     mapping(address => Profile) public profiles;
+    event OwnerProposed(address indexed pendingOwner);
+    event OwnerAccepted(address indexed owner);
     event ProfileSet(address indexed who, bytes32 indexed nameHash, bytes32 metadataHash);
     event NameReleased(address indexed who, bytes32 indexed nameHash);
     error NotOwner(); error BadSignature(); error StaleProfile(); error NoProfile();
     constructor() { owner = msg.sender; }
     function proposeOwner(address next) external {
         if (msg.sender != owner) revert NotOwner();
-        if (next == address(0)) revert NotOwner(); pendingOwner = next; }
+        if (next == address(0)) revert NotOwner();
+        pendingOwner = next; pendingOwnerEta = block.timestamp + 7 days;
+        emit OwnerProposed(next); }
+    function cancelOwnerProposal() external {
+        if (msg.sender != owner) revert NotOwner();
+        pendingOwner = address(0); pendingOwnerEta = 0; }
     function acceptOwnership() external {
-        if (msg.sender != pendingOwner || pendingOwner == address(0)) revert NotOwner();
-        owner = msg.sender; pendingOwner = address(0); }
+        if (msg.sender != pendingOwner || pendingOwner == address(0)
+            || block.timestamp > pendingOwnerEta) revert NotOwner();
+        owner = msg.sender; pendingOwner = address(0); pendingOwnerEta = 0;
+        emit OwnerAccepted(owner); }
 
     function profileDigest(address who, bytes32 nameHash, bytes32 metadataHash, uint256 expiry)
         public view returns (bytes32) {

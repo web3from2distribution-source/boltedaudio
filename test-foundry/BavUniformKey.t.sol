@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
 import "./BavRest.t.sol";
 interface Vm3 { function prank(address) external; function expectRevert() external;
@@ -8,18 +9,18 @@ interface Vm3 { function prank(address) external; function expectRevert() extern
     function sign(uint256,bytes32) external returns(uint8,bytes32,bytes32); }
 contract BavUniformKeyTest {
     Vm3 vm = Vm3(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger; BoltedCommissionCampaignsV2 camp;
     address artist=address(0xA1); address fan=address(0xF1); address guest=address(0x61);
     address treasury=address(0x7); address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
-          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury, address(ledger),
+          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000); ledger.setRegistry(address(reg));
         camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
         address[4] memory who=[artist,fan,guest,affiliate];
-        for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
-        vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);}
+        vm.prank(artist); track=reg.createTrack(570000, bytes32(uint256(0x7A4C)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     // Buyer-signed slot intent (see BavLoopholeFixes signIntent pattern).
@@ -75,7 +76,7 @@ contract BavUniformKeyTest {
         // Campaign buys settle only on a buyer-signed intent (expiry+sig
         // binding qty/price/affiliate/bps/maxTotal/anchors): buyers need keys.
         uint fanPk=0xF1F1; fan=vm.addr(fanPk);
-        usdc.mint(fan,100000000); vm.prank(fan); usdc.approve(address(reg),type(uint256).max);
+        usdc.mint(fan,100000000); vm.prank(fan); usdc.approve(address(reg),type(uint256).max); vm.prank(fan); usdc.approve(address(ledger), type(uint256).max);
         uint expiry=block.timestamp+600;
         bytes memory sig=signIntent(fanPk,artist,2,570000,address(0),0,1160000,hashes(2,3100),expiry);
         vm.prank(fan); camp.buySlotDirectAndAnchor(id,2,1160000,hashes(2,3100),expiry,sig);
@@ -83,7 +84,7 @@ contract BavUniformKeyTest {
         vm.prank(affiliate); camp.joinCampaign(id,500);
         vm.prank(affiliate); camp.pinSlot(id);
         uint guestPk=0x6161; guest=vm.addr(guestPk);
-        usdc.mint(guest,100000000); vm.prank(guest); usdc.approve(address(reg),type(uint256).max);
+        usdc.mint(guest,100000000); vm.prank(guest); usdc.approve(address(reg),type(uint256).max); vm.prank(guest); usdc.approve(address(ledger), type(uint256).max);
         sig=signIntent(guestPk,artist,2,570000,affiliate,1000,1160000,hashes(2,3200),expiry);
         vm.prank(guest); camp.buySlotViaAffiliateProfileAndAnchor(id,affiliate,2,1160000,hashes(2,3200),expiry,sig);
         require(reg.canPlay(3,guest)&&reg.canPlay(4,guest),"affiliate slot keys immediate");

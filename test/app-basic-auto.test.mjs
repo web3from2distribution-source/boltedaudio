@@ -37,9 +37,9 @@ const needles = [
   'exit send fees are waived while paused/frozen/delisted',
   'Price changes are prospective only','copies already minted keep the price they were minted at',
   'function setPrice(uint256 trackId, uint256 price)','function tokenMintPrice(uint256) view returns (uint256)',
-  'function setCover(uint256 trackId, string coverURI)','event CoverChanged(uint256 indexed trackId',
+  'function setCover(uint256 trackId, string coverURI, uint256 storageBytes)','event CoverChanged(uint256 indexed trackId',
   'presentation only','never an unlock proof','permanent cover history',
-  'method: REGISTRY_V2 ? "setCover" : "updateTrackURIs"',
+  'coverMethod = "setCoverAttested"',
   // Loophole-scan High fixes: ABI split, fail-closed entry, SRI/CSP.
   'const REGISTRY_ABI_V1 = [', 'const REGISTRY_ABI_V2 = [',
   'const CAMPAIGNS_ABI_V1 = [', 'const CAMPAIGNS_ABI_V2 = [',
@@ -59,15 +59,20 @@ const needles = [
   'async function playStreamed(released, mediaType, label, onEnded = null)',
   'async function requestPlayStream(tokenId, line, partIndex = 0)',
   // Living-work rulings 1-7.
-  'function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)',
-  'function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)',
+  'function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit)',
+  'function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit)',
   'function setSample(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes)',
   'function setTracklist(uint256 trackId, string tracklistURI, uint256 storageBytes)',
   'Added storage (you pay, 1 year)', 'owners pay nothing',
-  'uint256 durationMinutes) returns (uint256 id)',
+  // Residuals 2-4: ledger escrow spender, quote parity, pull refund.
+  'const STORAGE_LEDGER_ADDRESS', 'function storageQuoteUsdc(storageBytes)',
+  'spender: STORAGE_LEDGER_ADDRESS', 'escrowed in the BavStorageLedger',
+  'pendingUnearnedRefund(address)', 'withdrawUnearnedRefund()',
+  'id="claimStorageRefundBtn"', 'rounded up to whole decimal MB, $0.01 minimum',
+  'bool explicit, uint256 storageBytes) returns (uint256 id)',
   'existing owners get additions free and hear the newest sequence',
   'no part can be silently deleted', 'id="shuffleBtn"', 'id="repeatBtn"',
-  'buyers cannot reorder the work', 'async function updateLivingWork(track, file, mode, partNumber, priceText)',
+  'buyers cannot reorder the work', 'async function updateLivingWork(track, file, mode, partNumber, priceText, explicit)',
   'decrypted and watermarked on the server',
   'the track key never reached this browser',
   'refusing playback: server sent a raw key (ruling 13 violation)',
@@ -84,7 +89,7 @@ const needles = [
   'one fee for the whole batch, not per copy',
 ];
 for (const n of needles) assert.ok(html.includes(n), `missing ${n}`);
-const goneList = ['playEncrypted','requestPlayKey','currentKeyBytes','decrypts in memory only','id="refreshMarket"','id="refreshLibrary"','id="anchorKeyFileBtn"',
+const goneList = ['450000n + 999999999n','playEncrypted','requestPlayKey','currentKeyBytes','decrypts in memory only','id="refreshMarket"','id="refreshLibrary"','id="anchorKeyFileBtn"',
   'nothing auto-syncs','pinned sales minimum $0.10','Frozen — playback blocked',
   'playback is blocked','function createAccount',
   // 26A: no blind message signing; 31A: no external cover input/path;
@@ -129,7 +134,7 @@ console.log(`app-basic-auto: ${needles.length + goneList.length} assertions pass
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function anchorBatch(uint256[] tokenIds, bytes32[] pkHashes)'));
   assert.ok(!has(abis.REGISTRY_ABI_V2, 'anchorTokenWotsBatch'), 'V2 has no anchorTokenWotsBatch');
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function setPrice(uint256 trackId, uint256 price)'));
-  assert.ok(has(abis.REGISTRY_ABI_V2, 'function setCover(uint256 trackId, string coverURI)'));
+  assert.ok(has(abis.REGISTRY_ABI_V2, 'function setCover(uint256 trackId, string coverURI, uint256 storageBytes)'));
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function registerProfile()'), 'V2 profile is registerProfile(), no createAccount');
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function addPart('), 'V2 living addPart');
   assert.ok(has(abis.REGISTRY_ABI_V2, 'function replacePart('), 'V2 living replacePart');

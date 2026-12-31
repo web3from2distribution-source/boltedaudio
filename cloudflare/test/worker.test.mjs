@@ -1721,6 +1721,7 @@ passed++; console.log("ok - sponsor enabled without cap fails closed (11A)");
   const f = { artist: artist.address, contentHash: masterHash,
     mediaURI: up.json.mediaURI, mediaType: 1, price: 570000,
     durationMinutes: 57, sampleURI: up.json.sampleURI,
+    sampleHash: "0x" + "5a".repeat(32), explicit: true, storageBytes: 12345,
     coverURI: "https://keys.example/cover/" + "ab".repeat(32) + ".jpg",
     registry, expiry: 9999999999 };
   const bh = ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(
@@ -1729,11 +1730,11 @@ passed++; console.log("ok - sponsor enabled without cap fails closed (11A)");
      ethers.keccak256(ethers.toUtf8Bytes(f.mediaURI)), 1]));
   const wantGenesis = ethers.keccak256(
     ethers.AbiCoder.defaultAbiCoder().encode(
-      ["bytes32", "uint256", "uint256", "bytes32", "bytes32",
-       "uint256", "address", "uint256"],
+      ["bytes32", "uint256", "uint256", "bytes32", "bytes32", "bytes32",
+       "bool", "uint256", "uint256", "address", "uint256"],
       [bh, 570000, 57, ethers.keccak256(ethers.toUtf8Bytes(f.sampleURI)),
-       ethers.keccak256(ethers.toUtf8Bytes(f.coverURI)), 137, registry,
-       f.expiry]));
+       f.sampleHash, ethers.keccak256(ethers.toUtf8Bytes(f.coverURI)),
+       true, 12345, 137, registry, f.expiry]));
   ok("attestation genesis digest matches contract ABI (12A)",
     toHex(attestationDigest("createTrack", f)) === wantGenesis);
   const attKey = "0x" + "01".repeat(32);

@@ -24,22 +24,20 @@ contract BavContractGapsTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000); ledger.setRegistry(address(reg));
         camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
-        ledger = new BavStorageLedger(address(usdc), 1, 90 days);
         ident = new BavProfileIdentity();
         address[4] memory who = [artist, fan, guest, affiliate];
         for (uint256 i = 0; i < 4; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
             vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
-        track = reg.createTrack(570_000, bytes32(uint256(0x7A4C)), MediaType.MP4,
-            "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        track = reg.createTrack(570_000, bytes32(uint256(0x7A4C)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -206,7 +204,7 @@ contract BavContractGapsTest {
         // Campaign buys settle only on a buyer-signed intent (expiry+sig
         // binding qty/price/affiliate/bps/maxTotal/anchors): buyers need keys.
         uint256 fanPk = 0xF1F1; fan = vm.addr(fanPk);
-        usdc.mint(fan, 100_000_000); vm.prank(fan); usdc.approve(address(reg), type(uint256).max);
+        usdc.mint(fan, 100_000_000); vm.prank(fan); usdc.approve(address(reg), type(uint256).max); vm.prank(fan); usdc.approve(address(ledger), type(uint256).max);
         uint256 expiry = block.timestamp + 600;
         uint256 bFan = usdc.balanceOf(fan); uint256 bAff = usdc.balanceOf(affiliate);
         uint256 bArt = usdc.balanceOf(artist); uint256 bTr = usdc.balanceOf(treasury);
@@ -225,7 +223,7 @@ contract BavContractGapsTest {
         vm.prank(fan); reg.anchorTokenWots(1, bytes32(uint256(11101)));
         require(reg.canPlay(1, fan), "slot copy plays after anchor");
         uint256 guestPk = 0x6161; guest = vm.addr(guestPk);
-        usdc.mint(guest, 100_000_000); vm.prank(guest); usdc.approve(address(reg), type(uint256).max);
+        usdc.mint(guest, 100_000_000); vm.prank(guest); usdc.approve(address(reg), type(uint256).max); vm.prank(guest); usdc.approve(address(ledger), type(uint256).max);
         sig = signIntent(guestPk, artist, 1, 570_000, address(0), 0,
             580_000, new bytes32[](0), expiry);
         vm.prank(guest); camp.buySlotDirect(id, 1, 580_000, expiry, sig);
@@ -270,24 +268,20 @@ contract BavContractGapsTest {
     function testAttestedBindingSingleUse() public {
         uint256 pk = 0xA77E57;
         reg.setBindingAttestor(vm.addr(pk));
-        vm.prank(artist); vm.expectRevert(); reg.createTrack(1, bytes32(uint256(1)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45); // unattested blocked
+        vm.prank(artist); vm.expectRevert(); reg.createTrack(1, bytes32(uint256(1)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000); // unattested blocked
         bytes32 bh = keccak256(abi.encode("BAV-TRACK-BINDING-v2", artist, bytes32(uint256(77)),
             keccak256(bytes("https://cdn.example/a.boltenc")), uint8(MediaType.MP3)));
         uint256 expiry = block.timestamp + 600;
         bytes32 digest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",
-            keccak256(abi.encode(bh, uint256(450_000), 45, keccak256(bytes("https://cdn.example/s.boltenc")),
-                keccak256(bytes("https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")), block.chainid, address(reg), expiry))));
+            keccak256(abi.encode(bh, uint256(450_000), 45, keccak256(bytes("https://cdn.example/s.boltenc")), bytes32(uint256(0x5A17)),
+                keccak256(bytes("https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png")), false, uint256(1000000), block.chainid, address(reg), expiry))));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
         bytes memory sig = abi.encodePacked(r, s, v);
-        vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(999_000, bytes32(uint256(77)),
-            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, expiry, sig);
+        vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(999_000, bytes32(uint256(77)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000, expiry, sig);
         vm.prank(artist);
-        uint256 id = reg.createTrackAttested(450_000, bytes32(uint256(77)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, expiry, sig);
+        uint256 id = reg.createTrackAttested(450_000, bytes32(uint256(77)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000, expiry, sig);
         require(id == 2, "attested track created");
-        vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(450_000, bytes32(uint256(77)),
-            MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, expiry, sig);
+        vm.prank(artist); vm.expectRevert(); reg.createTrackAttested(450_000, bytes32(uint256(77)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000, expiry, sig);
     }
 
     // ---- identity 48C: signed wallet profile, duplicates, no badge ----
@@ -319,8 +313,7 @@ contract BavContractGapsTest {
         uint256 price = bound(priceRaw, 450_000, 10_000_000);
         uint256 qty = qtyRaw % 2 == 0 ? 1 : bound(qtyRaw, 10, 100);
         vm.prank(artist);
-        uint256 id = reg.createTrack(price, bytes32(uint256(0xF00D)), MediaType.WAV,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
+        uint256 id = reg.createTrack(price, bytes32(uint256(0xF00D)), MediaType.WAV, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000);
         (uint256 a, uint256 t, uint256 tot) = reg.quoteMint(artist, id, qty);
         require(a == 0 && t == 10_000 * qty && tot == t, "artist quote identity");
         (a, t, tot) = reg.quoteMint(fan, id, qty);
@@ -363,8 +356,8 @@ contract BavHandler {
         reg = reg_; usdc = usdc_;
         usdc.mint(address(this), 100_000_000);
         usdc.approve(address(reg), type(uint256).max);
-        track = reg.createTrack(570_000, bytes32(uint256(0xBEEF)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        usdc.approve(reg.storageLedger(), type(uint256).max);
+        track = reg.createTrack(570_000, bytes32(uint256(0xBEEF)), MediaType.MP4, "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function mint(uint256 qtyRaw) external {
         uint256 qty = qtyRaw % 2 == 0 ? 1 : 10 + (qtyRaw % 20);
@@ -401,11 +394,14 @@ contract BavHandler {
 contract BavInvariantTest {
     Vm2 vm = Vm2(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavHandler handler;
+    BavStorageLedger ledger;
     address treasury = address(0x7);
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
             BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
+        ledger.setRegistry(address(reg));
         handler = new BavHandler(reg, usdc);
     }
     function targetContracts() external view returns (address[] memory t) {
@@ -423,7 +419,7 @@ contract BavInvariantTest {
     }
     function invariant_usdcConserved() public view {
         uint256 sum = usdc.balanceOf(address(handler)) + usdc.balanceOf(handler.fan())
-            + usdc.balanceOf(treasury);
+            + usdc.balanceOf(treasury) + usdc.balanceOf(address(ledger));
         require(sum == 100_000_000, "usdc conserved, fees only move");
     }
 }

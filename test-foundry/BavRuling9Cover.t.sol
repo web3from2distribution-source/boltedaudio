@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "./BavRest.t.sol"; // MockUSDC2
 
 interface Vm9 {
@@ -16,7 +17,7 @@ interface Vm9 {
 /// old/new cover hash + creator, log block time = change time.
 contract BavRuling9CoverTest {
     Vm9 vm = Vm9(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     address artist = address(0xA1); address fan = address(0xF1);
     address treasury = address(0x7);
     uint256 track;
@@ -28,16 +29,16 @@ contract BavRuling9CoverTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000); ledger.setRegistry(address(reg));
         address[2] memory who = [artist, fan];
         for (uint256 i = 0; i < 2; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
-        track = reg.createTrack(570_000, bytes32(uint256(0x9)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", COVER0, 57);
+        track = reg.createTrack(570_000, bytes32(uint256(0x9)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), COVER0, 57, false, 1000000);
     }
     function _hash(string memory uri) internal pure returns (bytes32) {
         return keccak256(bytes(uri));
@@ -48,22 +49,21 @@ contract BavRuling9CoverTest {
         vm.expectEmit(true, true, false, true, address(reg));
         emit CoverChanged(2, artist, bytes32(0), _hash(COVER1), COVER1);
         vm.prank(artist);
-        uint256 t2 = reg.createTrack(570_000, bytes32(uint256(0x99)), MediaType.MP3,
-            "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc", COVER1, 57);
+        uint256 t2 = reg.createTrack(570_000, bytes32(uint256(0x99)), MediaType.MP3, "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), COVER1, 57, false, 1000000);
         require(t2 == 2, "second track");
 
         // Chain: each change names the exact previous cover hash.
         vm.warp(1_800_000_000);
         vm.expectEmit(true, true, false, true, address(reg));
         emit CoverChanged(track, artist, _hash(COVER0), _hash(COVER1), COVER1);
-        vm.prank(artist); reg.setCover(track, COVER1);
+        vm.prank(artist); reg.setCover(track, COVER1, 100000);
         vm.warp(1_800_100_000);
         vm.expectEmit(true, true, false, true, address(reg));
         emit CoverChanged(track, artist, _hash(COVER1), _hash(COVER2), COVER2);
-        vm.prank(artist); reg.setCover(track, COVER2);
+        vm.prank(artist); reg.setCover(track, COVER2, 100000);
         (,,,,,, string memory cover,,,,,) = reg.getTrack(track);
         require(_hash(cover) == _hash(COVER2), "current cover is last in chain");
-        require(reg.trackCount() == 2, "cover change is not a new edition");
+        require(reg.nextTrackId() - 1 == 2, "cover change is not a new edition");
     }
 
     function testPresentationOnlyRightsUntouched() public {
@@ -73,7 +73,7 @@ contract BavRuling9CoverTest {
         require(reg.canPlay(1, fan) && reg.canEnter(fan), "play+enter before");
         uint256 nextBefore = reg.nextTokenId();
 
-        vm.prank(artist); reg.setCover(track, COVER1);
+        vm.prank(artist); reg.setCover(track, COVER1, 100000);
 
         (address a, uint256 price, bytes32 ch,, string memory media, string memory sample,
             string memory cover, bytes32 bh, bool att, bool fr, bool de, bool ex) = reg.getTrack(track);
@@ -87,18 +87,18 @@ contract BavRuling9CoverTest {
         (, uint256 pinPrice, bool active) = reg.pins(1);
         require(active && pinPrice == 570_000, "pin same");
         require(reg.canPlay(1, fan) && reg.canEnter(fan), "play+enter after: cover never unlocks");
-        require(reg.nextTokenId() == nextBefore && reg.trackCount() == 1, "no remint/edition");
+        require(reg.nextTokenId() == nextBefore && reg.nextTrackId() - 1 == 1, "no remint/edition");
         (uint256 qa,, uint256 tot) = reg.quoteMint(fan, track, 1);
         require(qa == 570_000 && tot == 580_000, "quote same");
     }
 
     function testSetCoverGuards() public {
-        vm.prank(fan); vm.expectRevert(); reg.setCover(track, COVER1); // not creator
-        vm.prank(artist); vm.expectRevert(); reg.setCover(999, COVER1); // missing
-        vm.prank(artist); vm.expectRevert(); reg.setCover(track, ""); // cover required
-        vm.prank(artist); vm.expectRevert(); reg.setCover(track, "https://cdn.example/c.boltenc");
-        vm.prank(artist); vm.expectRevert(); reg.setCover(track, "ftp://cdn.example/c.png");
-        vm.prank(artist); vm.expectRevert(); reg.setCover(track, COVER0); // same cover, no noise
+        vm.prank(fan); vm.expectRevert(); reg.setCover(track, COVER1, 100000); // not creator
+        vm.prank(artist); vm.expectRevert(); reg.setCover(999, COVER1, 100000); // missing
+        vm.prank(artist); vm.expectRevert(); reg.setCover(track, "", 100000); // cover required
+        vm.prank(artist); vm.expectRevert(); reg.setCover(track, "https://cdn.example/c.boltenc", 100000);
+        vm.prank(artist); vm.expectRevert(); reg.setCover(track, "ftp://cdn.example/c.png", 100000);
+        vm.prank(artist); vm.expectRevert(); reg.setCover(track, COVER0, 100000); // same cover, no noise
         (,,,,,, string memory cover,,,,,) = reg.getTrack(track);
         require(_hash(cover) == _hash(COVER0), "failed changes leave cover intact");
     }
@@ -109,7 +109,7 @@ contract BavRuling9CoverTest {
         vm.prank(artist); reg.delistTrack(track, true);
         reg.setPaused(true, bytes32(uint256(2)));
         // Rights-issue fix must land even with commerce fully stopped.
-        vm.prank(artist); reg.setCover(track, COVER1);
+        vm.prank(artist); reg.setCover(track, COVER1, 100000);
         (,,,,,, string memory cover,,,,,) = reg.getTrack(track);
         require(_hash(cover) == _hash(COVER1), "cover fixed under freeze");
         require(reg.canPlay(1, fan), "owned play never revoked (10A)");

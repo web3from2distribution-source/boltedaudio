@@ -105,11 +105,17 @@ console.log(`bav-policy-rulings: ${passed} passed`);
   assert.equal(nextSequencePosition(2, 3, "off"), -1, "repeat off ends");
   assert.equal(nextSequencePosition(2, 3, "all"), 0, "repeat all wraps");
   assert.equal(nextSequencePosition(1, 3, "one"), 1, "repeat one stays");
-  // 7A storage quote: 1yr at unified $0.45/GB-year, ceil, min 1.
-  assert.equal(storageQuoteUsdc(1), 1n, "min 1 base unit");
-  assert.equal(storageQuoteUsdc(1_000_000_000), 450_000n, "1GB yr $0.45");
+  // Residual 3 parity: MB-ceil x 450, $0.01 min == ledger quotePrepay(b,1).
+  assert.equal(storageQuoteUsdc(1), 10_000n, "min $0.01");
+  assert.equal(storageQuoteUsdc(1_000_000), 10_000n, "1MB min");
+  assert.equal(storageQuoteUsdc(22_000_000), 10_000n, "22MB min edge");
+  assert.equal(storageQuoteUsdc(22_000_001), 10_350n, "23MB above min");
+  assert.equal(storageQuoteUsdc(23_000_001), 10_800n, "24MB ceil");
   assert.equal(storageQuoteUsdc(500_000_000), 225_000n, "0.5GB yr $0.225");
+  assert.equal(storageQuoteUsdc(1_000_000_000), 450_000n, "1GB yr $0.45");
+  assert.equal(storageQuoteUsdc(1_000_000_001), 450_450n, "1GB+1B MB-ceil");
   assert.throws(() => storageQuoteUsdc(0), "zero bytes refused");
+  assert.throws(() => storageQuoteUsdc(1_000_000_000_001), ">1e12 refused");
   assert.ok(shouldNotifyWorkUpdate(2, 3), "17A version move notifies");
   assert.ok(!shouldNotifyWorkUpdate(3, 3), "17A same version silent");
   assert.ok(offlineCacheOk("https://x/a.boltenc", false), "18B encrypted cache");
@@ -122,6 +128,6 @@ console.log(`bav-policy-rulings: ${passed} passed`);
   assert.equal(storageStateAt(1000,1001+7776000),"ExportOnly");
   const cfg=JSON.parse(fs.readFileSync(new URL("../deploy/owner-config.json",import.meta.url),"utf8"));
   assert.equal(cfg.ownerMultisig.threshold,2); assert.equal(cfg.ownerMultisig.signers.length,3);
-  assert.deepEqual(cfg.ownerMultisig.signers,["0x118Fc9f45223FF1D2a0D4631E141938b2160BB27", "0x12c1cb2e979DDcE21330B48bB11db8e62F417150", "0xa5aEe6680F78250833A474e86597e22463c8E581"]); assert.equal(cfg.attestorAddress,"0x1215E8828EDFAcd908e862Ca15965C6966EB836E"); assert.equal(cfg.ownerMultisig.safeAddress,"0xeEb96268A6343d15e15266F4A5D8A6CAFf88ad13"); assert.equal(cfg.deployedLibrariesReported20261229.BavCoreLib,"0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B"); assert.equal(cfg.deployedLibrariesReported20261229.QuoteLib,"0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47"); assert.equal(cfg.deployedLibrariesReported20261229.ValidationLib,"0xDA0bab807633f07f013f94DD0E6A4F96F8742B53"); assert.equal(cfg.deployedLibrariesReported20261229.BavMoveLib,"0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3"); assert.equal(cfg.deployedLibrariesReported20261229.BavTradeLib,"0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005"); assert.deepEqual(cfg.notYetDeployed,["BoltedAudioValueRegistryV2","BavStorageLedger","BavProfileIdentity"]);
+  assert.deepEqual(cfg.ownerMultisig.signers,["0x118Fc9f45223FF1D2a0D4631E141938b2160BB27", "0x12c1cb2e979DDcE21330B48bB11db8e62F417150", "0xa5aEe6680F78250833A474e86597e22463c8E581"]); assert.equal(cfg.attestorAddress,"0x1215E8828EDFAcd908e862Ca15965C6966EB836E"); assert.equal(cfg.ownerMultisig.safeAddress,"0xeEb96268A6343d15e15266F4A5D8A6CAFf88ad13"); assert.equal(cfg.reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE.BavCoreLib,"0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B"); assert.equal(cfg.reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE.QuoteLib,"0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47"); assert.equal(cfg.reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE.ValidationLib,"0xDA0bab807633f07f013f94DD0E6A4F96F8742B53"); assert.equal(cfg.reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE.BavMoveLib,"0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3"); assert.equal(cfg.reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE.BavTradeLib,"0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005"); assert.deepEqual(cfg.notYetDeployed,["QuoteLib","ValidationLib","BavMoveLib","BavCoreLib","BavTradeLib","BavStorageLedger","BoltedAudioValueRegistryV2","BavProfileIdentity"]); assert.ok(cfg.status.includes("NO V2 library or contract is deployed")); assert.ok(cfg.optionA20261230_SUPERSEDED.includes("proven false"));
   console.log("living-work policy ok");
 }

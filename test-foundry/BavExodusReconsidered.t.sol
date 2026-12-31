@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "./BavRest.t.sol";
 interface Vm4 { function prank(address) external; function expectRevert() external; }
 /// Exodus bav-uniform-review reconsidered (2026-12-24): explicit
@@ -9,17 +10,17 @@ interface Vm4 { function prank(address) external; function expectRevert() extern
 /// creator/masterkey play bypass, other-wallet line claim rejected.
 contract BavExodusReconsideredTest {
     Vm4 vm = Vm4(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     address artist=address(0xA1); address fan=address(0xF1);
     address other=address(0xB2); address treasury=address(0x7); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
-          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury, address(ledger),
+          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000); ledger.setRegistry(address(reg));
         address[3] memory who=[artist,fan,other];
-        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);}
-        vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);}
+        vm.prank(artist); track=reg.createTrack(570000, bytes32(uint256(0x57)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
     function testKeyStatesPendingRevokedAnchored() public {
@@ -57,10 +58,8 @@ contract BavExodusReconsideredTest {
         require(reg.tokenWotsPkHash(11)==bytes32(uint256(999)),"claim rejected atomic");
     }
     function testCreatorEdgesMinPriceOtherCreatorQtyBounds() public {
-        vm.prank(other); vm.expectRevert(); reg.createTrack(449999,bytes32(uint256(0xF)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
-        vm.prank(other); uint free=reg.createTrack(450000,bytes32(uint256(0xF)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
+        vm.prank(other); vm.expectRevert(); reg.createTrack(449999, bytes32(uint256(0xF)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000);
+        vm.prank(other); uint free=reg.createTrack(450000, bytes32(uint256(0xF)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000);
         (uint a,uint t,uint tot)=reg.quoteMint(other,free,1);
         require(a==0&&t==10000&&tot==10000,"min-price creator $0.01 gross");
         (a,t,tot)=reg.quoteMint(fan,free,1);
@@ -75,11 +74,13 @@ contract BavExodusReconsideredTest {
         require(a==57000000&&tot==58000000,"fan bulk100 exact");
     }
     function testTreasuryEqualsCreatorReceiptTruth() public {
-        BoltedAudioValueRegistryV2 r2=new BoltedAudioValueRegistryV2(address(usdc),artist,
+        BavStorageLedger ledger2=new BavStorageLedger(address(usdc),450,90 days);
+        BoltedAudioValueRegistryV2 r2=new BoltedAudioValueRegistryV2(address(usdc),artist, address(ledger2),
           BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+        ledger2.setRegistry(address(r2)); ledger2.setEarnedPayee(artist);
         vm.prank(artist); usdc.approve(address(r2),type(uint256).max);
-        vm.prank(artist); uint tr=r2.createTrack(570000,bytes32(uint256(0x57)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        vm.prank(artist); usdc.approve(address(ledger2),type(uint256).max);
+        vm.prank(artist); uint tr=r2.createTrack(570000, bytes32(uint256(0x57)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
         uint before=usdc.balanceOf(artist);
         vm.prank(artist); r2.mintCopy(tr,1,10000,bytes32(uint256(401)));
         require(usdc.balanceOf(artist)==before,"treasury==creator: no leg moved, none reported paid");

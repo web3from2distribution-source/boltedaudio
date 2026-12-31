@@ -109,7 +109,8 @@ ok("73 permanent-record warnings + no-takedown + duplicate names",
   app.includes("Permanent records") && app.includes("No admin takedown") &&
   app.includes("Display names are not unique"));
 ok("68 no stale storage-price claim in app",
-  !app.includes("first 1 GB free") && app.includes("no storage limit"));
+  !app.includes("first 1 GB free") && app.includes("No storage limit") &&
+  app.includes("escrowed in the BavStorageLedger"));
 
 const workerSrc = fs.readFileSync(
   new URL("../cloudflare/worker.mjs", import.meta.url), "utf8");

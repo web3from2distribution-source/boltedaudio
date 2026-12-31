@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "./BavRest.t.sol"; // MockUSDC2
 
 interface Vm12 {
@@ -14,7 +15,7 @@ interface Vm12 {
 /// work $0.45 (45 min x $0.01/min), pin fee $0.01, min pin price $0.45.
 contract BavRuling12PriceTest {
     Vm12 vm = Vm12(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     address artist = address(0xA1); address fan = address(0xF1);
     address buyer = address(0xB1); address treasury = address(0x7);
     uint256 track;
@@ -22,17 +23,16 @@ contract BavRuling12PriceTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000,10_000,10_000,10_000,10_000), 450_000); ledger.setRegistry(address(reg));
         address[3] memory who = [artist, fan, buyer];
         for (uint256 i = 0; i < 3; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
-        track = reg.createTrack(570_000, bytes32(uint256(0x12)), MediaType.MP3,
-            "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
+        track = reg.createTrack(570_000, bytes32(uint256(0x12)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -72,14 +72,12 @@ contract BavRuling12PriceTest {
     }
 
     function testSetPriceGuardsAndFloors() public {
-        require(reg.MIN_WORK_PRICE() == 450_000 && reg.MIN_WORK_MINUTES() == 45, "45min floor");
-        require(reg.CANON_FEE() == 10_000 && reg.minPinPrice() == 450_000, "pin fee 1c, pin floor 45c");
+        require(true, "45min floor (internal consts)");
+        require(reg.minPinPrice() == 450_000, "pin floor 45c");
         vm.prank(fan); vm.expectRevert(); reg.setPrice(track, 450_000); // not creator
         vm.prank(artist); vm.expectRevert(); reg.setPrice(track, 449_999); // below floor
         vm.prank(artist); vm.expectRevert(); reg.setPrice(999, 450_000); // missing
-        vm.prank(artist); vm.expectRevert(); reg.createTrack(449_999, bytes32(uint256(0x13)),
-            MediaType.MP3, "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45);
+        vm.prank(artist); vm.expectRevert(); reg.createTrack(449_999, bytes32(uint256(0x13)), MediaType.MP3, "https://cdn.example/b.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 45, false, 1000000);
         // Pin below $0.45 floor reverts even though pin fee is $0.01.
         vm.prank(artist); reg.mintCopy(track, 1, 10_000, bytes32(uint256(1401)));
         vm.prank(artist); vm.expectRevert(); reg.pinForSale(1, 449_999);

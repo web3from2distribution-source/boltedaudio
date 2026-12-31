@@ -4,8 +4,7 @@
 
 Bolted Audio is in **test beta**. The contracts, app, and key server in
 this repository are built and tested (123/123 Hardhat tests, 37/37
-key-server tests) and **deployment-ready pending final review**, but
-**not yet deployed** to Polygon mainnet, and there has been **no
+key-server tests) and **not deploy-ready and NOT_DEPLOYED** (no V2 library or contract on Polygon mainnet; V1 contracts exist on Polygon but are legacy), and there has been **no
 independent security audit**. Slither: 0 High; 3 Medium `unused-return`
 (benign, in the campaigns contract), 13 Low, 7 Info.
 
@@ -54,7 +53,7 @@ independent security audit**. Slither: 0 High; 3 Medium `unused-return`
   paused/frozen platform. The owner key can pause and freeze, so it
   is ruled a 2-of-3 multisig (2026-12-27; signers recorded, Safe supplied 2026-12-29 (unverified) in
   deploy/owner-config.json), with the treasury a separate
-  wallet (see deploy/DEPLOYMENT-DIRECTIONS.md).
+  wallet (see deploy/V1-LEGACY-DEPLOYMENT-DIRECTIONS-DO-NOT-USE.md).
 - Sending an NFT is the owner's decision alone; no permit is required for
   NFT sends.
 - Chain state is public: `tracks()` exposes `mediaURI`/`sampleURI` to

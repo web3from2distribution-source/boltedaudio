@@ -192,7 +192,7 @@ key-server tests; Slither 0 High, 3 benign Medium `unused-return` in
 this contract, 13 Low, 7 Info). Deployment needs both addresses
 configured in the app (`CONTRACT_ADDRESS`, `CAMPAIGNS_ADDRESS`,
 `KEY_SERVER_URL`) and the router wired set-once with the pre-checks in
-deploy/DEPLOYMENT-DIRECTIONS.md.
+deploy/V1-LEGACY-DEPLOYMENT-DIRECTIONS-DO-NOT-USE.md.
 
 Settled by Mr. Redd 2026-12-11: any seller may create campaigns;
 pinned sales only (not mint sales); sellers set their own prices and

@@ -1,3 +1,5 @@
+> **SUPERSEDED 2026-12-30 — DO NOT DEPLOY FROM THIS PACK.** Its Registry/Core/Trade bytecode is linked to library addresses proven wrong on Polygon mainnet. Use the clean-restart pack (steps 1-8) instead. Kept for history only.
+
 # BAV deploy — crystal-clear steps (no Remix compiling)
 
 ## What happened / headache resolved

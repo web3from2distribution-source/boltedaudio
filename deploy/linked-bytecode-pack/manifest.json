@@ -1448,5 +1448,6 @@
       "reported_deployed_address": null,
       "deployed_link_offsets": []
     }
-  }
+  },
+  "status": "SUPERSEDED 2026-12-30 \u2014 linked to proven-wrong library addresses, DO NOT DEPLOY. Use clean-restart pack."
 }

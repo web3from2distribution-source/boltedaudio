@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
 import "./BavRest.t.sol"; // MockUSDC2
 
@@ -20,7 +21,7 @@ interface VmL {
 /// (also check `forge build --sizes` before any deploy pack is cut).
 contract BavLoopholeFixesTest {
     VmL vm = VmL(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BoltedCommissionCampaignsV2 camp;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger; BoltedCommissionCampaignsV2 camp;
     address artist = address(0xA1); address treasury = address(0x7);
     address affiliate = address(0xAF); address guest = address(0x61);
     uint256 fanPk = 0xB0B; address fan; uint256 track;
@@ -28,17 +29,17 @@ contract BavLoopholeFixesTest {
     function setUp() public {
         fan = vm.addr(fanPk);
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000); ledger.setRegistry(address(reg));
         camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
         address[4] memory who = [artist, fan, guest, affiliate];
         for (uint256 i = 0; i < 4; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
-        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4, "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);

@@ -49,7 +49,7 @@ Issues 1–6 need NO contract change and NO redeploy. If a future change
 does: use repo deploy/ flattened files, solc 0.8.24/cancun/viaIR/
 optimizer 200, deploy registry -> campaigns -> set-once router,
 read-back checks, PolygonScan verification — per repo
-deploy/DEPLOYMENT-DIRECTIONS.md. Do not redeploy for this package.
+deploy/V1-LEGACY-DEPLOYMENT-DIRECTIONS-DO-NOT-USE.md. Do not redeploy for this package.
 
 ## Rollback
 App: revert static file. Worker: previous version (sessions in D1 are

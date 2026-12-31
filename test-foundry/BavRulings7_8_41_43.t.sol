@@ -20,9 +20,9 @@ contract BavRulings7_8_41_43Test {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000);
-        ledger = new BavStorageLedger(address(usdc), 1, 90 days);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000); ledger.setRegistry(address(reg));
         usdc.mint(artist, 10_000_000);
         vm.prank(artist); usdc.approve(address(ledger), type(uint256).max);
         vm.prank(artist); ledger.prepay(ch, 1000, 1); // 1000 units, 1 year
@@ -82,8 +82,9 @@ contract BavRulings7_8_41_43Test {
         ledger.setEarnedPayee(address(0xD2)); // rotation
         require(ledger.earnedPayee() == address(0xD1), "payee not instant");
         vm.expectRevert(); ledger.setPricing(2, 30 days); // grace locked 90d
-        ledger.setPricing(2, 90 days);
-        require(ledger.pricePerMbYear() == 1, "pricing not instant");
+        vm.expectRevert(); ledger.setPricing(451, 90 days); // price pinned 450 (fix 5)
+        ledger.setPricing(450, 90 days);
+        require(ledger.pricePerMbYear() == 450, "pricing not instant");
         vm.expectRevert(); ledger.executePricing();
         vm.warp(block.timestamp + 2 days);
         ledger.executeAttestorRotation();
@@ -91,7 +92,7 @@ contract BavRulings7_8_41_43Test {
         ledger.executePricing();
         require(ledger.attestor() == address(0xC2), "attestor rotated");
         require(ledger.earnedPayee() == address(0xD2), "payee rotated");
-        require(ledger.pricePerMbYear() == 2 && ledger.graceSeconds() == 90 days,
+        require(ledger.pricePerMbYear() == 450 && ledger.graceSeconds() == 90 days,
             "pricing executed after delay");
     }
 }

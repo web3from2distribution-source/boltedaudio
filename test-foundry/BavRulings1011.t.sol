@@ -20,18 +20,16 @@ contract BavRulings1011Test {
     uint256 track;
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000); ledger.setRegistry(address(reg));
         BoltedCommissionCampaignsV2 camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
-        ledger = new BavStorageLedger(address(usdc), 1, 90 days);
         address[3] memory who = [artist, fan, guest];
         for (uint i = 0; i < 3; i++) { usdc.mint(who[i], 100000000);
-          vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+          vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
           vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max); }
-        vm.prank(artist); track = reg.createTrack(570000, bytes32(uint256(0x7A4C)),
-          MediaType.MP4, "https://cdn.example/vid.boltenc",
-          "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        vm.prank(artist); track = reg.createTrack(570000, bytes32(uint256(0x7A4C)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     // 10A: pause + freeze + delist ALL at once still cannot revoke an
     // owned+anchored copy's playback or entry; only new commerce stops.

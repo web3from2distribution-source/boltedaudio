@@ -102,8 +102,8 @@ const ZERO_HASH = "0x" + "00".repeat(32);
 // Per-wallet RATE caps only (rulings 27-revised + 39B, Mr. Redd
 // 2026-12-25): rate limits and the entry gate stay; there are NO
 // storage limits and NO storage-payment gate — unlimited catalog.
-// Storage accounting in storage_ledger is bookkeeping only, never a
-// refusal. Caps operator-tunable via createRoutes limits / RATE_*.
+// D1 storage_ledger accounting is bookkeeping only, never a refusal
+// (on-chain storage escrow is BavStorageLedger, residual 4 — separate). Caps operator-tunable via createRoutes limits / RATE_*.
 export const DEFAULT_LIMITS = {
   signedPerHour: 600,          // any wallet-signed request (nonce cap)
   uploadSessionPerHour: 60,
@@ -357,7 +357,10 @@ export function attestationDigest(kind, f) {
       { t: "bytes32", v: toHex(bh()) }, { t: "uint", v: f.price },
       { t: "uint", v: f.durationMinutes },
       { t: "bytes32", v: uriHash(f.sampleURI) },
+      { t: "bytes32", v: f.sampleHash },
       { t: "bytes32", v: uriHash(f.coverURI) },
+      { t: "uint", v: f.explicit ? 1 : 0 },
+      { t: "uint", v: f.storageBytes },
       { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
       { t: "uint", v: f.expiry }]);
   if (kind === "claimV1Genesis")
@@ -367,7 +370,10 @@ export function attestationDigest(kind, f) {
       { t: "bytes32", v: toHex(bh()) }, { t: "uint", v: f.price },
       { t: "uint", v: f.durationMinutes },
       { t: "bytes32", v: uriHash(f.sampleURI) },
+      { t: "bytes32", v: f.sampleHash },
       { t: "bytes32", v: uriHash(f.coverURI) },
+      { t: "uint", v: f.explicit ? 1 : 0 },
+      { t: "uint", v: f.storageBytes },
       { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
       { t: "uint", v: f.expiry }]);
   if (kind === "addPart" || kind === "replacePart")
@@ -379,12 +385,14 @@ export function attestationDigest(kind, f) {
           ? (2n ** 256n - 1n) : f.partIndex },
       { t: "uint", v: f.durationMinutes },
       { t: "uint", v: f.storageBytes },
+      { t: "uint", v: f.explicit ? 1 : 0 },
       { t: "uint", v: CHAIN_ID }, { t: "address", v: f.registry },
       { t: "uint", v: f.expiry }]);
-  if (kind === "setSample" || kind === "setTracklist")
+  if (kind === "setSample" || kind === "setTracklist" || kind === "setCover")
     return attestKeccak([
       { t: "string", v: "BAV-UPDATE-ATTEST-v1" },
-      { t: "bytes32", v: kind === "setSample" ? "SAMPLE" : "TRACKLIST" },
+      { t: "bytes32", v: kind === "setSample" ? "SAMPLE"
+          : kind === "setCover" ? "COVER" : "TRACKLIST" },
       { t: "address", v: f.artist },
       { t: "uint", v: f.trackId },
       { t: "bytes32", v: f.contentHash },
@@ -1209,7 +1217,8 @@ export function r2AsKv(bucket){return{
 };}
 // BAVIB-side bookkeeping only (first GB free, monthly) — NOT the
 // registry living-work 7A charge, unified at $0.45/GB-year
-// 2026-12-27 (quoteStorage in BavRestLibs; app mirrors it).
+// MB-ceil/$0.01-min parity, escrowed in BavStorageLedger (residuals
+// 3/4; quoteStorage in BavMoveLib, app mirrors it).
 export const STORAGE_USD_PER_GB_MONTH=0.05; // triple ~0.015 cost, fair scale SET 2026-12-21
 export const STORAGE_FREE_BYTES = 1_000_000_000; // first GB free
 export function storageChargeUsd(bytes){const gb=bytes/1e9;return Math.max(0,Math.ceil(gb-1))*STORAGE_USD_PER_GB_MONTH;} // 100GB=$4.95
@@ -2458,16 +2467,16 @@ export function createRoutes({
   // Calldata binding: sponsorship covers exactly one call shape —
   // V1 createTrack(uint8,bytes32,string,string,string,string,uint256)
   // or, after the 50A flip, V2
-  // createTrack(uint256,bytes32,uint8,string,string,string,uint256) — to the
+  // createTrack(uint256,bytes32,uint8,string,string,bytes32,string,uint256,bool,uint256) — to the
   // registry, value 0, contentHash argument == bound contentHash.
   const CREATE_TRACK_SELECTOR = toHex(keccak_256(enc.encode(registryV2
-    ? "createTrack(uint256,bytes32,uint8,string,string,string,uint256)"
+    ? "createTrack(uint256,bytes32,uint8,string,string,bytes32,string,uint256,bool,uint256)"
     : "createTrack(uint8,bytes32,string,string,string,string,uint256)"))
     .subarray(0, 4));
   // Ruling 12A: attested genesis has identical leading words
   // (price, contentHash, ..., durationMinutes at word 6).
   const CREATE_TRACK_ATTESTED_SELECTOR = toHex(keccak_256(enc.encode(
-    "createTrackAttested(uint256,bytes32,uint8,string,string,string,uint256,uint256,bytes)"))
+    "createTrackAttested(uint256,bytes32,uint8,string,string,bytes32,string,uint256,bool,uint256,uint256,bytes)"))
     .subarray(0, 4));
   function checkSponsorCalldata(b, contentHash) {
     const fail = () => {
@@ -2507,7 +2516,7 @@ export function createRoutes({
   // declared duration is then creator-trusted). Expiry 1 hour;
   // registry digests are single-use on-chain.
   const ATTEST_KINDS = new Set(["createTrack", "claimV1Genesis",
-    "addPart", "replacePart", "setSample", "setTracklist"]);
+    "addPart", "replacePart", "setSample", "setTracklist", "setCover"]);
   function attestUint(v, name, min = 0) {
     let n; try { n = BigInt(String(v)); } catch { n = -1n; }
     if (n < BigInt(min) || n > 2n ** 255n)
@@ -2583,11 +2592,24 @@ export function createRoutes({
           /\/cover\/([0-9a-f]{64}\.(?:jpg|png|webp))$/);
         if (coverM && !(await storeGet(`cover/${coverM[1]}`, "arrayBuffer")))
           throw new Error("attestation refused: coverURI is not a stored cover on this server");
+        // Fixes 3/4/5: explicit label + genesis sample hash + storage
+        // bytes are bound into the attestation. Stored sample hash
+        // wins; external sample hash is creator-declared nonzero.
+        fields.explicit = b.explicit === true;
+        fields.storageBytes = manifest.bytes;
+        const declaredSampleHash = String(b.sampleHash ?? "").toLowerCase();
+        fields.sampleHash = (record.sampleHash ?? declaredSampleHash).toLowerCase();
+        if (!/^0x[0-9a-f]{64}$/.test(fields.sampleHash) ||
+            /^0x0{64}$/.test(fields.sampleHash))
+          throw new Error("bad attestation sampleHash");
+        verified = { ...verified, sampleHash: fields.sampleHash,
+          explicit: fields.explicit };
         if (kind === "claimV1Genesis")
           fields.v1TrackId = attestUint(b.v1TrackId, "v1TrackId", 1);
       } else {
         fields.trackId = attestUint(b.trackId, "trackId", 1);
         fields.storageBytes = manifest.bytes;
+        fields.explicit = b.explicit === true;
         if (kind === "replacePart")
           fields.partIndex = attestUint(b.partIndex, "partIndex", 0);
       }
@@ -2607,6 +2629,17 @@ export function createRoutes({
         contentHash: sampleHash, uri: String(b.sampleURI),
         storageBytes: manifest.bytes };
       verified = { storageBytes: manifest.bytes };
+    } else if (kind === "setCover") {
+      const uri = String(b.coverURI ?? "");
+      const m = uri.match(/\/cover\/([0-9a-f]{64}\.(?:jpg|png|webp))$/);
+      if (!m) throw new Error("attestation refused: coverURI is not a stored cover on this server");
+      const stored = await storeGet(`cover/${m[1]}`, "arrayBuffer");
+      if (!stored) throw new Error("attestation refused: stored cover not found");
+      const bytes = stored.byteLength ?? stored.length;
+      fields = { ...base, trackId: attestUint(b.trackId, "trackId", 1),
+        contentHash: toHex(keccak_256(enc.encode(uri))), uri,
+        storageBytes: bytes };
+      verified = { storageBytes: bytes };
     } else { // setTracklist: only worker-stored tracklist text
       const uri = String(b.tracklistURI ?? "");
       const m = uri.match(/\/tracklist\/([0-9a-f]{64})\.txt$/);

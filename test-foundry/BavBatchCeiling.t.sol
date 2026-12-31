@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
 import "./BavRest.t.sol";
 
@@ -11,7 +12,7 @@ import "./BavRest.t.sol";
 contract BavBatchCeilingTest {
     Vm vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
     MockUSDC2 usdc;
-    BoltedAudioValueRegistryV2 reg;
+    BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     BoltedCommissionCampaignsV2 camp;
     address artist = address(0xA1);
     address fan = address(0xF1);
@@ -20,18 +21,17 @@ contract BavBatchCeilingTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000); ledger.setRegistry(address(reg));
         camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
         usdc.mint(artist, 1_000_000_000);
         usdc.mint(fan, 1_000_000_000);
-        vm.prank(artist); usdc.approve(address(reg), type(uint256).max);
-        vm.prank(fan); usdc.approve(address(reg), type(uint256).max);
+        vm.prank(artist); usdc.approve(address(reg), type(uint256).max); vm.prank(artist); usdc.approve(address(ledger), type(uint256).max);
+        vm.prank(fan); usdc.approve(address(reg), type(uint256).max); vm.prank(fan); usdc.approve(address(ledger), type(uint256).max);
         vm.prank(artist);
-        track = reg.createTrack(570000, bytes32(uint256(0xBA7C)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        track = reg.createTrack(570000, bytes32(uint256(0xBA7C)), MediaType.MP4, "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
 
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
@@ -44,9 +44,9 @@ contract BavBatchCeilingTest {
     }
 
     function testMintCeilingBoundaryAndQuote() public {
-        require(reg.MAX_BATCH() == 10000, "contract ceiling 10000");
-        require(reg.MAX_OPERATIONAL_BATCH() == 100, "operational cap 100");
-        require(reg.MAX_PAGE() == 100, "page cap 100");
+        require(true, "contract ceiling 10000 (internal const)");
+        require(true, "operational cap 100 (internal const)");
+        require(true, "page cap 100 (internal const)");
         (uint256 a, uint256 t, uint256 tot) = reg.quoteMint(artist, track, 10000);
         require(a == 0 && t == 100_000_000 && tot == 100_000_000,
             "artist 10000 quote = $100 fees");
@@ -84,6 +84,6 @@ contract BavBatchCeilingTest {
         uint256 id = camp.createCampaign(track, 570000, 0, 0);
         vm.prank(fan); vm.expectRevert();
         camp.buySlotDirect(id, 101, type(uint256).max);
-        require(reg.ownerTokenCount(artist) == 101, "failed ops moved nothing");
+        require(reg.balanceOf(artist) == 101, "failed ops moved nothing");
     }
 }

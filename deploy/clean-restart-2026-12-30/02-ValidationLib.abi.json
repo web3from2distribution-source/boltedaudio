@@ -1,0 +1,128 @@
+[
+  {
+    "type": "function",
+    "name": "bindingHash",
+    "inputs": [
+      {
+        "name": "artist",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "contentHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "mediaURI",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "mt",
+        "type": "MediaType",
+        "internalType": "enum MediaType"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "requireCiphertextURI",
+    "inputs": [
+      {
+        "name": "uri",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "requireCoverURI",
+    "inputs": [
+      {
+        "name": "uri",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "requireTrackTruth",
+    "inputs": [
+      {
+        "name": "mt",
+        "type": "MediaType",
+        "internalType": "enum MediaType"
+      },
+      {
+        "name": "contentHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "mediaURI",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "sampleURI",
+        "type": "string",
+        "internalType": "string"
+      },
+      {
+        "name": "coverURI",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "requireTracklistURI",
+    "inputs": [
+      {
+        "name": "uri",
+        "type": "string",
+        "internalType": "string"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "error",
+    "name": "BadContentHash",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadMediaType",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadURI",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "CoverRequired",
+    "inputs": []
+  }
+]

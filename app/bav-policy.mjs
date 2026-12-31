@@ -129,15 +129,17 @@ export function sequenceOrder(partCount, shuffle = false, random = Math.random) 
 /** Living-work rulings 5B/6B/7A (Mr. Redd, 2026-12-26): sample and
  * cover/tracklist may update, every change in public history (5B
  * supersedes ruling 54 sample-lock); creator pays added storage,
- * buyers/existing owners never do. Quote = 1 year at unified $0.45/GB-year
- * (Mr. Redd 2026-12-27; same as storage ledger ruling 76),
- * 1 GB = 1e9 bytes, rounded up, min 1 base unit. */
+ * buyers/existing owners never do. Quote = 1 year at unified
+ * $0.45/GB-year (Mr. Redd 2026-12-27; ruling 76), residual 3 parity:
+ * rounded up to whole decimal MB x 450 micro-USDC, $0.01 minimum —
+ * identical to BavStorageLedger.quotePrepay(bytes, 1), escrowed there. */
 export function storageQuoteUsdc(storageBytes) {
   const bytes = BigInt(storageBytes);
   if (bytes <= 0n || bytes > 1_000_000_000_000n)
     throw new Error("storageBytes must be 1..1e12");
-  const amt = (bytes * 450_000n + 999_999_999n) / 1_000_000_000n;
-  return amt === 0n ? 1n : amt;
+  const mb = (bytes + 999_999n) / 1_000_000n;
+  const amt = mb * 450n;
+  return amt < 10_000n ? 10_000n : amt;
 }
 /** Ruling 17A notify: owners are notified when workVersion moves. */
 export function shouldNotifyWorkUpdate(seenVersion, currentVersion) {

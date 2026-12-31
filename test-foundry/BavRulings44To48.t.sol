@@ -13,12 +13,13 @@ contract BavRulings44To48Test {
     string cover="https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),address(0x7),
-          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
-        ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg=new BoltedAudioValueRegistryV2(address(usdc),address(0x7), address(ledger),
+          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000); ledger.setRegistry(address(reg));
+        ident=new BavProfileIdentity();
         address[3] memory who=[artist,fan,guest];
         for(uint i=0;i<3;i++){usdc.mint(who[i],100000000);
-          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);
+          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
           vm.prank(who[i]);usdc.approve(address(ledger),type(uint256).max);}
     }
     function test44ExpiredUnverifiedClaimReclaimableVerifiedPermanent() public {
@@ -28,11 +29,15 @@ contract BavRulings44To48Test {
         vm.warp(block.timestamp+7 days+1);
         uint before=usdc.balanceOf(guest);
         vm.prank(artist); ledger.prepay(ch,1000,1);
-        require(usdc.balanceOf(guest)==before,"expired claim has no refund");
+        require(usdc.balanceOf(guest)==before,"residual2: no push on takeover");
+        require(ledger.pendingUnearnedRefund(guest)==9_809,"residual2: unearned credited exact");
         uint payeeBefore=usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this))-payeeBefore==10_000,"expired funds retained");
-        ledger.setAttestor(guest);
+        uint earned=usdc.balanceOf(address(this))-payeeBefore; require(earned==191,"residual1: earned exact floor-linear");
+        vm.prank(guest); ledger.withdrawUnearnedRefund();
+        require(usdc.balanceOf(guest)==before+9_809,"residual2: pull withdraw exact");
+        ledger.setAttestor(guest); // past 7d wiring window: proposal (fix 2)
+        vm.warp(block.timestamp+2 days); ledger.executeAttestorRotation();
         vm.prank(guest); ledger.markCommitted(ch,bytes32(uint256(0xAA)),1000);
         require(ledger.claimExpiresAt(ch)==0,"verified claim permanent");
         vm.warp(block.timestamp+365 days);
@@ -40,21 +45,16 @@ contract BavRulings44To48Test {
     }
     function test45SampleMandatory46NoPriceCap() public {
         vm.prank(artist); vm.expectRevert();
-        reg.createTrack(450000,bytes32(uint256(1)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","",cover, 45);
+        reg.createTrack(450000, bytes32(uint256(1)), MediaType.MP3, "https://cdn.example/a.boltenc", "", bytes32(uint256(0x5A17)), cover, 45, false, 1000000);
         vm.prank(artist); vm.expectRevert();
-        reg.createTrack(449999,bytes32(uint256(2)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 45);
+        reg.createTrack(449999, bytes32(uint256(2)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), cover, 45, false, 1000000);
         vm.prank(artist);
-        uint id=reg.createTrack(1000000000000,bytes32(uint256(3)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 57);
+        uint id=reg.createTrack(1000000000000, bytes32(uint256(3)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), cover, 57, false, 1000000);
         require(id==1,"no price cap above 45c floor");
     }
     function test47RegenerateAnchorAndAnyNftEntry() public {
-        vm.prank(artist); uint t1=reg.createTrack(570000,bytes32(uint256(11)),MediaType.MP3,
-          "https://cdn.example/a.boltenc","https://cdn.example/s.boltenc",cover, 57);
-        vm.prank(artist); uint t2=reg.createTrack(570000,bytes32(uint256(12)),MediaType.MP3,
-          "https://cdn.example/b.boltenc","https://cdn.example/s2.boltenc",cover, 57);
+        vm.prank(artist); uint t1=reg.createTrack(570000, bytes32(uint256(11)), MediaType.MP3, "https://cdn.example/a.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), cover, 57, false, 1000000);
+        vm.prank(artist); uint t2=reg.createTrack(570000, bytes32(uint256(12)), MediaType.MP3, "https://cdn.example/b.boltenc", "https://cdn.example/s2.boltenc", bytes32(uint256(0x5A17)), cover, 57, false, 1000000);
         reg.setEntryGate(t1);
         vm.prank(fan); reg.mintCopy(t2,1,10000000,bytes32(uint256(777))); // other work, not entry track
         require(reg.canEnter(fan)&&reg.entryKeyToken(fan)==1,"any BAV NFT enters");

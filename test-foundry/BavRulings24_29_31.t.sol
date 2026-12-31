@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "./BavRest.t.sol"; // MockUSDC2
 
 interface VmR {
@@ -15,7 +16,7 @@ interface VmR {
 /// uploaded-cover form only). Contracts lane; no app/worker changes.
 contract BavRulings24_29_31Test {
     VmR vm = VmR(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     address artist = address(0xA1); address fan = address(0xF1);
     address guest = address(0x61); address treasury = address(0x7);
     uint256 track;
@@ -25,15 +26,15 @@ contract BavRulings24_29_31Test {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000); ledger.setRegistry(address(reg));
         address[3] memory who = [artist, fan, guest];
         for (uint256 i = 0; i < 3; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
-        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)),
-            MediaType.MP4, MEDIA, "https://cdn.example/s.boltenc", COVER_A, 57);
+        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), COVER_A, 57, false, 1000000);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -201,13 +202,10 @@ contract BavRulings24_29_31Test {
         string memory a = _hex("aaaaaaaa"); string memory b = _hex("bbbbbbbb");
         string memory c = _hex("0123abcd");
         // Valid: jpg/png/webp, subdomain and port hosts.
-        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(11)), MediaType.MP3,
-            MEDIA, "https://cdn.example/s.boltenc", _cover("cdn.example", b, "jpg"), 57);
-        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(12)), MediaType.MP3,
-            MEDIA, "https://cdn.example/s.boltenc", _cover("media.keys.example.co", c, "webp"), 57);
-        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(13)), MediaType.MP3,
-            MEDIA, "https://cdn.example/s.boltenc", _cover("keys.example:8443", a, "png"), 57);
-        require(reg.trackCount() == 4, "valid uploaded covers accepted");
+        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(11)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), _cover("cdn.example", b, "jpg"), 57, false, 1000000);
+        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(12)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), _cover("media.keys.example.co", c, "webp"), 57, false, 1000000);
+        vm.prank(artist); reg.createTrack(570_000, bytes32(uint256(13)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), _cover("keys.example:8443", a, "png"), 57, false, 1000000);
+        require(reg.nextTrackId() - 1 == 4, "valid uploaded covers accepted");
 
         string[] memory bad = new string[](22);
         bad[0] = "https://cdn.example/c.png"; // arbitrary external
@@ -236,16 +234,15 @@ contract BavRulings24_29_31Test {
         bad[21] = ""; // cover required
         for (uint256 i = 0; i < bad.length; i++) {
             vm.prank(artist); vm.expectRevert();
-            reg.createTrack(570_000, bytes32(uint256(0xBAD)), MediaType.MP3,
-                MEDIA, "https://cdn.example/s.boltenc", bad[i], 57);
+            reg.createTrack(570_000, bytes32(uint256(0xBAD)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), bad[i], 57, false, 1000000);
         }
-        require(reg.trackCount() == 4, "no bad-cover track created");
+        require(reg.nextTrackId() - 1 == 4, "no bad-cover track created");
     }
 
     // ---- 31A: setCover enforces the same form, cover intact on fail ----
     function test31ASetCoverCoverFormOnly() public {
         string memory good = _cover("keys.example", _hex("dddddddd"), "webp");
-        vm.prank(artist); reg.setCover(track, good);
+        vm.prank(artist); reg.setCover(track, good, 100000);
         (,,,,,, string memory cover,,,,,) = reg.getTrack(track);
         require(keccak256(bytes(cover)) == keccak256(bytes(good)), "uploaded cover set");
         string[5] memory bad = [
@@ -256,7 +253,7 @@ contract BavRulings24_29_31Test {
             string.concat(_cover("cdn.example", _hex("eeeeeeee"), "png"), "?v=2")
         ];
         for (uint256 i = 0; i < bad.length; i++) {
-            vm.prank(artist); vm.expectRevert(); reg.setCover(track, bad[i]);
+            vm.prank(artist); vm.expectRevert(); reg.setCover(track, bad[i], 100000);
         }
         (,,,,,, cover,,,,,) = reg.getTrack(track);
         require(keccak256(bytes(cover)) == keccak256(bytes(good)),
@@ -274,22 +271,20 @@ contract BavRulings24_29_31Test {
         string memory badCover = "https://cdn.example/c.png";
         bytes32 digest = keccak256(abi.encodePacked(
             "\x19Ethereum Signed Message:\n32",
-            keccak256(abi.encode(bh, uint256(570_000), 57, keccak256(bytes("https://cdn.example/s.boltenc")),
-                keccak256(bytes(badCover)), block.chainid, address(reg), expiry))));
+            keccak256(abi.encode(bh, uint256(570_000), 57, keccak256(bytes("https://cdn.example/s.boltenc")), bytes32(uint256(0x5A17)),
+                keccak256(bytes(badCover)), false, uint256(1000000), block.chainid, address(reg), expiry))));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(pk, digest);
         vm.prank(artist); vm.expectRevert();
-        reg.createTrackAttested(570_000, bytes32(uint256(77)), MediaType.MP3,
-            MEDIA, "https://cdn.example/s.boltenc", badCover, 57, expiry, abi.encodePacked(r, s, v));
-        require(reg.trackCount() == 1, "attested bad cover creates nothing");
+        reg.createTrackAttested(570_000, bytes32(uint256(77)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), badCover, 57, false, 1000000, expiry, abi.encodePacked(r, s, v));
+        require(reg.nextTrackId() - 1 == 1, "attested bad cover creates nothing");
         // Same attestor, uploaded-form cover: creates.
         digest = keccak256(abi.encodePacked(
             "\x19Ethereum Signed Message:\n32",
-            keccak256(abi.encode(bh, uint256(570_000), 57, keccak256(bytes("https://cdn.example/s.boltenc")),
-                keccak256(bytes(COVER_A)), block.chainid, address(reg), expiry))));
+            keccak256(abi.encode(bh, uint256(570_000), 57, keccak256(bytes("https://cdn.example/s.boltenc")), bytes32(uint256(0x5A17)),
+                keccak256(bytes(COVER_A)), false, uint256(1000000), block.chainid, address(reg), expiry))));
         (v, r, s) = vm.sign(pk, digest);
         vm.prank(artist);
-        uint256 id = reg.createTrackAttested(570_000, bytes32(uint256(77)),
-            MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", COVER_A, 57, expiry, abi.encodePacked(r, s, v));
+        uint256 id = reg.createTrackAttested(570_000, bytes32(uint256(77)), MediaType.MP3, MEDIA, "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), COVER_A, 57, false, 1000000, expiry, abi.encodePacked(r, s, v));
         require(id == 2, "attested uploaded cover creates");
     }
 }

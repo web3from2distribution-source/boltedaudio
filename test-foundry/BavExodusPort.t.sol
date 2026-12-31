@@ -17,13 +17,12 @@ contract BavExodusPortTest {
         usdc.mint(artist, 10_000_000);
         vm.prank(artist); usdc.approve(address(ledger), 10_000_000);
         vm.prank(artist); ledger.prepay(ch, 30_000_000, 1);
-        ledger.setPricing(900, 90 days);
-        vm.warp(block.timestamp + 2 days + 1);
-        ledger.executePricing();
-        require(ledger.quotePrepay(30_000_000, 1) == 27_000, "new price");
-        require(ledger.quotePrepayFor(ch, 30_000_000, 1) == 27_000, "prospective renewal quote");
+        // Fix 5 (2026-12-30): price pinned at 450 — setPricing cannot
+        // move it; a different rate is a new deployment decision.
+        vm.expectRevert(); ledger.setPricing(900, 90 days);
+        require(ledger.quotePrepay(30_000_000, 1) == 13_500, "pinned price");
         uint256 bal = usdc.balanceOf(artist);
         vm.prank(artist); ledger.prepay(ch, 30_000_000, 1);
-        require(usdc.balanceOf(artist) == bal - 27_000, "renewal uses current price");
+        require(usdc.balanceOf(artist) == bal - 13_500, "renewal pinned price");
     }
 }

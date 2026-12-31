@@ -54,7 +54,7 @@ stream breaches these terms. The trace record (watermark id, wallet,
 work, time) is kept one year for leak investigation, operator-only;
 there is no listening-history product or endpoint. Encrypted masters
 are public ciphertext (useless without the server-held key); the
-sample may be updated by the creator; every sample, cover, and tracklist change is recorded in permanent public history, and the creator pays the added storage (existing owners and sample buyers are never charged for updates). A paid sample is a preview license to
+sample may be updated by the creator; every sample, cover, and tracklist change is recorded in permanent public history, and the creator pays the added storage into ledger escrow (existing owners and sample buyers are never charged for updates). A paid sample is a preview license to
 listen inside Bolted only. Explicit is a label only (ruling 35B).
 
 ## 5. Prices, fees, reserve
@@ -78,7 +78,12 @@ listen inside Bolted only. Explicit is a label only (ruling 35B).
   never custodies the reserve.
 
 ## 6. Refunds and payment windows (ruling 43A)
-- Crypto wallet payments settle instantly and are final: no refund,
+- Crypto wallet payments settle instantly and are final: no refund
+  (sole exception: an expired uncommitted storage claim taken over by
+  another payer credits the unearned storage money to the prior payer
+  to withdraw from the storage ledger; committed storage charges,
+  escrowed in the ledger at $0.45/GB-year MB-ceil/$0.01-minimum, are
+  non-refundable),
   no chargeback, no reversal by Bolted. Verify the artist wallet,
   price, and sample before signing.
 - Future Stripe/PayPal/Plaid/card windows hold proceeds in escrow

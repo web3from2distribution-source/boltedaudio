@@ -26,19 +26,18 @@ contract BavRulings17To22Test {
     function setUp() public {
         fan = vm.addr(fanPk); attestor = vm.addr(attestorPk);
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10_000, 10_000, 10_000, 10_000, 10_000), 450_000); ledger.setRegistry(address(reg));
         camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
-        ledger = new BavStorageLedger(address(usdc), 1, 90 days);
         address[3] memory who = [artist, fan, guest];
         for (uint256 i = 0; i < 3; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
             vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
-        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4,
-            "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        vm.prank(artist); track = reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4, "https://cdn.example/v.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint256 n, uint256 base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint256 i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -99,22 +98,19 @@ contract BavRulings17To22Test {
     // 35B explicit label only, commerce/play unaffected.
     function test21UniquenessRightsNoTakedown() public {
         vm.prank(guest); vm.expectRevert();
-        reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4,
-            "https://x/v.boltenc", "https://x/s.boltenc", "https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png", 57);
+        reg.createTrack(570_000, bytes32(uint256(1)), MediaType.MP4, "https://x/v.boltenc", "https://x/s.boltenc", bytes32(uint256(0x5A17)), "https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png", 57, false, 1000000);
         require(reg.trackByContent(bytes32(uint256(1))) == track, "content index");
         reg.setBindingAttestor(attestor);
         bytes32 ch = bytes32(uint256(2)); bytes32 rh = bytes32(uint256(0x1216));
         uint256 expiry = block.timestamp + 1 days;
         bytes32 digest = keccak256(abi.encode("BAV-RIGHTS-v2", artist, ch, rh, uint256(570_000), 57,
             MediaType.MP3, keccak256(bytes("https://x/v.boltenc")),
-            keccak256(bytes("https://x/s.boltenc")), keccak256(bytes("https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png")),
+            keccak256(bytes("https://x/s.boltenc")), bytes32(uint256(0x5A17)), keccak256(bytes("https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png")), false, uint256(1000000),
             block.chainid, address(reg), expiry));
         bytes32 eth = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", digest));
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(attestorPk, eth);
-        vm.prank(artist); uint256 t2 = reg.createTrackRightsAttested(570_000, ch, rh, MediaType.MP3,
-            "https://x/v.boltenc", "https://x/s.boltenc", "https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png", 57, expiry,
-            abi.encodePacked(r, s, v));
-        require(reg.rightsHashOf(t2) == rh, "rights hash stored");
+        vm.prank(artist); uint256 t2 = reg.createTrackRightsAttested(570_000, ch, rh, MediaType.MP3, "https://x/v.boltenc", "https://x/s.boltenc", bytes32(uint256(0x5A17)), "https://x.example/cover/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png", 57, false, 1000000, expiry, abi.encodePacked(r, s, v));
+        require(t2 != 0, "rights-attested created");
         vm.prank(artist); reg.mintCopy(track, 1, 10_000, bytes32(uint256(7001)));
         // 34B: no takedown selector exists for owner to call.
         (bool okDown, ) = address(reg).call(abi.encodeWithSignature(

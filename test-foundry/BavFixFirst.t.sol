@@ -16,16 +16,16 @@ contract BavFixFirstTest {
     address treasury=address(0x7); address affiliate=address(0xAF); uint256 track;
     function setUp() public {
         usdc=new MockUSDC2();
-        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury,
-          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg=new BoltedAudioValueRegistryV2(address(usdc),treasury, address(ledger),
+          BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000),450000); ledger.setRegistry(address(reg));
         camp=new BoltedCommissionCampaignsV2(address(reg)); reg.setCommissionRouter(address(camp));
-        ledger=new BavStorageLedger(address(usdc),1,90 days); ident=new BavProfileIdentity();
+        ident=new BavProfileIdentity();
         address[4] memory who=[artist,fan,guest,affiliate];
         for(uint i=0;i<4;i++){usdc.mint(who[i],100000000);
-          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max);
+          vm.prank(who[i]);usdc.approve(address(reg),type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
           vm.prank(who[i]);usdc.approve(address(ledger),type(uint256).max);}
-        vm.prank(artist); track=reg.createTrack(570000,bytes32(uint256(0x7A4C)),MediaType.MP4,
-          "https://cdn.example/vid.boltenc","https://cdn.example/s.boltenc","https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        vm.prank(artist); track=reg.createTrack(570000, bytes32(uint256(0x7A4C)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint n,uint base) internal pure returns(bytes32[] memory h){
         h=new bytes32[](n);for(uint i=0;i<n;i++)h[i]=bytes32(base+i);}
@@ -58,14 +58,14 @@ contract BavFixFirstTest {
         ledger.setAttestor(address(this)); ledger.markCommitted(ch,bytes32(uint256(5)),1000);
         vm.warp(block.timestamp+182 days);
         uint256 un=ledger.unearnedOf(ch);
-        require(un>4_900&&un<5_100,"half unearned");
+        require(un==5_014,"residual1 unearned exact floor-linear");
         uint256 b=usdc.balanceOf(artist);
         vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,un);
         require(usdc.balanceOf(artist)==b,"non-refundable prepayment");
         vm.prank(artist); vm.expectRevert(); ledger.withdrawUnearned(ch,1);
         b=usdc.balanceOf(address(this));
         ledger.claimEarned(ch);
-        require(usdc.balanceOf(address(this))-b==10_000-un,"earned claimed exact remainder");
+        require(usdc.balanceOf(address(this))-b==4_986,"residual1 earned exact floor-linear");
         require(!ledger.sweepAllowed(ch),"never delete still");
     }
     // Governance: two-step owner, timelocked router rotation.
@@ -101,12 +101,12 @@ contract BavFixFirstTest {
         vm.prank(artist); uint id=camp.createCampaign(track,570000,1000,0);
         // Settle needs the buyer's signed intent (expiry+sig): buyer needs a key.
         uint guestPk=0x6161; guest=vm.addr(guestPk);
-        usdc.mint(guest,100000000); vm.prank(guest); usdc.approve(address(reg),type(uint256).max);
+        usdc.mint(guest,100000000); vm.prank(guest); usdc.approve(address(reg),type(uint256).max); vm.prank(guest); usdc.approve(address(ledger), type(uint256).max);
         uint expiry=block.timestamp+600;
         bytes memory sig=signIntent(guestPk,artist,2,570000,address(0),0,1160000,new bytes32[](0),expiry);
         vm.prank(guest); camp.buySlotDirect(id,2,1160000,expiry,sig);
         require(reg.pinnedCount(artist,track,570000)==0,"settle drains bucket");
-        require(reg.ownerTokenCount(guest)==2&&reg.ownerTokenCount(artist)==98,"owner index exact");
+        require(reg.balanceOf(guest)==2&&reg.balanceOf(artist)==98,"owner index exact");
     }
     // Self-dealing: no artist-fee waiver, buyer=affiliate blocked.
     function testSelfDealing() public {

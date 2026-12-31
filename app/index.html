@@ -107,6 +107,7 @@
     <div class="spacer"></div>
     <div id="walletBox" class="meta">Not connected</div>
     <button id="switchAccountBtn" class="ghost small" hidden>Switch account</button>
+    <button id="claimStorageRefundBtn" class="ghost small">Claim storage refund</button>
     <button id="connectBtn" class="accent">Connect wallet</button>
   </div>
 </header>
@@ -231,7 +232,7 @@
   <section id="tab-create" class="panel">
     <div class="form">
       <h2>Sell your music</h2>
-      <p class="note">Registering a track is free. You set the per-copy price ($0.45 minimum: 45 minutes at $0.01/minute). Fans pay your price plus the 0.01 USDC-per-copy creation fee when they mint. Media must be MP3, MP4, or WAV hosted at an https:// or ipfs:// URI.</p>
+      <p class="note">Registering a track escrows one year of storage for the work in the storage ledger at $0.45/GB-year, rounded up to whole MB with a $0.01 minimum (exact quote shown before you sign; you approve the storage ledger for that amount) plus gas. You set the per-copy price ($0.45 minimum: 45 minutes at $0.01/minute). Fans pay your price plus the 0.01 USDC-per-copy creation fee when they mint. Media must be MP3, MP4, or WAV hosted at an https:// or ipfs:// URI.</p>
       <label for="trackDescription">Title — artist (shown on the listing, 200 characters max)</label>
       <textarea id="trackDescription" maxlength="200" rows="3" placeholder="Title — artist, and what this release is"></textarea>
       <label for="trackPrice">Price per copy (USDC)</label>
@@ -258,9 +259,10 @@
       <label for="contentHash">Master content hash (SHA-256 of the plaintext, 0x + 64 hex)</label>
       <input id="contentHash" placeholder="0x…">
       <p class="note" id="uploadNote">You encrypt the master yourself: creating the track encrypts it in this app (AES-256-GCM, .boltenc) and uploads only ciphertext to the key server, with the track key wrapped to the server's post-quantum hybrid public key (ML-KEM-768 + X25519) automatically, no extra step. The server never receives your plaintext master at upload, and it is never registered on-chain. At play time the server unwraps the track key internally, decrypts and watermarks the stream for that session, and never sends the key to any browser. Honest custody note: whoever holds the server private key plus the public ciphertext could decrypt, so the operator's key custody is part of the trust.</p>
+      <label style="font-weight:400"><input type="checkbox" id="trackExplicit" style="width:auto"> Explicit content — label this work explicit from birth (label only, no age gate; once on it can never turn off)</label>
       <label style="font-weight:400"><input type="checkbox" id="plainMasterTestOnly" style="width:auto"> Test only: I understand a plain (unencrypted) master URI is public and permanent on-chain, and I still want to register it. (Required to register any non-.boltenc master; never use for a real release.)</label>
       <div class="row" style="margin-top:18px">
-        <button id="createTrackBtn" class="accent"><span class="stepNo">4</span>Register track — free (+ gas)</button>
+        <button id="createTrackBtn" class="accent"><span class="stepNo">4</span>Register track (+ 1 year storage, gas)</button>
       </div>
       <p class="note">Chain state is public — anything registered at a plain URI can be fetched by anyone, forever. Production masters must be encrypted (.boltenc) with contentHash = SHA-256 of the plaintext; cover art is required (token metadata carries the cover image only, never the master). A sample at a plain URI is a public marketing clip anyone can fetch; use an encrypted (.boltenc) sample if the sample itself must stay gated. Each NFT carries its own WOTS pattern anchored on-chain; owners unlock playback with the signature line for that pattern in their .bolt key file, checked against the anchored pattern + ownerOf + canPlay, and only on that alignment does the key server stream a watermarked decryption — the track key itself never leaves the server.</p>
     </div>
@@ -368,7 +370,7 @@
         <li>Step 2 full track: choose the master file. It must be at least <b>45:00</b>. The app encrypts it in your browser before upload; the key server receives ciphertext, not your plain master.</li>
         <li>Step 3 preview: choose a sample clip file, or enter a sample URI. An encrypted sample stays gated; a plain sample URI is a public marketing clip anyone can fetch.</li>
         <li>Do not tick the plain-master test box for a real release. A plain master URI is public and permanent.</li>
-        <li>Press <b>Register track — free (+ gas)</b> once.</li>
+        <li>Press <b>Register track (+ 1 year storage, gas)</b> once.</li>
         <li>Approve the typed upload signatures in your wallet: one opens the upload session, one for each uploaded piece, and one for the final commit. Each signature shows the action, id, and a hash of the exact request being approved. The app hashes and encrypts behind the scenes; pieces already stored stay stored if you resume.</li>
         <li>Leave that tab open while pieces upload. Do not press Register again in another tab. Another tab is blocked on purpose so pieces and registration do not race.</li>
         <li><b>Commit retry is necessary and automatic:</b> a piece can fail on the network and retry with the same session/key; stored pieces stay stored. At the end, “Finishing upload” commits the streamed ciphertext and retries the commit a few times if the response drops or times out. That retry does not create a second track by itself.</li>
@@ -445,11 +447,11 @@
       <p class="note"><b>Minimum work:</b> 45 minutes. <b>Minimum price:</b> $0.45 and a penny per current minute for register/set/add-part/replace-part price; $0.45 for pin price.
       <b>Guide price:</b> $0.01/minute. <b>Price changes are prospective only:</b> new mints use the new price;
       copies already minted keep the price they were minted at, and pinned copies keep their pin price.
-      <b>Register:</b> $0 USDC + gas. <b>Artist mint:</b> $0.01/copy + gas.
+      <b>Register:</b> one year storage escrow (below) + gas. <b>Artist mint:</b> $0.01/copy + gas.
       <b>Fan mint:</b> price + $0.01/copy + gas. <b>Sample:</b> $0.01 once per wallet/track + gas; artist free.
       <b>Pin:</b> $0.01 + gas. <b>Unpin:</b> $0 + gas. <b>Buy pinned:</b> listed price + $0.02 split per copy + gas
       ($0.01 split when seller is artist). <b>Send/gift:</b> $0.02 split + gas ($0.01 artist-sent); batch send $0.02 flat total to 100 where shown (one fee for the whole batch, not per copy).
-      <b>Storage:</b> no storage limit and no storage-payment gate; per-wallet rate limits still apply.
+      <b>Storage:</b> creator pays one year per genesis/add/replace/sample/tracklist/cover charge at $0.45/GB-year, rounded up to whole decimal MB, $0.01 minimum per charge, escrowed in the BavStorageLedger (paid-until + 90-day grace, never-delete, vests over the year; you approve the ledger, not the registry, for storage). No storage limit; per-wallet rate limits still apply. Owners never pay for updates.
       Polygon gas is always separate and changes with the network; USDC fees never hide inside gas.
       <b>Gas sponsorship (when offered):</b> a sponsor may cover Polygon gas only, for track
       registration after your upload manifest is committed and its hashes match exactly.
@@ -510,7 +512,7 @@
         <li><b>Buyer license:</b> holding a copy licenses you to play it inside Bolted and to resell/gift that copy, license passing to the next holder. It is not a download, redistribution, public-performance, or copyright transfer. Streams carry a per-session watermark trace.</li>
         <li><b>Living work:</b> the creator may add parts (in creator order) or replace a part. Existing owners get additions free and hear the newest sequence with the same copy and key line; replaced hashes stay in permanent history and no part can be silently deleted. Shuffle/repeat change playback only. New-buyer price must clear $0.45 and a penny per current minute; existing owners never pay again when a work grows.</li>
         <li><b>Tax is the artist's:</b> artists and resellers report and pay tax on their Bolted income; Bolted does not withhold on crypto sales and is not the seller. A future fiat provider may have to collect tax information before that window opens.</li>
-        <li><b>Refunds:</b> crypto payments settle instantly and are final — no refund or chargeback. Future Stripe/PayPal/Plaid windows escrow proceeds until the dispute window closes; a chargeback in that window refunds from escrow, never from the artist after release.</li>
+        <li><b>Refunds:</b> crypto payments settle instantly and are final — no refund or chargeback, except an expired uncommitted storage claim taken over by another payer credits the unearned storage money to the prior payer to withdraw from the storage ledger; committed storage is non-refundable. Future Stripe/PayPal/Plaid windows escrow proceeds until the dispute window closes; a chargeback in that window refunds from escrow, never from the artist after release.</li>
         <li><b>Watermark trace:</b> each stream is watermarked; the trace record (wallet, work, time) is kept one year, operator-only, for leak investigation. No listening-history endpoint. The creator may update the sample, cover, and tracklist; every change is in permanent public history and the creator pays the added storage — owners are never charged for updates.</li>
         <li><b>Full terms:</b> docs/TERMS.md in the Bolted repository. Using Bolted means accepting them; changes apply prospectively and never revoke an owned copy.</li>
       </ul>
@@ -548,6 +550,11 @@ const CONTRACT_ADDRESS = "0x0000000000000000000000000000000000000000";
    checkout). Zero = not deployed: campaign/slot-quantity checkout stays
    disabled; single-copy buyPinned still works once the registry is set. */
 const CAMPAIGNS_ADDRESS = "0x0000000000000000000000000000000000000000";
+/* BavStorageLedger address (residual 4 storage escrow). Zero = not yet
+   deployed. Flip together with REGISTRY_V2 + CONTRACT_ADDRESS: storage
+   charges approve THIS ledger (it pulls the creator USDC into escrow),
+   and pendingUnearnedRefund/withdrawUnearnedRefund live here. */
+const STORAGE_LEDGER_ADDRESS = "0x0000000000000000000000000000000000000000";
 /* BAV key server base URL (bav-key-server.mjs). Empty = not configured:
    encrypted masters cannot unlock until this points at the deployed
    server. The server releases a track key only when the wallet signature,
@@ -563,9 +570,11 @@ const EXPECTED_SERVER_KEY_FINGERPRINT = "";
 const USDC_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // native USDC on Polygon, 6 decimals
 const POLYGON_CHAIN_ID = 137;
 /* Ruling 50A retire V1 at flip: V2 registry is NOT deployed yet, so
-   this stays false and the live V1 registry keeps serving. The flip
-   is ONE deploy commit: set REGISTRY_V2=true AND CONTRACT_ADDRESS to
-   the verified V2 address together (never one without the other),
+   this stays false, no V2 library is deployed, and CONTRACT_ADDRESS
+   stays zero (app transactions disabled) until the verified flip. The flip
+   is ONE deploy commit: set REGISTRY_V2=true, CONTRACT_ADDRESS to
+   the verified V2 address AND STORAGE_LEDGER_ADDRESS to the verified
+   ledger address together (never one without the others),
    set Worker REGISTRY_V2="1" + BAV_ADDRESS to the same address, and
    V1 app/worker paths retire — every call site below goes through
    the reg* adapter, which speaks V2 shapes when the flag is on.
@@ -588,6 +597,15 @@ const ENTRY_MINUTES = 45;
 const ENTRY_PRICE_USDC = "0.45";
 const MIN_PRICE_USDC = 450000n; // $0.45 = 45 min x $0.01/min, across the board
 const PIN_FEE_USDC = 10000n; // $0.01
+/* Residual 3 parity: identical to registry quoteStorage and ledger
+   quotePrepay(bytes,1): MB-ceil x 450 micro-USDC, $0.01 minimum. */
+function storageQuoteUsdc(storageBytes) {
+  const bytes = BigInt(storageBytes);
+  if (bytes <= 0n || bytes > 1000000000000n)
+    throw new Error("storageBytes must be 1..1e12");
+  const amt = ((bytes + 999999n) / 1000000n) * 450n;
+  return amt < 10000n ? 10000n : amt;
+}
 
 /* V1/V2 ABI split (loophole scan High: wholesale drift). The live
    registry is V1; its batch anchor is anchorTokenWotsBatch — there is
@@ -652,10 +670,10 @@ const REGISTRY_ABI_V1 = [
 const REGISTRY_ABI_V2 = [
   "function registerProfile()",
   "function profiles(address) view returns (bool)",
-  "function createTrack(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, uint256 durationMinutes) returns (uint256 id)",
-  "function createTrackAttested(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, uint256 durationMinutes, uint256 expiry, bytes sig) returns (uint256 id)",
-  "function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes) returns (uint256 partIndex)",
-  "function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes)",
+  "function createTrack(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, bytes32 sampleHash, string coverURI, uint256 durationMinutes, bool explicit, uint256 storageBytes) returns (uint256 id)",
+  "function createTrackAttested(uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, bytes32 sampleHash, string coverURI, uint256 durationMinutes, bool explicit, uint256 storageBytes, uint256 expiry, bytes sig) returns (uint256 id)",
+  "function addPart(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit) returns (uint256 partIndex)",
+  "function replacePart(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit)",
   "function setSample(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes)",
   "function setTracklist(uint256 trackId, string tracklistURI, uint256 storageBytes)",
   "function tracklistOf(uint256 trackId) view returns (string)",
@@ -663,10 +681,11 @@ const REGISTRY_ABI_V2 = [
   "function storageBytesOf(uint256 trackId) view returns (uint256)",
   "function storagePaidOf(uint256 trackId) view returns (uint256)",
   "function quoteStorage(uint256 storageBytes) view returns (uint256)",
+  "function storageLedger() view returns (address)",
   "function partCount(uint256 trackId) view returns (uint256)",
   "function getPart(uint256 trackId, uint256 partIndex) view returns (bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 version, bool explicit)",
-  "function addPartAttested(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig) returns (uint256 partIndex)",
-  "function replacePartAttested(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, uint256 expiry, bytes sig)",
+  "function addPartAttested(uint256 trackId, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit, uint256 expiry, bytes sig) returns (uint256 partIndex)",
+  "function replacePartAttested(uint256 trackId, uint256 partIndex, bytes32 contentHash, uint8 mediaType, string mediaURI, uint256 durationMinutes, uint256 newPrice, uint256 storageBytes, bool explicit, uint256 expiry, bytes sig)",
   "function setSampleAttested(uint256 trackId, string sampleURI, bytes32 sampleHash, uint256 storageBytes, uint256 expiry, bytes sig)",
   "function setTracklistAttested(uint256 trackId, string tracklistURI, uint256 storageBytes, uint256 expiry, bytes sig)",
   "function bindingAttestor() view returns (address)",
@@ -677,7 +696,8 @@ const REGISTRY_ABI_V2 = [
   "function workVersion(uint256 trackId) view returns (uint256)",
   "function priceFloor(uint256 trackId) view returns (uint256)",
   "function setPrice(uint256 trackId, uint256 price)",
-  "function setCover(uint256 trackId, string coverURI)",
+  "function setCover(uint256 trackId, string coverURI, uint256 storageBytes)",
+  "function setCoverAttested(uint256 trackId, string coverURI, uint256 storageBytes, uint256 expiry, bytes sig)",
   "function setExplicit(uint256 trackId, bool explicit)",
   "function explicitOf(uint256 trackId) view returns (bool)",
   "function delistTrack(uint256 trackId, bool delisted)",
@@ -700,12 +720,9 @@ const REGISTRY_ABI_V2 = [
   "function quoteTransfer(address sender, uint256 trackId) view returns (uint256 artistAmt, uint256 treasuryAmt, uint256 total)",
   "function quoteBuyPinned(address buyer, uint256 tokenId) view returns (uint256 artistAmt, uint256 sellerAmt, uint256 treasuryAmt, uint256 total)",
   "function getTrack(uint256 id) view returns (address artist, uint256 price, bytes32 contentHash, uint8 mediaType, string mediaURI, string sampleURI, string coverURI, bytes32 bindingHash, bool attested, bool frozen, bool delisted, bool exists)",
-  "function trackArtist(uint256 id) view returns (address)",
   "function trackExists(uint256 id) view returns (bool)",
-  "function trackCount() view returns (uint256)",
   "function pinnedCount(address seller, uint256 trackId, uint256 price) view returns (uint256)",
   "function pinnedPage(address seller, uint256 trackId, uint256 price, uint256 cursor, uint256 limit) view returns (uint256[] ids, uint256 nextCursor)",
-  "function ownerTokenCount(address who) view returns (uint256)",
   "function pins(uint256) view returns (address seller, uint256 price, bool active)",
   "function tokenTrack(uint256) view returns (uint256)",
   "function tokenMintPrice(uint256) view returns (uint256)",
@@ -1478,9 +1495,28 @@ async function gasQuote(method, args, contract = registry) {
   return { est, price, estimatedCost, held };
 }
 
+const STORAGE_LEDGER_ABI = [
+  "function pendingUnearnedRefund(address) view returns (uint256)",
+  "function withdrawUnearnedRefund() returns (uint256)"
+];
+/* Residual 2 pull refund: expired uncommitted claim takeover credits
+   the prior payer in the ledger; only that wallet can withdraw. */
+async function claimStorageRefund() {
+  requireReady();
+  if (!REGISTRY_V2 || STORAGE_LEDGER_ADDRESS === "0x0000000000000000000000000000000000000000")
+    throw new Error("Storage ledger is not deployed/configured yet — no refund can be claimed here.");
+  const ledger = new ethers.Contract(STORAGE_LEDGER_ADDRESS, STORAGE_LEDGER_ABI, signer);
+  const owed = await ledger.pendingUnearnedRefund(account);
+  if (owed === 0n) { setStatus("No storage refund is owed to " + account + "."); return; }
+  setStatus("Storage refund owed: " + usdcFmt(owed) + " — approve the withdrawal signature (gas only).");
+  const tx = await ledger.withdrawUnearnedRefund();
+  const receipt = await tx.wait();
+  setStatus("Storage refund withdrawn: " + usdcFmt(owed) + " to " + account +
+    " (tx " + receipt.hash + ").");
+}
 /* Confirm with exact USDC split + gas estimated/held, ensure allowance,
    send, then report actual gas + remainder and the FeeBreakdown event. */
-async function confirmAndSend({ title, rows, usdcTotal, method, args, contract = registry }) {
+async function confirmAndSend({ title, rows, usdcTotal, method, args, contract = registry, spender = CONTRACT_ADDRESS }) {
   requireReady();
   await refreshReserveGate();
   if (reserveGate.state === "locked") throw new Error(reserveLockMessage());
@@ -1508,10 +1544,13 @@ async function confirmAndSend({ title, rows, usdcTotal, method, args, contract =
     "\nExact blocker: wallet signature.");
 
   if (usdcTotal > 0n) {
-    const allowance = await usdc.allowance(account, CONTRACT_ADDRESS);
+    if (!spender || spender === "0x0000000000000000000000000000000000000000")
+      throw new Error("Exact blocker: approval spender address is not configured (storage ledger / registry not deployed yet). Nothing was approved or sent.");
+    const allowance = await usdc.allowance(account, spender);
     if (allowance < usdcTotal) {
-      setStatus("Approving exactly " + usdcFmt(usdcTotal) + " USDC for the registry (settlement contract; separate transaction, gas only)…");
-      const approveTx = await usdc.approve(CONTRACT_ADDRESS, usdcTotal);
+      setStatus("Approving exactly " + usdcFmt(usdcTotal) + " USDC for " +
+        (spender === STORAGE_LEDGER_ADDRESS ? "the storage ledger (escrow; separate transaction, gas only)" : "the registry (settlement contract; separate transaction, gas only)") + "…");
+      const approveTx = await usdc.approve(spender, usdcTotal);
       const approveReceipt = await approveTx.wait();
       setStatus("Approval confirmed. Gas used: " + approveReceipt.gasUsed.toString() +
         " (" + polFmt(approveReceipt.gasUsed * (approveReceipt.gasPrice || 0n)) + "). Now signing the action…");
@@ -1530,8 +1569,8 @@ async function confirmAndSend({ title, rows, usdcTotal, method, args, contract =
     // action's own result/error.
     if (usdcTotal > 0n) {
       try {
-        const left = await usdc.allowance(account, CONTRACT_ADDRESS);
-        if (left > 0n) { const r = await usdc.approve(CONTRACT_ADDRESS, 0n); await r.wait(); }
+        const left = await usdc.allowance(account, spender);
+        if (left > 0n) { const r = await usdc.approve(spender, 0n); await r.wait(); }
       } catch (_) { /* user can reset in wallet; status note below */ }
     }
   }
@@ -2740,17 +2779,32 @@ async function replaceCover(track, file) {
   const imageURI = assertWorkerCoverUri(
     await uploadCoverOnly(coverPart, track.trackId));
   const fresh = REGISTRY_V2 ? null : await getTrack(track.trackId);
+  let coverMethod = REGISTRY_V2 ? "setCover" : "updateTrackURIs";
+  let coverArgs = REGISTRY_V2 ? [track.trackId, imageURI, file.size]
+    : [track.trackId, imageURI, fresh.sampleURI, fresh.mediaURI];
+  let coverBytes = file.size;
+  if (REGISTRY_V2 && await attestorRequired()) {
+    const att = await requestAttestation("setCover", {
+      trackId: Number(track.trackId), coverURI: imageURI });
+    coverBytes = att.storageBytes;
+    coverMethod = "setCoverAttested";
+    coverArgs = [track.trackId, imageURI, coverBytes, att.expiry, att.signature];
+  }
+  const coverQuote = REGISTRY_V2
+    ? storageQuoteUsdc(coverBytes) : 0n;
   const receipt = await confirmAndSend({
     title: "Replace cover — track " + track.trackId.toString(),
     rows: [["New cover", imageURI],
            ["Cover rule", REGISTRY_V2
              ? "picture only — rights, price, and playback unchanged; change is recorded in permanent cover history"
              : "picture only — rights, price, and playback unchanged (live V1 registry keeps no cover history; history begins at the V2 flip)"],
-           ["Fee", "$0.00 USDC — gas only"]],
-    usdcTotal: 0n,
-    method: REGISTRY_V2 ? "setCover" : "updateTrackURIs",
-    args: REGISTRY_V2 ? [track.trackId, imageURI]
-      : [track.trackId, imageURI, fresh.sampleURI, fresh.mediaURI]
+           ["Cover storage (you pay, 1 year)", REGISTRY_V2
+             ? usdcFmt(coverQuote) + " for " + coverBytes + " bytes"
+             : "$0.00 USDC — gas only"]],
+    usdcTotal: coverQuote,
+    spender: REGISTRY_V2 ? STORAGE_LEDGER_ADDRESS : CONTRACT_ADDRESS,
+    method: coverMethod,
+    args: coverArgs
   });
   if (receipt) {
     trackCache.delete(String(track.trackId));
@@ -2985,11 +3039,16 @@ async function createTrackInner() {
   // validated/downscaled here, uploaded, and only the key server's
   // /cover/<sha256>.<ext> return may be registered (31A).
   const coverPart = await prepareCover(coverFile);
+  const explicit = $("trackExplicit").checked;
+  let sampleHash = sampleFile ? await hashFileStreaming(sampleFile, "sample") : null;
+  let genesisStorageBytes = (masterFile?.size ?? 0) + (sampleFile?.size ?? 0) +
+    coverFile.size;
   if (masterFile && KEY_SERVER_URL) {
     const uploaded = await uploadMasterToKeyServer(masterFile, sampleFile, coverPart);
     mediaURI = uploaded.mediaURI;
     contentHash = uploaded.contentHash;
     if (uploaded.sampleURI) { sampleURI = uploaded.sampleURI; $("sampleURI").value = sampleURI; }
+    if (uploaded.sampleHash) sampleHash = uploaded.sampleHash;
     imageURI = assertWorkerCoverUri(uploaded.imageURI);
     $("mediaURI").value = mediaURI;
     $("contentHash").value = contentHash;
@@ -3007,6 +3066,9 @@ async function createTrackInner() {
     throw new Error("That master URI is not encrypted (.boltenc). A plain master registered on-chain is public and permanent — anyone can fetch it forever. " +
       "Encrypt the master in this app via the key-server upload, enter a .boltenc URI, or tick the test-only box if this is only a test.");
   if (!/^0x[0-9a-fA-F]{64}$/.test(contentHash)) throw new Error("Content hash must be 0x + 64 hex characters (SHA-256 of the plaintext master).");
+  if (REGISTRY_V2 && !/^0x[0-9a-fA-F]{64}$/.test(sampleHash || ""))
+    throw new Error("Genesis sample hash required — pick the sample clip file so its hash is bound at registration.");
+  if (REGISTRY_V2 && !(genesisStorageBytes > 0)) genesisStorageBytes = 1;
   // Ruling 12A: attested genesis when the on-chain attestor is set;
   // the server signs only the stored-media-verified duration.
   let genesisMethod = "createTrack", genesisArgs = null;
@@ -3014,24 +3076,34 @@ async function createTrackInner() {
     const att = await requestAttestation("createTrack", {
       price: price.toString(), contentHash,
       mediaType: Number($("mediaType").value) + 1,
-      mediaURI, sampleURI, coverURI: imageURI, durationMinutes });
+      mediaURI, sampleURI, sampleHash, coverURI: imageURI, durationMinutes,
+      explicit });
     genesisMethod = "createTrackAttested";
+    genesisStorageBytes = att.storageBytes;
+    if (att.sampleHash) sampleHash = att.sampleHash;
     genesisArgs = [price, contentHash,
-      Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI,
-      att.durationMinutes ?? durationMinutes, att.expiry, att.signature];
+      Number($("mediaType").value) + 1, mediaURI, sampleURI, sampleHash, imageURI,
+      att.durationMinutes ?? durationMinutes, explicit, genesisStorageBytes,
+      att.expiry, att.signature];
   }
   const receipt = await confirmAndSend({
-    title: "Create track — free (+ gas)",
-    rows: [["Track registration fee", "$0.00 USDC"],
+    title: "Create track (+ 1 year storage, gas)",
+    rows: [["Genesis storage (you pay, 1 year)", REGISTRY_V2
+             ? usdcFmt(storageQuoteUsdc(genesisStorageBytes))
+             : "$0.00 USDC"],
+           ["Explicit label", explicit ? "EXPLICIT from birth (never turns off)" : "not explicit"],
            ["Your per-copy price (paid by fans at mint)", usdcFmt(price)],
            ["Cover art", imageURI],
            ["Master", isBoltEnc(mediaURI) ? (masterFile && KEY_SERVER_URL
               ? "encrypted by you in this app (.boltenc) — server holds only ciphertext + wrapped key, streams only to aligned owners (no raw key to the browser)"
               : "encrypted (.boltenc) URI entered manually — playable only if this key server holds its wrapped key from your upload")
                                            : "PLAIN URI (test only) — public and permanent on-chain"]],
-    usdcTotal: 0n, method: genesisMethod,
+    usdcTotal: REGISTRY_V2
+      ? storageQuoteUsdc(genesisStorageBytes) : 0n,
+    spender: REGISTRY_V2 ? STORAGE_LEDGER_ADDRESS : CONTRACT_ADDRESS,
+    method: genesisMethod,
     args: genesisArgs ?? (REGISTRY_V2
-      ? [price, contentHash, Number($("mediaType").value) + 1, mediaURI, sampleURI, imageURI, durationMinutes]
+      ? [price, contentHash, Number($("mediaType").value) + 1, mediaURI, sampleURI, sampleHash, imageURI, durationMinutes, explicit, genesisStorageBytes]
       : [Number($("mediaType").value), contentHash, description,
          imageURI, sampleURI, mediaURI, price])
   });
@@ -3510,7 +3582,7 @@ async function loadLibrary() {
    line, no remint. Replaced hashes stay in permanent history; there
    is no delete. newPrice is prospective for new buyers only and must
    clear $0.45 + a penny per current minute. */
-async function updateLivingWork(track, file, mode, partNumber, priceText) {
+async function updateLivingWork(track, file, mode, partNumber, priceText, explicit) {
   requireReady();
   if (!REGISTRY_V2)
     throw new Error("Living-work updates open at the V2 registry flip — the live V1 registry has one file per work.");
@@ -3552,12 +3624,12 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
         trackId: Number(track.trackId),
         ...(mode === "replace" ? { partIndex } : {}),
         contentHash: uploaded.contentHash, mediaType,
-        mediaURI: uploaded.mediaURI, durationMinutes });
+        mediaURI: uploaded.mediaURI, durationMinutes, explicit: !!explicit });
     storageBytes = att.storageBytes;
     partMethod = mode === "add" ? "addPartAttested" : "replacePartAttested";
     partTail = [att.expiry, att.signature];
   }
-  const storageQuote = (BigInt(storageBytes) * 450000n + 999999999n) / 1000000000n || 1n;
+  const storageQuote = storageQuoteUsdc(storageBytes);
   const receipt = await confirmAndSend({
     title: (mode === "add" ? "Add part — track " : "Replace part " + partNumber + " — track ") +
       track.trackId.toString(),
@@ -3571,10 +3643,11 @@ async function updateLivingWork(track, file, mode, partNumber, priceText) {
              ? "replaced part hash stays in permanent history; no silent deletion"
              : "appended in creator order"]],
     usdcTotal: storageQuote,
+    spender: STORAGE_LEDGER_ADDRESS,
     method: partMethod,
     args: (mode === "add"
-      ? [track.trackId, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
-      : [track.trackId, partIndex, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes]
+      ? [track.trackId, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes, !!explicit]
+      : [track.trackId, partIndex, uploaded.contentHash, mediaType, uploaded.mediaURI, durationMinutes, newPrice, storageBytes, !!explicit]
       ).concat(partTail)
   });
   if (receipt) {
@@ -3635,7 +3708,7 @@ async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText, 
   }
   if (!Number.isSafeInteger(storageBytes) || storageBytes < 1 || storageBytes > 1e12)
     throw new Error("Added storage bytes must be a whole number 1..1e12 (the uploaded file size).");
-  const storageQuote = (BigInt(storageBytes) * 450000n + 999999999n) / 1000000000n || 1n;
+  const storageQuote = storageQuoteUsdc(storageBytes);
   const receipt = await confirmAndSend({
     title: (kind === "sample" ? "Update sample — track " : "Update tracklist — track ") +
       track.trackId.toString(),
@@ -3644,6 +3717,7 @@ async function updateSampleOrTracklist(track, kind, uri, sampleHash, bytesText, 
            ["Added storage (you pay, 1 year)", usdcFmt(storageQuote) +
              " for " + storageBytes + " bytes — owners pay nothing"]],
     usdcTotal: storageQuote,
+    spender: STORAGE_LEDGER_ADDRESS,
     method,
     args: (kind === "sample"
       ? [track.trackId, uri, sampleHash, storageBytes]
@@ -3702,6 +3776,7 @@ async function libraryCard(tokenId) {
         <input class="grow" data-field="partIndex" type="number" min="1" step="1" value="1" title="Part number to replace (1 = first part)">
         <input class="grow" data-field="partPrice" type="number" min="0.45" step="0.01" value="${ethers.formatUnits(track.price, 6)}" title="New price for new buyers (existing owners pay nothing)">
       </div>
+      <label style="font-weight:400"><input type="checkbox" data-field="partExplicit" style="width:auto"> This part is explicit (labels the whole work explicit, never turns off)</label>
       <div class="row">
         <button class="ghost small grow" data-act="addPart">Add part at end</button>
         <button class="ghost small grow" data-act="replacePart">Replace part #</button>
@@ -3723,7 +3798,8 @@ async function libraryCard(tokenId) {
       if (!f) { setStatus("Pick the new part file first."); return; }
       updateLivingWork(track, f, mode,
         Number(wrap.querySelector('[data-field="partIndex"]').value),
-        wrap.querySelector('[data-field="partPrice"]').value).catch(reportErr);
+        wrap.querySelector('[data-field="partPrice"]').value,
+        wrap.querySelector('[data-field="partExplicit"]').checked).catch(reportErr);
     };
     wrap.querySelector('[data-act="addPart"]').onclick = living("add");
     wrap.querySelector('[data-act="replacePart"]').onclick = living("replace");
@@ -4786,6 +4862,7 @@ $("downloadKeyFileBtn").onclick = () => {
 };
 $("syncKeyFileBtn").onclick = () => syncKeyFile().catch(reportErr);
 $("createTrackBtn").onclick = () => createTrack().catch(reportErr);
+$("claimStorageRefundBtn").onclick = () => claimStorageRefund().catch(reportErr);
 $("createCampaignBtn").onclick = () => createCampaign().catch(reportErr);
 $("refreshCampaigns").onclick = () => loadCampaigns().catch(reportErr);
 $("saveProfileBtn").onclick = () => saveProfile().catch(reportErr);

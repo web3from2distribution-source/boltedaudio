@@ -19,15 +19,8 @@
     "handoff": "Deploy with deployer, wire attestor/entry, then proposeOwner(safeAddress) on each contract and acceptOwnership from the Safe (2-of-3). Verify owner()==safeAddress on all three before app/Worker flip. Never deploy/flip with a single-key owner as final state.",
     "safeStatus": "Address supplied by Mr. Redd 2026-12-29; owners/threshold/network not yet independently verified on-chain. Verify before ownership handoff."
   },
-  "status": "Signers/attestor recorded 2026-12-28; Safe address supplied 2026-12-29 (unverified); five libraries reported deployed 2026-12-29 (linking/on-chain unverified, Step 0 check in deploy/linked-bytecode-pack); RegistryV2/ledger/identity not deployed; no deploy authorized by this file",
+  "status": "CLEAN RESTART 2026-12-30 (six audit fixes + residuals 1-4): NO V2 library or contract is deployed. The five library addresses reported 2026-12-29 were PROVEN WRONG on Polygon mainnet 2026-12-30 (BavCoreLib/QuoteLib/ValidationLib = wallets with 0 code; BavMoveLib/BavTradeLib = identical unrelated 12,838-byte token contract). Option A premise void. Deploy all 8 in order from clean-restart pack (ledger step 6 before registry step 7, registry ctor binds ledger); no deploy authorized by this file.",
   "attestorAddress": "0x1215E8828EDFAcd908e862Ca15965C6966EB836E",
-  "deployedLibrariesReported20261229": {
-    "BavCoreLib": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
-    "QuoteLib": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
-    "ValidationLib": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
-    "BavMoveLib": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
-    "BavTradeLib": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005"
-  },
   "libraryLinkGraph": {
     "BavMoveLib": [],
     "QuoteLib": [],
@@ -49,9 +42,33 @@
     ]
   },
   "notYetDeployed": [
-    "BoltedAudioValueRegistryV2",
+    "QuoteLib",
+    "ValidationLib",
+    "BavMoveLib",
+    "BavCoreLib",
+    "BavTradeLib",
     "BavStorageLedger",
+    "BoltedAudioValueRegistryV2",
     "BavProfileIdentity"
   ],
-  "optionA20261230": "Mr. Redd chose Option A 2026-12-30: keep the five deployed libraries, deploy Registry from the linked-bytecode pack. Canonical contracts/v2 source stays pre-binary (matching deployed libraries); shrunk contracts archived under deploy/generation-two-shrink for a future generation, NOT canonical."
+  "reportedLibraryAddresses20261229_PROVEN_WRONG_DO_NOT_USE": {
+    "BavCoreLib": "0xD7ACd2a9FD159E69Bb102A1ca21C9a3e3A5F771B",
+    "QuoteLib": "0x7EF2e0048f5bAeDe046f6BF797943daF4ED8CB47",
+    "ValidationLib": "0xDA0bab807633f07f013f94DD0E6A4F96F8742B53",
+    "BavMoveLib": "0x358AA13c52544ECCEF6B0ADD0f801012ADAD5eE3",
+    "BavTradeLib": "0xd2a5bC10698FD955D1Fe6cb468a17809A08fd005"
+  },
+  "deployOrder20261230": [
+    "1 QuoteLib",
+    "2 ValidationLib",
+    "3 BavMoveLib",
+    "4 BavCoreLib (links Move+Quote+Validation)",
+    "5 BavTradeLib (links Core+Move+Validation)",
+    "6 BavStorageLedger (residual 4 escrow)",
+    "7 BoltedAudioValueRegistryV2 (links Core+Move+Trade; ctor binds step-6 ledger)",
+    "8 BavProfileIdentity",
+    "NEVER BoltedCommissionCampaignsV2"
+  ],
+  "optionA20261230_SUPERSEDED": "Option A was chosen 2026-12-30 on the premise the five libraries were deployed; that premise was proven false the same day. Canonical contracts/v2 source stays pre-binary for the clean restart (audited, matches GitHub main 5c585c80); the -2,614B shrink remains archived in deploy/generation-two-shrink and adopting it is a separate re-ruling, since redeploy cost is now identical either way.",
+  "storageEscrowResidual4": "Registry storage charges escrow committed in BavStorageLedger (paidUntil+90d grace+never-delete, vests to earnedPayee=treasury); app approves ledger; wire ledger setRegistry/setAttestor/setEarnedPayee + registry setBindingAttestor within 7-day window."
 }

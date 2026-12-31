@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.24;
 import "../contracts/v2/BoltedAudioValueRegistryV2.sol";
+import "../contracts/v2/BavStorageAndIdentity.sol";
 import "../contracts/v2/BoltedCommissionCampaignsV2.sol";
 import "./BavRest.t.sol";
 
@@ -18,7 +19,7 @@ interface Vm49 {
 }
 contract BavRuling49ReceiptTest {
     Vm49 vm = Vm49(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
-    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg;
+    MockUSDC2 usdc; BoltedAudioValueRegistryV2 reg; BavStorageLedger ledger;
     BoltedCommissionCampaignsV2 camp;
     address artist = address(0xA1); address fan = address(0xF1);
     address treasury = address(0x7); address affiliate = address(0xAF);
@@ -30,19 +31,18 @@ contract BavRuling49ReceiptTest {
 
     function setUp() public {
         usdc = new MockUSDC2();
-        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury,
-            BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
+        ledger = new BavStorageLedger(address(usdc), 450, 90 days);
+        reg = new BoltedAudioValueRegistryV2(address(usdc), treasury, address(ledger),
+            BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000); ledger.setRegistry(address(reg));
         camp = new BoltedCommissionCampaignsV2(address(reg));
         reg.setCommissionRouter(address(camp));
         address[4] memory who = [artist, fan, treasury, affiliate];
         for (uint i = 0; i < 4; i++) {
             usdc.mint(who[i], 100_000_000);
-            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max);
+            vm.prank(who[i]); usdc.approve(address(reg), type(uint256).max); vm.prank(who[i]); usdc.approve(address(ledger), type(uint256).max);
         }
         vm.prank(artist);
-        track = reg.createTrack(570000, bytes32(uint256(0x49)), MediaType.MP4,
-            "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        track = reg.createTrack(570000, bytes32(uint256(0x49)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
     }
     function hashes(uint n, uint base) internal pure returns (bytes32[] memory h) {
         h = new bytes32[](n); for (uint i = 0; i < n; i++) h[i] = bytes32(base + i);
@@ -71,14 +71,15 @@ contract BavRuling49ReceiptTest {
     }
 
     function testTreasuryEqualsCreatorMintReceiptExact() public {
+        BavStorageLedger ledger2 = new BavStorageLedger(address(usdc), 450, 90 days);
         BoltedAudioValueRegistryV2 r2 = new BoltedAudioValueRegistryV2(
-            address(usdc), artist,
+            address(usdc), artist, address(ledger2),
             BoltedAudioValueRegistryV2.FeeSchedule(10000,10000,10000,10000,10000), 450000);
+        ledger2.setRegistry(address(r2)); ledger2.setEarnedPayee(artist);
         vm.prank(artist); usdc.approve(address(r2), type(uint256).max);
+        vm.prank(artist); usdc.approve(address(ledger2), type(uint256).max);
         vm.prank(artist);
-        uint tr = r2.createTrack(570000, bytes32(uint256(0x50)), MediaType.MP4,
-            "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc",
-            "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57);
+        uint tr = r2.createTrack(570000, bytes32(uint256(0x50)), MediaType.MP4, "https://cdn.example/vid.boltenc", "https://cdn.example/s.boltenc", bytes32(uint256(0x5A17)), "https://cdn.example/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png", 57, false, 1000000);
         uint before = usdc.balanceOf(artist);
         vm.recordLogs();
         vm.prank(artist); r2.mintCopy(tr, 1, 10000, bytes32(uint256(4901)));
@@ -136,7 +137,7 @@ contract BavRuling49ReceiptTest {
         vm.prank(affiliate); camp.pinSlot(id);
         uint fanPk = 0xF1F1; address buyer = vm.addr(fanPk);
         usdc.mint(buyer, 100_000_000);
-        vm.prank(buyer); usdc.approve(address(reg), type(uint256).max);
+        vm.prank(buyer); usdc.approve(address(reg), type(uint256).max); vm.prank(buyer); usdc.approve(address(ledger), type(uint256).max);
         uint expiry = block.timestamp + 600;
         bytes32 digest = reg.slotIntentDigest(buyer, artist, track, 2, 570000,
             affiliate, 1000, 2000000, new bytes32[](0), expiry);
