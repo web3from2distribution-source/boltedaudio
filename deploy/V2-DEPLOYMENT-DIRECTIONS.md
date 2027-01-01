@@ -50,12 +50,13 @@ NAMING / FILE SPLIT (2027-01-01, Remix froze on the large files):
 the old `BavRestLibs.sol` (1,569 lines) is split one library per file —
 `QuoteLib.sol`, `ValidationLib.sol`, `BavMoveLib.sol`, `BavCoreLib.sol`,
 `BavTradeLib.sol` — plus shared types/interfaces/state in `BavTypes.sol`.
-The registry (800 lines) is split by inheritance into files under 300
-lines each: `BavRegistryState.sol` (abstract: state, events, errors,
-constructor) + `BavRegistryBase.sol` (abstract: quotes, create/admin) +
-`BavRegistryOps.sol` (abstract: send/gift, entry, governance) +
-`BoltedAudioValueRegistryV2.sol` (deploy THIS contract; the abstract
-parts are never deployed alone). Per Mr. Redd's 2027-01-01 ruling, only
+The registry (800 lines) is split by inheritance into part files of
+120 lines or fewer each: `BavRegistryStatePart1.sol` (96) +
+`BavRegistryStatePart2.sol` (111) + `BavRegistryBasePart1.sol` (109) +
+`BavRegistryBasePart2.sol` (100) + `BavRegistryBasePart3.sol` (62) +
+`BavRegistryOpsPart1.sol` (119) + `BavRegistryOpsPart2.sol` (104) +
+`BavRegistryFinalPart1.sol` (118) + `BoltedAudioValueRegistryV2.sol`
+(74; deploy THIS contract; the abstract parts are never deployed alone). Per Mr. Redd's 2027-01-01 ruling, only
 undeployed files were further split: the deployed step 1-5 library
 files (incl. BavCoreLib.sol 553 lines, BavTradeLib.sol 570 lines) are
 left exactly as deployed. Pure file move: logic, ABI, constructor, storage
@@ -96,10 +97,13 @@ reverts/fails. Deploy and link in this order:
 7. `BoltedAudioValueRegistryV2` (links BavCoreLib, BavMoveLib, BavTradeLib)
    REMIX OPEN ORDER (all in contracts/v2/, same folder so imports resolve):
    BavTypes.sol, QuoteLib.sol, ValidationLib.sol, BavMoveLib.sol,
-   BavCoreLib.sol, BavTradeLib.sol, BavRegistryState.sol,
-   BavRegistryBase.sol, BavRegistryOps.sol, then open
+   BavCoreLib.sol, BavTradeLib.sol, BavRegistryStatePart1.sol,
+   BavRegistryStatePart2.sol, BavRegistryBasePart1.sol,
+   BavRegistryBasePart2.sol, BavRegistryBasePart3.sol,
+   BavRegistryOpsPart1.sol, BavRegistryOpsPart2.sol,
+   BavRegistryFinalPart1.sol, then open
    BoltedAudioValueRegistryV2.sol LAST and select contract
-   BoltedAudioValueRegistryV2 (not BavRegistryState/Base/Ops). Compile that file
+   BoltedAudioValueRegistryV2 (not any BavRegistry*Part). Compile that file
    only; expect several MetaMask signatures (Remix auto-deploys duplicate
    linked libraries — extra gas only).
    Constructor: `(usdc, treasury, storageLedger, FeeSchedule, minPinPrice)` =
