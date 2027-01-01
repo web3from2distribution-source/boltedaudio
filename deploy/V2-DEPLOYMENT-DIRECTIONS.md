@@ -50,10 +50,15 @@ NAMING / FILE SPLIT (2027-01-01, Remix froze on the large files):
 the old `BavRestLibs.sol` (1,569 lines) is split one library per file —
 `QuoteLib.sol`, `ValidationLib.sol`, `BavMoveLib.sol`, `BavCoreLib.sol`,
 `BavTradeLib.sol` — plus shared types/interfaces/state in `BavTypes.sol`.
-The registry (800 lines) is split by inheritance: `BavRegistryBase.sol`
-(abstract: state, events, errors, constructor, quotes, create/admin) +
-`BoltedAudioValueRegistryV2.sol` (deploy THIS contract; the base is
-never deployed alone). Pure file move: logic, ABI, constructor, storage
+The registry (800 lines) is split by inheritance into files under 300
+lines each: `BavRegistryState.sol` (abstract: state, events, errors,
+constructor) + `BavRegistryBase.sol` (abstract: quotes, create/admin) +
+`BavRegistryOps.sol` (abstract: send/gift, entry, governance) +
+`BoltedAudioValueRegistryV2.sol` (deploy THIS contract; the abstract
+parts are never deployed alone). Per Mr. Redd's 2027-01-01 ruling, only
+undeployed files were further split: the deployed step 1-5 library
+files (incl. BavCoreLib.sol 553 lines, BavTradeLib.sol 570 lines) are
+left exactly as deployed. Pure file move: logic, ABI, constructor, storage
 layout and deployed-library compatibility unchanged; bytecode identical
 except metadata hash / link-slot file paths. `BavStorageLedger.sol` and
 `BavProfileIdentity.sol` are self-contained (split 2026-12-31). Always
@@ -91,9 +96,10 @@ reverts/fails. Deploy and link in this order:
 7. `BoltedAudioValueRegistryV2` (links BavCoreLib, BavMoveLib, BavTradeLib)
    REMIX OPEN ORDER (all in contracts/v2/, same folder so imports resolve):
    BavTypes.sol, QuoteLib.sol, ValidationLib.sol, BavMoveLib.sol,
-   BavCoreLib.sol, BavTradeLib.sol, BavRegistryBase.sol, then open
+   BavCoreLib.sol, BavTradeLib.sol, BavRegistryState.sol,
+   BavRegistryBase.sol, BavRegistryOps.sol, then open
    BoltedAudioValueRegistryV2.sol LAST and select contract
-   BoltedAudioValueRegistryV2 (not BavRegistryBase). Compile that file
+   BoltedAudioValueRegistryV2 (not BavRegistryState/Base/Ops). Compile that file
    only; expect several MetaMask signatures (Remix auto-deploys duplicate
    linked libraries — extra gas only).
    Constructor: `(usdc, treasury, storageLedger, FeeSchedule, minPinPrice)` =

@@ -130,7 +130,7 @@ def main():
         print(i, name, "runtime", runtime_bytes, "margin", margin, "links", steps[-1]["links_to"])
 
     manifest = {
-        "status": "Steps 1-6 DEPLOYED + verified PASS on Polygon mainnet 2026-12-30/31 (libraries + BavStorageLedger 0xb92323564cCE18D0A80f075284514Ad8978d77eA); do not redeploy. Next: step 7 Registry, step 8 Identity. Source split 2027-01-01 for Remix (one library per file + BavTypes.sol + BavRegistryBase.sol); logic/ABI/runtime bytecode unchanged except metadata hash.",
+        "status": "Steps 1-6 DEPLOYED + verified PASS on Polygon mainnet 2026-12-30/31 (libraries + BavStorageLedger 0xb92323564cCE18D0A80f075284514Ad8978d77eA); do not redeploy. Next: step 7 Registry, step 8 Identity. Source split 2027-01-01 for Remix (one library per file + BavTypes.sol + BavRegistryState/Base/Ops.sol; deployed library files untouched); logic/ABI/runtime bytecode unchanged except metadata hash.",
         "chain": "Polygon mainnet (137) ONLY — stop if wallet shows Amoy/testnet",
         "compiler": {"solc": "0.8.24", "optimizer": True, "optimizer_runs": 200,
                      "via_ir": True, "evm_version": "cancun"},
