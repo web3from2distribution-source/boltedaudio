@@ -1,4 +1,14 @@
-# BAV Clean Restart — start here (2026-12-30)
+# BAV Clean Restart — start here (2026-12-30; source split 2027-01-01)
+
+**STATUS 2027-01-01: steps 1-6 DEPLOYED + verified PASS on Polygon
+mainnet. Do not redeploy them. Next: step 7 Registry, step 8 Identity.**
+Ledger: `0xb92323564cCE18D0A80f075284514Ad8978d77eA`. Source split
+2027-01-01 for Remix (page froze): one library per file + `BavTypes.sol`
++ registry base `BavRegistryBase.sol`; logic/ABI/runtime unchanged
+except metadata hash. Remix step-7 open order (all `contracts/v2/`):
+BavTypes, QuoteLib, ValidationLib, BavMoveLib, BavCoreLib, BavTradeLib,
+BavRegistryBase, then BoltedAudioValueRegistryV2 last; select contract
+BoltedAudioValueRegistryV2.
 
 ## What was wrong, plainly
 - **Nothing is deployed.** The five library addresses reported
@@ -7,9 +17,9 @@
   wallets with no code; BavMoveLib / BavTradeLib addresses hold an
   identical unrelated token contract. Later attempts
   (0xcD6a…, 0xaE03…, 0x9d83…) also failed verification.
-- **The naming mixup:** `BavRestLibs.sol` is a *file* name. There is
-  no contract named BavRestLibs. That one file contains five
-  libraries. Remix also lost compiled state across browsers, so it
+- **The naming mixup (fixed by the 2027-01-01 split):** the old
+  `BavRestLibs.sol` file held five libraries; now each library has its
+  own file named after it, shared types live in `BavTypes.sol`. Remix also lost compiled state across browsers, so it
   said "not compiled" / showed wallet addresses as if they were
   deployments. The chain is the truth, not Remix's screen.
 - **The order error:** BavCoreLib was attempted first. Core links to
@@ -21,14 +31,14 @@
 ## The clean order — 8 steps, nothing else
 | Step | Exact name to record | File it lives in | Links to (must be verified first) | Runtime |
 |---|---|---|---|---|
-| 1 | QuoteLib | contracts/v2/BavRestLibs.sol | nothing | 1,151 B |
-| 2 | ValidationLib | contracts/v2/BavRestLibs.sol | nothing | 2,726 B |
-| 3 | BavMoveLib | contracts/v2/BavRestLibs.sol | nothing | 5,273 B |
-| 4 | BavCoreLib | contracts/v2/BavRestLibs.sol | BavMoveLib, QuoteLib, ValidationLib | 23,131 B |
-| 5 | BavTradeLib | contracts/v2/BavRestLibs.sol | BavCoreLib, BavMoveLib, ValidationLib | 20,870 B |
-| 6 | BavStorageLedger | contracts/v2/BavStorageAndIdentity.sol | nothing | 10,940 B |
+| 1 | QuoteLib | contracts/v2/QuoteLib.sol | nothing | 1,151 B |
+| 2 | ValidationLib | contracts/v2/ValidationLib.sol | nothing | 2,726 B |
+| 3 | BavMoveLib | contracts/v2/BavMoveLib.sol | nothing | 5,273 B |
+| 4 | BavCoreLib | contracts/v2/BavCoreLib.sol | BavMoveLib, QuoteLib, ValidationLib | 23,131 B |
+| 5 | BavTradeLib | contracts/v2/BavTradeLib.sol | BavCoreLib, BavMoveLib, ValidationLib | 20,870 B |
+| 6 | BavStorageLedger | contracts/v2/BavStorageLedger.sol | nothing | 10,940 B |
 | 7 | BoltedAudioValueRegistryV2 | contracts/v2/BoltedAudioValueRegistryV2.sol | BavCoreLib, BavMoveLib, BavTradeLib; ctor binds step-6 ledger | 23,271 B |
-| 8 | BavProfileIdentity | contracts/v2/BavStorageAndIdentity.sol | nothing | 2,394 B |
+| 8 | BavProfileIdentity | contracts/v2/BavProfileIdentity.sol | nothing | 2,394 B |
 
 Six audit fixes + residuals 1-4 applied 2026-12-30 before deploy
 (Mr. Redd ruled fix-first): takeover credits unearned storage prepay

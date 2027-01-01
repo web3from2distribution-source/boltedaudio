@@ -46,38 +46,61 @@ nothing was deployed, so no redeploy cost. Registry ABI changed
 pre-deploy: create/add/replace/claim/setCover gained
 sampleHash/explicit/storageBytes parameters; app + Worker updated. No step here authorizes gas beyond Mr. Redd's deploy word.
 
-NAMING (the mixup, fixed): `BavRestLibs.sol` is a FILE name only —
-there is no contract named BavRestLibs. It contains five libraries:
-QuoteLib, ValidationLib, BavMoveLib, BavCoreLib, BavTradeLib.
-`BavStorageLedger.sol` contains BavStorageLedger only and
-`BavProfileIdentity.sol` contains BavProfileIdentity only (split
-2026-12-31, each self-contained for Remix; logic/bytecode unchanged
-except metadata hash). Always use the exact library/contract name and
-step number, never the file name, when recording an address.
+NAMING / FILE SPLIT (2027-01-01, Remix froze on the large files):
+the old `BavRestLibs.sol` (1,569 lines) is split one library per file —
+`QuoteLib.sol`, `ValidationLib.sol`, `BavMoveLib.sol`, `BavCoreLib.sol`,
+`BavTradeLib.sol` — plus shared types/interfaces/state in `BavTypes.sol`.
+The registry (800 lines) is split by inheritance: `BavRegistryBase.sol`
+(abstract: state, events, errors, constructor, quotes, create/admin) +
+`BoltedAudioValueRegistryV2.sol` (deploy THIS contract; the base is
+never deployed alone). Pure file move: logic, ABI, constructor, storage
+layout and deployed-library compatibility unchanged; bytecode identical
+except metadata hash / link-slot file paths. `BavStorageLedger.sol` and
+`BavProfileIdentity.sol` are self-contained (split 2026-12-31). Always
+use the exact library/contract name and step number, never the file
+name, when recording an address.
+
+STATUS 2027-01-01: steps 1-6 DEPLOYED and verified PASS on Polygon
+mainnet (QuoteLib 0xa0B76DF9797E710c0162fd64fc50d480dD700947,
+ValidationLib 0x37a566f19f6F24EDe207c19c47b9CB9a9A1614B7,
+BavMoveLib 0x57E9AEE6e525D42e940490EF6d654104E0E47AAb,
+BavCoreLib 0x9049C60179E1a64046ec8a1B54D0Abb340bcDdAC,
+BavTradeLib 0x98AD8EdF125861F2655F14DeeE0b6321bf16aE78,
+BavStorageLedger 0xb92323564cCE18D0A80f075284514Ad8978d77eA).
+Do NOT redeploy steps 1-6. Next is step 7 Registry, then step 8 Identity.
+Safe verified 2-of-3: 0xF62796539ab8B9d93d3beD6C793D989BD8F9a262
+(the earlier 0xeEb9...ad13 does NOT verify; never hand it ownership).
 
 ## Compiler (exact, every file)
 Solidity 0.8.24, optimizer ON runs 200, viaIR ON, EVM cancun
 (matches foundry.toml; any difference breaks PolygonScan verification).
 
-## Deploy order 1-8 (libraries first — they are EXTERNAL, DELEGATECALL; NONE deployed yet)
+## Deploy order 1-8 (libraries first — they are EXTERNAL, DELEGATECALL; steps 1-6 DONE)
 RegistryV2 bytecode contains link placeholders; deploying it unlinked
 reverts/fails. Deploy and link in this order:
-1. `QuoteLib` (contracts/v2/BavRestLibs.sol)
-2. `ValidationLib` (same file)
-3. `BavMoveLib` (same file; links nothing)
-4. `BavCoreLib` (same file; links BavMoveLib + QuoteLib + ValidationLib)
-5. `BavTradeLib` (same file; links BavCoreLib + BavMoveLib + ValidationLib; split so every library fits EIP-170)
+1. `QuoteLib` (contracts/v2/QuoteLib.sol) — DONE, do not redeploy
+2. `ValidationLib` (contracts/v2/ValidationLib.sol) — DONE
+3. `BavMoveLib` (contracts/v2/BavMoveLib.sol; links nothing) — DONE
+4. `BavCoreLib` (contracts/v2/BavCoreLib.sol; links BavMoveLib + QuoteLib + ValidationLib) — DONE
+5. `BavTradeLib` (contracts/v2/BavTradeLib.sol; links BavCoreLib + BavMoveLib + ValidationLib) — DONE
 6. Storage ledger DEPLOYS WITH BAV (ruled 2026-12-27) and BEFORE the
    registry (residual 4): `BavStorageLedger(usdc, 450, 7776000)`.
    Price ruled by 76: 450 micro-USDC per decimal MB-year =
    $0.45/GB-year, $0.01/year minimum, committed prepayments
    non-refundable. Grace 90 days = 7776000 locked on-chain.
 7. `BoltedAudioValueRegistryV2` (links BavCoreLib, BavMoveLib, BavTradeLib)
+   REMIX OPEN ORDER (all in contracts/v2/, same folder so imports resolve):
+   BavTypes.sol, QuoteLib.sol, ValidationLib.sol, BavMoveLib.sol,
+   BavCoreLib.sol, BavTradeLib.sol, BavRegistryBase.sol, then open
+   BoltedAudioValueRegistryV2.sol LAST and select contract
+   BoltedAudioValueRegistryV2 (not BavRegistryBase). Compile that file
+   only; expect several MetaMask signatures (Remix auto-deploys duplicate
+   linked libraries — extra gas only).
    Constructor: `(usdc, treasury, storageLedger, FeeSchedule, minPinPrice)` =
    - usdc `0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359` (native Polygon USDC)
    - treasury `0x118Fc9f45223FF1D2a0D4631E141938b2160BB27` (pay wallet)
-   - storageLedger = verified step-6 BavStorageLedger address
-     (deploy.html fills it; never type it by hand)
+   - storageLedger = `0xb92323564cCE18D0A80f075284514Ad8978d77eA`
+     (verified step-6 BavStorageLedger; copy exactly)
    - FeeSchedule `(10000,10000,10000,10000,10000)` — constructor rejects
      any other values
    - minPinPrice `450000` ($0.45) — constructor rejects any other floor
